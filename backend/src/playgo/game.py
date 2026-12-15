@@ -12,7 +12,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from playgo import settings
-from playgo.rules import BLACK, WHITE, Board, IllegalMove, opponent
+from playgo.rules import BLACK, WHITE, Board, IllegalMove, InitialStones, opponent
 from playgo.sgf import SgfGame, result_string
 
 MODE_PVP = "pvp"
@@ -36,6 +36,16 @@ class GameConfig:
     white_name: str = "White"
     takeover: bool = False  # 复盘接管试下：黑白皆由玩家执，终局不存谱
     review_source: tuple[str, int] | None = None  # 原棋谱与接管手数，供前端返回复盘
+    initial_stones: InitialStones = ()
+    initial_player: int = BLACK
+
+    def new_board(self) -> Board:
+        return Board(
+            self.size,
+            self.komi,
+            initial_stones=self.initial_stones,
+            initial_player=self.initial_player,
+        )
 
     def ai_color(self) -> int | None:
         return opponent(self.human_color) if self.mode == MODE_AI else None
@@ -74,9 +84,9 @@ class GameSession:
     def __init__(self, cfg: GameConfig) -> None:
         self.id = uuid4().hex  # 同一秒内反复接管也必须视为新对局
         self.cfg = cfg
-        self.board = Board(size=cfg.size, komi=cfg.komi)
+        self.board = cfg.new_board()
         self.moves: list[MoveRecord] = []
-        self.to_play = BLACK
+        self.to_play = cfg.initial_player
         self.status = STATUS_PLAYING
         self.result: dict | None = None
         self.clocks = {
@@ -255,10 +265,10 @@ class GameSession:
 
     def _rebuild(self) -> None:
         """按剩余手数重放棋盘。"""
-        self.board = Board(size=self.cfg.size, komi=self.cfg.komi)
+        self.board = self.cfg.new_board()
         for m in self.moves:
             self.board.play(m.color, m.point)
-        self.to_play = opponent(self.moves[-1].color) if self.moves else BLACK
+        self.to_play = opponent(self.moves[-1].color) if self.moves else self.cfg.initial_player
         self._turn_started = time.monotonic()
 
     def seed_moves(self, moves: list[tuple[int, int | None]]) -> None:
@@ -269,7 +279,7 @@ class GameSession:
         for color, point in moves:
             r = self.board.play(color, point)
             self.moves.append(MoveRecord(len(self.moves) + 1, color, point, r.captured, -1.0))
-        self.to_play = opponent(moves[-1][0]) if moves else BLACK
+        self.to_play = opponent(moves[-1][0]) if moves else self.cfg.initial_player
         self._turn_started = time.monotonic()
 
     # ── 计时驱动 ─────────────────────────────────────────
@@ -412,4 +422,6 @@ class GameSession:
             byo_periods=cfg.time.byo_periods,
             moves=[(m.color, m.point) for m in self.moves],
             time_left=[m.clock_left for m in self.moves],
+            initial_stones=cfg.initial_stones,
+            initial_player=cfg.initial_player,
         )

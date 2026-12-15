@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import codecs
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from playgo.errors import RecordError
-from playgo.rules import BLACK, WHITE, Board, IllegalMove
+from playgo.rules import BLACK, WHITE, Board, IllegalMove, InitialStones
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _SGF_COL = "abcdefghijklmnopqrs"  # 19 路（SGF 坐标不跳 I，a-s 连续）
+_PROPERTY = re.compile(r"[A-Za-z]+")
 
 
 def to_sgf_coords(point: int | None, size: int = 19) -> str:
@@ -25,7 +28,8 @@ def to_sgf_coords(point: int | None, size: int = 19) -> str:
 
 
 def from_sgf_coords(s: str, size: int = 19) -> int | None:
-    if not s or s == "tt":
+    s = s.strip()
+    if s in {"", "tt"} or s.lower() == "pass":
         return None
     if len(s) != 2 or any(c not in _SGF_COL[:size] for c in s):
         msg = "SGF坐标越界"
@@ -48,17 +52,25 @@ class SgfGame:
     byo_periods: int = 3
     moves: list[tuple[int, int | None]] = field(default_factory=list)  # (color, point)
     time_left: list[float] = field(default_factory=list)  # 每手后剩余秒
+    initial_stones: InitialStones = ()
+    initial_player: int = BLACK
+    handicap: int = 0
+    from_fox: bool = False
 
-    def to_sgf(self) -> str:
+    def to_sgf(self, *, converted: bool = False) -> str:
         props = [
             f"GM[1]FF[4]CA[UTF-8]SZ[{self.size}]",
-            f"KM[{self.komi}]RU[{self.rule}]",
+            f"KM[{self.komi}]",
             f"PB[{_esc(self.black_name)}]PW[{_esc(self.white_name)}]",
-            f"DT[{self.date or datetime.now().strftime('%Y-%m-%d')}]",
-            f"TM[{self.main_time}]OT[{self.byo_seconds}x{self.byo_periods}]",
-            f"RE[{self.result or '?'}]",
-            "CP[PlayGo]",
+            f"RE[{_esc(self.result or '?')}]",
         ]
+        if self.rule:
+            props.append(f"RU[{_esc(self.rule)}]")
+        if self.date or not converted:
+            props.append(f"DT[{_esc(self.date) or datetime.now().strftime('%Y-%m-%d')}]")
+        if not converted:
+            props.append(f"TM[{self.main_time}]OT[{self.byo_seconds}x{self.byo_periods}]CP[PlayGo]")
+        props.extend(self._setup_props())
         nodes = []
         for i, (color, point) in enumerate(self.moves):
             tag = "B" if color == BLACK else "W"
@@ -69,6 +81,16 @@ class SgfGame:
                     node += f"BL[{t:.0f}]" if color == BLACK else f"WL[{t:.0f}]"
             nodes.append(node)
         return "(;" + "".join(props) + "".join(nodes) + ")"
+
+    def _setup_props(self) -> list[str]:
+        props = [f"HA[{self.handicap}]"] if self.handicap else []
+        for tag, color in (("AB", BLACK), ("AW", WHITE)):
+            points = [to_sgf_coords(p, self.size) for c, p in self.initial_stones if c == color]
+            if points:
+                props.append(tag + "".join(f"[{p}]" for p in points))
+        if self.initial_stones or self.initial_player == WHITE:
+            props.append("PL[W]" if self.initial_player == WHITE else "PL[B]")
+        return props
 
 
 def _esc(s: str) -> str:
@@ -81,7 +103,7 @@ class _SgfReader:
     def __init__(self, text: str) -> None:
         self.text = text.lstrip("\ufeff")
         self.pos = 0
-        self.charset_span: tuple[int, int] | None = None
+        self.root_spans: dict[str, tuple[int, int]] = {}
 
     def peek(self) -> str:
         while self.pos < len(self.text) and self.text[self.pos].isspace():
@@ -109,24 +131,41 @@ class _SgfReader:
         msg = "SGF属性未闭合"
         raise ValueError(msg)
 
-    def node(self) -> dict[str, list[str]]:
+    def node(self, *, root: bool = False, probe: bool = False) -> dict[str, list[str]]:
         props: dict[str, list[str]] = {}
         while self.peek() and self.peek() not in ";()":
-            start = self.pos
-            while self.pos < len(self.text) and "A" <= self.text[self.pos] <= "Z":
-                self.pos += 1
-            key = self.text[start : self.pos]
-            if not key or key in props or self.peek() != "[":
+            name = _PROPERTY.match(self.text, self.pos)
+            if not name:
+                raise RecordError
+            self.pos = name.end()
+            # 旧版 SGF 的 PlayerBlack、Black 等名称只取大写字母。
+            key = "".join(c for c in name[0] if c.isupper()) or name[0].upper()
+            if self.peek() != "[":
                 msg = "SGF属性格式错误"
                 raise ValueError(msg)
-            values = []
+            # 野狐等导出器会重复 AP，标记和摆子也可能分开写。着法、贴目等不能有歧义。
+            values = props.setdefault(key, [])
             while self.peek() == "[":
                 start = self.pos
                 values.append(self.value())
-                if key == "CA" and self.charset_span is None:
-                    self.charset_span = (start, self.pos)
-            props[key] = values
+                if root and key in {"CA", "KM"}:
+                    self.root_spans[key] = (start, self.pos)
+            if key in {"B", "W", "CA", "GM", "SZ", "KM", "HA", "PL"} and len(values) != 1:
+                msg = "SGF单值属性重复"
+                raise ValueError(msg)
+            if probe and key == "CA":
+                break
         return props
+
+    def charset(self) -> str:
+        # 只探测第一盘根节点，不能把注释、旁支或后续棋谱中的 CA 当作文件编码。
+        if self.peek() != "(":
+            return ""
+        self.pos += 1
+        if self.peek() != ";":
+            return ""
+        self.pos += 1
+        return self.node(probe=True).get("CA", [""])[0].strip()
 
     def mainline(self) -> list[dict[str, list[str]]]:
         stack: list[dict] = []
@@ -139,9 +178,7 @@ class _SgfReader:
                     msg = "SGF分支缺少根节点"
                     raise ValueError(msg)
                 selected = (
-                    roots == 0
-                    if not stack
-                    else stack[-1]["selected"] and not stack[-1]["children"]
+                    roots == 0 if not stack else stack[-1]["selected"] and not stack[-1]["children"]
                 )
                 if stack:
                     stack[-1]["children"] += 1
@@ -149,7 +186,7 @@ class _SgfReader:
                     roots += 1
                 stack.append({"selected": selected, "nodes": 0, "children": 0})
             elif char == ";" and stack and not stack[-1]["children"]:
-                node = self.node()
+                node = self.node(root=not nodes)
                 stack[-1]["nodes"] += 1
                 if stack[-1]["selected"]:
                     nodes.append(node)
@@ -164,76 +201,175 @@ class _SgfReader:
         return nodes
 
 
-def parse_sgf(text: str) -> SgfGame:
-    """解析第一盘棋的第一主变；不把旁支或评论误当连续着法。"""
-    nodes = _SgfReader(text).mainline()
-    return _game_from_nodes(nodes)
+def _decode(raw: bytes) -> str:
+    """BOM 优先；无 BOM 时先探测真正的根 CA，不能在多字节编码上预解析整棵树。"""
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return raw.decode("utf-32")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16")
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw.decode("utf-8-sig")
+
+    try:
+        charset = _SgfReader(raw.decode("latin-1")).charset()
+    except (ValueError, RecordError):
+        # GBK/Big5 等的尾字节也可能是 ] 或 \，必须在解码后再判断语法。
+        charset = _SgfReader(raw.decode("gb18030", errors="replace")).charset()
+    if charset:
+        codec = codecs.lookup(charset).name
+        if codec in {"gb2312", "gbk", "gb18030"}:
+            return raw.decode("gb18030")
+        if codec not in {"utf-8", "utf-8-sig", "ascii"}:
+            # CA 只接受文本字符集，不能借 Python 的转义等转换器改变棋谱结构。
+            if not codec.startswith(("big5", "cp", "euc", "iso", "koi8", "mac-", "shift_jis")):
+                raise RecordError
+            return raw.decode(codec)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
+
+
+def parse_sgf(text: str | bytes) -> SgfGame:
+    """棋谱库与上传共用解码及解析，取第一盘棋的第一主变。"""
+    reader = _SgfReader(_decode(text) if isinstance(text, bytes) else text)
+    return _game_from_nodes(reader.mainline())
+
+
+def _board_size(value: str) -> int:
+    width, sep, height = value.partition(":")
+    size = int(width)
+    if not 2 <= size <= 19 or (sep and int(height) != size):
+        msg = "SGF棋盘尺寸不支持"
+        raise ValueError(msg)
+    return size
+
+
+def _komi(value: str, handicap: int, *, from_fox: bool) -> float:
+    value = value.strip().replace(",", ".")
+    komi = float(value) if value else (0.5 if handicap else 7.5)
+    if not math.isfinite(komi):
+        msg = "SGF贴目无效"
+        raise ValueError(msg)
+    # 野狐的数子法以百分之一子、数目法以百分之一目存储。只转换已知的野狐值。
+    if from_fox:
+        if handicap and komi == 0:
+            return 0.5
+        return {375: 7.5, 325: 6.5, 750: 7.5, 650: 6.5}.get(komi, komi)
+    return komi
+
+
+def _setup_points(value: str, size: int) -> list[int]:
+    """摆子支持单点及 FF[4] 的矩形压缩写法，例如 aa:bc。"""
+    start, sep, end = value.partition(":")
+    a = from_sgf_coords(start, size)
+    b = from_sgf_coords(end, size) if sep else a
+    if a is None or b is None or a % size > b % size or a // size > b // size:
+        msg = "SGF摆子坐标无效"
+        raise ValueError(msg)
+    return [
+        y * size + x for y in range(a // size, b // size + 1) for x in range(a % size, b % size + 1)
+    ]
+
+
+def _initial_position(nodes: list[dict[str, list[str]]], game: SgfGame) -> None:
+    stones: dict[int, int] = {}
+    player = None
+    started = False
+    for node in nodes:
+        if node.keys() & {"AB", "AW", "AE", "PL"}:
+            if started:
+                # 中途改盘无法作为开局摆子传给引擎，不能丢掉这些属性后继续复盘。
+                raise RecordError(code="record.unsupported_sgf")
+            _apply_setup(node, stones, game.size)
+            if "PL" in node:
+                player = {"B": BLACK, "W": WHITE}.get(node["PL"][0].strip().upper())
+                if player is None:
+                    raise RecordError
+        if "B" in node or "W" in node:
+            started = True
+    # HA 本身不能确定摆放位置，不猜星位。部分棋站用 HA[1] 表示让先。
+    if game.handicap >= 2 and list(stones.values()).count(BLACK) != game.handicap:
+        raise RecordError(code="record.unsupported_sgf")
+    if game.moves and player and game.moves[0][0] != player:
+        raise RecordError
+    game.initial_stones = tuple((color, point) for point, color in sorted(stones.items()))
+    default = WHITE if game.handicap >= 2 else BLACK
+    game.initial_player = game.moves[0][0] if game.moves else player or default
+
+
+def _apply_setup(node: dict[str, list[str]], stones: dict[int, int], size: int) -> None:
+    changes: dict[int, int] = {}
+    for tag, color in (("AB", BLACK), ("AW", WHITE), ("AE", 0)):
+        for value in node.get(tag, []):
+            for point in _setup_points(value, size):
+                if changes.setdefault(point, color) != color:
+                    raise RecordError
+    for point, color in changes.items():
+        if color:
+            stones[point] = color
+        else:
+            stones.pop(point, None)
 
 
 def _game_from_nodes(nodes: list[dict[str, list[str]]]) -> SgfGame:
     root = nodes[0]
+    if root.get("GM", ["1"])[0].strip() != "1":
+        raise RecordError(code="record.unsupported_sgf")
+    if "CA" in root and not root["CA"][0].strip():
+        raise RecordError
+    handicap = int(root.get("HA", ["0"])[0].strip() or "0")
+    if handicap < 0:
+        raise RecordError
+    from_fox = any(ap.partition(":")[0].strip().lower() == "foxwq" for ap in root.get("AP", []))
     g = SgfGame(
-        size=int(root.get("SZ", ["19"])[0]),
-        komi=float(root.get("KM", ["7.5"])[0]),
+        size=_board_size(root.get("SZ", ["19"])[0]),
+        komi=_komi(root.get("KM", [""])[0], handicap, from_fox=from_fox),
+        handicap=handicap,
+        from_fox=from_fox,
         rule=root.get("RU", ["Chinese"])[0],
         black_name=root.get("PB", ["Black"])[0],
         white_name=root.get("PW", ["White"])[0],
         date=root.get("DT", [""])[0],
         result=root.get("RE", [""])[0],
     )
-    if not 2 <= g.size <= 19 or not math.isfinite(g.komi):
-        msg = "SGF棋盘尺寸或贴目不支持"
-        raise ValueError(msg)
     for props in nodes:
         if "B" in props and "W" in props:
-            msg = "SGF同节点包含双方着法"
-            raise ValueError(msg)
+            raise RecordError
         for tag, color in (("B", BLACK), ("W", WHITE)):
             if tag in props:
-                if len(props[tag]) != 1:
-                    msg = "SGF同节点包含多手着法"
-                    raise ValueError(msg)
                 g.moves.append((color, from_sgf_coords(props[tag][0], g.size)))
+    _initial_position(nodes, g)
+    _check_moves(g)
     return g
 
 
-def validate_import(raw: bytes) -> tuple[SgfGame, str]:
-    """解码、校验主变并保留原文，禁止导入后静默丢失摆子局面。"""
-    # Latin-1 一一对应原字节，先安全读取根属性中的编码声明。
-    root = _SgfReader(raw.decode("latin-1").removeprefix("ï»¿")).mainline()[0]
-    if "CA" in root and (len(root["CA"]) != 1 or not root["CA"][0]):
-        msg = "SGF编码声明无效"
-        raise ValueError(msg)
-    charset = root.get("CA", [""])[0]
-    if charset:
-        text = raw.decode(charset).lstrip("\ufeff")
-    else:
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("gb18030")
-    reader = _SgfReader(text)
-    nodes = reader.mainline()
-    if nodes[0].get("GM", ["1"]) != ["1"]:
-        raise RecordError(code="record.unsupported_sgf")
-    if int(nodes[0].get("HA", ["0"])[0]) or any(
-        set(node) & {"AB", "AW", "AE", "PL"} for node in nodes
-    ):
-        raise RecordError(code="record.unsupported_sgf")
-    game = _game_from_nodes(nodes)
-    board = Board(game.size, game.komi)
+def _check_moves(game: SgfGame) -> None:
+    board = Board(
+        game.size, game.komi, initial_stones=game.initial_stones, initial_player=game.initial_player
+    )
     try:
         for color, point in game.moves:
             board.play(color, point)
     except IllegalMove as exc:
         raise RecordError from exc
-    # 棋谱库统一UTF-8，保留评论/分支，只改真实编码属性（不能替换评论里的CA文本）。
-    if charset and reader.charset_span:
-        start, end = reader.charset_span
-        text = text[:start] + "[UTF-8]" + text[end:]
-    else:
-        start = text.index(";") + 1
-        text = text[:start] + "CA[UTF-8]" + text[start:]
+
+
+def validate_import(raw: bytes) -> tuple[SgfGame, str]:
+    """校验主变并将副本转为 UTF-8，保留评论、其他属性及分支。"""
+    reader = _SgfReader(_decode(raw))
+    nodes = reader.mainline()
+    game = _game_from_nodes(nodes)
+    # 仅替换真实的根属性，倒序应用防止插入后下标错位。
+    text = reader.text
+    insert = text.index(";") + 1
+    spans = reader.root_spans
+    edits = [(*spans["CA"], "[UTF-8]")] if "CA" in spans else [(insert, insert, "CA[UTF-8]")]
+    komi = nodes[0].get("KM", [""])[0].strip()
+    if "KM" in spans and (not komi or "," in komi or float(komi) != game.komi):
+        edits.append((*spans["KM"], f"[{game.komi}]"))
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = text[:start] + replacement + text[end:]
     return game, text
 
 
@@ -255,14 +391,14 @@ def save_record(g: SgfGame, records_dir: Path) -> Path:
 def list_records(records_dir: Path) -> list[dict]:
     """棋谱库列表（新在前）。"""
     out = []
-    for f in sorted(records_dir.rglob("*.sgf"), reverse=True):
+    for f in sorted(records_dir.rglob("*.[sS][gG][fF]"), reverse=True):
         try:
-            g = parse_sgf(f.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 损坏谱跳过
+            g = parse_sgf(f.read_bytes())
+        except (OSError, ValueError, LookupError, RecordError):
             continue
         out.append(
             {
-                "file": str(f.relative_to(records_dir)),
+                "file": f.relative_to(records_dir).as_posix(),
                 "date": g.date,
                 "black": g.black_name,
                 "white": g.white_name,

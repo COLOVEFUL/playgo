@@ -13,9 +13,10 @@ const BLACK = 1;
 
 let board: GoBoard;
 let detail: RecordDetail | null = null;
-let curIdx = 0; // 当前展示到第几手（0=空盘）
+let curIdx = 0; // 第 0 手为原谱的起始局面，可能已有摆子
 let analysis: ReviewAnalysis | null = null;
 let terrToggle = false;
+let liveOwnership: number[] | null = null; // 整谱还没算到当前手时，使用实时推荐的归属
 let hintToggle = false;
 let hintData: HintData | null = null; // 当前局面（= curIdx）的复盘推荐
 let hintRequest = 0;
@@ -41,7 +42,7 @@ export function initReview(): void {
         <div class="row"><span class="stone-ico w"></span><div><div class="p-name" id="rv-white"></div></div></div>
       </div>
       <button class="btn" id="rv-import" data-record-import title="${t("rec.import_tip")}">${t("rec.import")}</button>
-      <input id="rv-import-file" type="file" accept=".sgf,application/x-go-sgf" hidden>
+      <input id="rv-import-file" type="file" hidden>
       <div class="rules-note" id="rv-meta"></div>
     </aside>
     <section class="board-wrap"><div class="board-frame"><canvas id="rv-canvas"></canvas></div></section>
@@ -89,17 +90,21 @@ export function initReview(): void {
   $("rv-back").addEventListener("click", () => showScreen("menu"));
   const terrBtn = $("rv-terr");
   terrBtn.classList.toggle("on", terrToggle);
+  terrBtn.setAttribute("aria-pressed", String(terrToggle));
   terrBtn.addEventListener("click", () => {
     terrToggle = !terrToggle;
     terrBtn.classList.toggle("on", terrToggle);
+    terrBtn.setAttribute("aria-pressed", String(terrToggle));
     render();
   });
   const hintBtn = $("rv-hint");
   hintBtn.classList.toggle("on", hintToggle);
+  hintBtn.setAttribute("aria-pressed", String(hintToggle));
   hintBtn.addEventListener("click", () => {
     hintRequest++; // 关闭再开启时也不能接收上一次请求
     hintToggle = !hintToggle;
     hintBtn.classList.toggle("on", hintToggle);
+    hintBtn.setAttribute("aria-pressed", String(hintToggle));
     if (hintToggle) void fetchHint();
     else {
       hintAbort?.abort();
@@ -263,6 +268,7 @@ async function load(file: string, moves = 0): Promise<void> {
     if (request !== loadRequest) return;
     detail = loaded;
     analysis = detail.analysis;
+    liveOwnership = null;
     curIdx = moves;
     loading = false;
     reapplyReview();
@@ -295,7 +301,9 @@ async function reloadAnalysis(): Promise<void> {
 function goto(n: number): void {
   if (!detail || loading) return;
   const max = detail.moves.length;
-  curIdx = Math.max(0, Math.min(max, n));
+  const next = Math.max(0, Math.min(max, n));
+  if (next !== curIdx) liveOwnership = null;
+  curIdx = next;
   (document.getElementById("rv-slider") as HTMLInputElement).value = String(curIdx);
   document.getElementById("rv-label")!.textContent = `${curIdx} / ${max}`;
   document.getElementById("rv-curve-position")!.textContent = `${curIdx} / ${max}`;
@@ -325,7 +333,7 @@ async function fetchHint(): Promise<void> {
       if (!isCurrent() || h.move_count !== moves) return;
       hintStatus = null;
       hintData = h;
-      board.setHints(h.recommend_pass ? null : h.moves);
+      if (h.ownership?.length === board.size * board.size) liveOwnership = h.ownership;
       render();
     });
   } catch (e) {
@@ -390,14 +398,14 @@ function render(): void {
   const grid = new Int8Array(N * N);
   replay(grid, detail, curIdx);
   const last = detail.moves[curIdx - 1];
-  board.setPosition(grid, last?.point ?? null, last ? 3 - last.color : detail.moves[0]?.color ?? BLACK);
+  const first = detail.initial_player ?? detail.moves[0]?.color ?? BLACK;
+  board.setPosition(grid, last?.point ?? null, last ? 3 - last.color : first);
 
-  // 形势热力（后端 ownership 已统一为黑方视角）
-  if (terrToggle && analysis && analysis.positions[curIdx]) {
-    board.setTerritory(analysis.positions[curIdx].ownership);
-  } else {
-    board.setTerritory(null);
-  }
+  // 当前手有整谱结果时以它为准。实时归属仅用于显示，不回写胜率曲线。
+  const ownership = analysis?.positions[curIdx]?.ownership ?? liveOwnership;
+  const hints = hintToggle && hintData?.move_count === curIdx && !hintData.recommend_pass
+    ? hintData.moves : null;
+  board.setHints(hints, terrToggle ? ownership : null);
 
   // 本手分析
   const info = document.getElementById("rv-moveinfo")!;
@@ -455,6 +463,7 @@ function render(): void {
 
 /** 用完整规则重放到第 n 手（结果写入 grid；SGF 为合法对局）。 */
 function replay(grid: Int8Array, d: RecordDetail, n: number): void {
+  for (const { point, color } of d.initial_stones ?? []) grid[point] = color;
   // 提子逻辑：用简化组气计算
   const N = d.size;
   const neighbors = (p: number) => {
@@ -505,10 +514,10 @@ function drawCurve(): void {
   }
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  // 黑优区（上半）淡蓝底 / 白优区（下半）淡红底 —— 两极直接标注
-  g.fillStyle = "rgba(79,127,217,.08)";
+  // 上半黑优，下半白优，与棋盘形势标记同向。
+  g.fillStyle = "rgba(0,0,0,.35)";
   g.fillRect(0, 0, W, H / 2);
-  g.fillStyle = "rgba(217,106,79,.08)";
+  g.fillStyle = "rgba(255,255,255,.08)";
   g.fillRect(0, H / 2, W, H / 2);
   g.strokeStyle = "rgba(255,255,255,.14)";
   g.setLineDash([4, 5]);
@@ -519,9 +528,8 @@ function drawCurve(): void {
   g.stroke();
   g.setLineDash([]);
   g.font = "600 12px Consolas,monospace";
-  g.fillStyle = "rgba(157,179,224,.75)";
+  g.fillStyle = "rgba(255,255,255,.75)";
   g.fillText(t("stone.black"), 10, 16);
-  g.fillStyle = "rgba(230,178,150,.75)";
   g.fillText(t("stone.white"), 10, H - 12);
 
   if (!analysis || analysis.positions.length < 1) return;

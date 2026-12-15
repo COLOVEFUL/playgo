@@ -1,4 +1,4 @@
-/** 棋谱库与复盘共用本地SGF导入，文件内容直接发送至本机服务。 */
+/** 棋谱库与复盘共用本地棋谱导入，原始字节直接发送至本机服务。 */
 import { ApiError } from "./api";
 import { errText, t } from "./i18n";
 import { showScreen, toast } from "./main";
@@ -13,6 +13,7 @@ function updateImportButtons(): void {
 }
 
 export function bindRecordImport(button: HTMLButtonElement, input: HTMLInputElement): void {
+  input.accept = ".sgf,.gib,.ngf,.ugf,.ugi,application/x-go-sgf";
   updateImportButtons();
   button.addEventListener("click", () => input.click());
   input.addEventListener("change", async () => {
@@ -23,8 +24,9 @@ export function bindRecordImport(button: HTMLButtonElement, input: HTMLInputElem
     updateImportButtons();
     try {
       if (file.size > 2 * 1024 * 1024) throw new ApiError("record.too_large", { max_mb: 2 });
+      const type = file.name.toLowerCase().endsWith(".sgf") ? "application/x-go-sgf" : "application/octet-stream";
       const response = await fetch(`/api/records/import?filename=${encodeURIComponent(file.name)}`, {
-        method: "POST", headers: { "Content-Type": "application/x-go-sgf" }, body: file,
+        method: "POST", headers: { "Content-Type": type }, body: file,
       });
       const result = await response.json();
       if (!response.ok) throw new ApiError(result.detail.code, result.detail.args ?? {});

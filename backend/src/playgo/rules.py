@@ -15,6 +15,7 @@ BLACK = 1
 WHITE = 2
 
 PASS: int | None = None  # 停一手
+InitialStones = tuple[tuple[int, int], ...]  # 复盘起始局面的 (棋色, 坐标)，不算着手
 
 
 def opponent(color: int) -> int:
@@ -44,7 +45,15 @@ class PlayResult:
 class Board:
     """一局棋的棋盘状态（含历史，用于超级劫判定）。"""
 
-    def __init__(self, size: int = 19, komi: float = 7.5, superko: bool = True) -> None:
+    def __init__(
+        self,
+        size: int = 19,
+        komi: float = 7.5,
+        superko: bool = True,
+        *,
+        initial_stones: InitialStones = (),
+        initial_player: int = BLACK,
+    ) -> None:
         if size < 2 or size > 25:
             msg = f"不支持的棋盘尺寸: {size}"
             raise ValueError(msg)
@@ -52,9 +61,11 @@ class Board:
         self.komi = komi
         self.superko = superko
         self.grid: bytearray = bytearray(size * size)
+        for color, point in initial_stones:
+            self.grid[point] = color
         self.captures = {BLACK: 0, WHITE: 0}  # 各方提走的对方子数
         # 位置超级劫：出现过 (棋盘快照, 下一手行棋方) 的集合
-        self._pos_keys: set[tuple[bytes, int]] = {(bytes(self.grid), BLACK)}
+        self._pos_keys: set[tuple[bytes, int]] = {(bytes(self.grid), initial_player)}
         self.last_point: int | None = None
         self.consecutive_passes = 0
         self.move_count = 0

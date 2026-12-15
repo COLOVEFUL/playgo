@@ -101,6 +101,7 @@ def test_review_hint_uses_prefix_size_komi_and_cache(review_env):
         max_visits=settings.HINT_VISITS_CPU,
         size=9,
         komi=6.5,
+        initial_stones=(),
     )
 
 
@@ -155,7 +156,7 @@ def setup_review_engine(app_state, *, gpu=False):
         calls.append((list(moves), kwargs))
         return Analysis(kwargs["to_move"], 0.6 + len(moves) * 0.01, 2.0, [0.0] * 81)
 
-    engine = SimpleNamespace(
+    engine = Mock(
         is_gpu=gpu,
         model=Path("gpu-model" if gpu else "cpu-model"),
         backend="opencl" if gpu else "eigen",
@@ -165,6 +166,63 @@ def setup_review_engine(app_state, *, gpu=False):
     app_state.engine.ensure_started = AsyncMock(return_value=engine)
     app_state.broadcast = AsyncMock()
     return engine, calls
+
+
+def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path):
+    # 白方先行，白落 ab 提走左上角黑子；接管后悔棋应回到摆好的局面。
+    (tmp_path / "setup.sgf").write_bytes(b"(;SZ[9]KM[0.5]AB[aa]AW[ba]PL[W];W[ab])")
+    stones = ((BLACK, 0), (WHITE, 1))
+
+    async def scenario():
+        engine, calls = setup_review_engine(review_env)
+        review_env.engine.analyze = engine.analyze
+        detail = await main.record_detail("setup.sgf")
+        assert detail["initial_player"] == WHITE
+        assert detail["initial_stones"] == [{"color": c, "point": p} for c, p in stones]
+        await main.review_analyze(main.ReviewReq(file="setup.sgf"))
+        await review_env.review_jobs["setup.sgf"]["task"]
+        assert [hist for hist, _ in calls] == [[], [(WHITE, 9)]]
+        assert [opts["to_move"] for _, opts in calls] == [WHITE, BLACK]
+        assert (await main.review_hint("setup.sgf", 0))["to_play"] == WHITE
+        stream = await main.review_hint_stream("setup.sgf", 0)
+        assert [json.loads(line)["to_play"] async for line in stream.body_iterator] == [WHITE]
+        snap = await main.review_takeover(main.TakeoverReq(file="setup.sgf", moves=1))
+        assert snap["board"][:2] == [0, WHITE]
+        assert snap["captures"]["white"] == 1
+        assert snap["to_play"] == BLACK
+        assert review_env.game.undo() == 1
+        game = review_env.game
+        assert game.to_play == WHITE
+        assert game.board.grid[:2] == bytes([BLACK, WHITE])
+        assert game.board.move_count == 0
+        assert game.board.captures[WHITE] == 0
+        assert (bytes(game.board.grid), WHITE) in game.board._pos_keys
+        await main.territory()
+        assert (await main.hint())["to_play"] == WHITE
+        live = await main.hint_stream()
+        assert [json.loads(line)["to_play"] async for line in live.body_iterator] == [WHITE]
+        assert len(calls) == 7
+        assert all(opts["initial_stones"] == stones for _, opts in calls)
+
+    asyncio.run(scenario())
+
+
+def test_fox_review_does_not_reuse_old_komi(review_env, tmp_path):
+    (tmp_path / "fox.sgf").write_bytes(b"(;AP[foxwq]KM[375];B[aa])")
+    cache = tmp_path / "fox.analysis.json"
+    cache.write_text('{"perspective":"black","positions":[]}', encoding="utf-8")
+
+    async def scenario():
+        _engine, calls = setup_review_engine(review_env)
+        assert (await main.record_detail("fox.sgf"))["analysis"] is None
+        for _ in range(2):
+            await main.review_analyze(main.ReviewReq(file="fox.sgf"))
+            await review_env.review_jobs["fox.sgf"]["task"]
+        assert [opts["komi"] for _, opts in calls] == [7.5, 7.5]
+        data = (await main.record_detail("fox.sgf"))["analysis"]
+        assert data["opening"] == {"komi": 7.5, "player": BLACK, "stones": []}
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("gpu", [False, True])
@@ -182,6 +240,7 @@ def test_review_budget_prefixes_and_progressive_curve(review_env, tmp_path, gpu)
                 "max_visits": budget,
                 "size": 9,
                 "komi": 6.5,
+                "initial_stones": (),
             }
         events = [call.args[0] for call in review_env.broadcast.await_args_list]
         assert [event["position"]["n"] for event in events[:-1]] == list(range(5))

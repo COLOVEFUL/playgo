@@ -21,7 +21,7 @@ def analysis(visits, point=40):
         WHITE,
         0.7,
         2.0,
-        [0.0] * 81,
+        [0.91234, -0.81234] + [0.0] * 79,
         [{"point": point, "winrate_black": 0.7, "score_lead_black": 2.0, "order": 0}],
         visits=visits,
     )
@@ -116,6 +116,8 @@ def test_single_continuous_search_and_final_cache(gpu):
         result = await collect(stream(service, mgr))
         assert result[0]["visits"] == 80
         assert result[0]["thinking"]
+        # 白方行棋时同样是正值黑地、负值白地，首报、增量和缓存均带归属。
+        assert all(item["ownership"] == [0.912, -0.812] + [0.0] * 79 for item in result)
         assert result[-1]["stop_reason"] == "visits"
         assert not result[-1]["thinking"]
         assert result[-1]["visits"] >= result[-1]["ai_visits"] * 10
@@ -160,6 +162,37 @@ def test_stalled_visits_or_engine_error_preserves_latest(monkeypatch, behavior, 
         assert not service.cache
         if behavior != "error":
             assert engine.cancelled
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("gpu", [True, False])
+def test_territory_finishes_while_hint_keeps_running(monkeypatch, gpu):
+    async def scenario():
+        engine = FakeEngine(gpu=gpu)
+        engine.behavior = "hang"
+        app_state = main.AppState()
+        app_state.game = GameSession(GameConfig(size=9, komi=6.5))
+        app_state.game.play(BLACK, 1)
+        app_state.engine = manager(engine)
+        app_state.engine.analyze = AsyncMock(return_value=analysis(120))
+        monkeypatch.setattr(main, "state", app_state)
+        stream = (await main.hint_stream()).body_iterator
+        first = json.loads(await anext(stream))
+        assert first["thinking"]
+        assert first["ownership"][1] == -0.812
+        territory = await asyncio.wait_for(main.territory(), timeout=1)
+        assert territory["move_count"] == first["move_count"] == 1
+        assert territory["ownership"][1] == -0.81234
+        assert app_state.engine.analyze.await_args.kwargs["max_visits"] == (
+            settings.TERRITORY_VISITS if gpu else settings.TERRITORY_VISITS_CPU
+        )
+        assert not engine.cancelled
+        assert app_state.hints._active
+        await stream.aclose()
+        assert engine.cancelled
+        assert await main.territory() == territory
+        app_state.engine.analyze.assert_awaited_once()
 
     asyncio.run(scenario())
 
@@ -447,7 +480,8 @@ def test_engine_query_progress_cap_and_terminate(cancel):
         task = asyncio.create_task(
             engine.analyze(
                 [],
-                to_move=BLACK,
+                to_move=WHITE,
+                initial_stones=((BLACK, 60), (BLACK, 300)),
                 max_visits=settings.ENGINE_MAX_VISITS * 2,
                 max_time=2,
                 timeout=0.01,
@@ -460,6 +494,9 @@ def test_engine_query_progress_cap_and_terminate(cancel):
         with pytest.raises(asyncio.CancelledError if cancel else EngineError):
             await task
         assert reports[0].visits == 4
+        assert writes[0]["initialStones"] == [["B", "D16"], ["B", "Q4"]]
+        assert writes[0]["initialPlayer"] == "W"
+        assert writes[0]["moves"] == []
         assert writes[0]["maxVisits"] == settings.ENGINE_MAX_VISITS - engine.num_threads
         assert writes[0]["overrideSettings"]["maxTime"] == 2
         assert writes[-1]["action"] == "terminate"

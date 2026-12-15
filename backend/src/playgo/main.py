@@ -31,8 +31,9 @@ from playgo.game import (
 )
 from playgo.hints import HintService
 from playgo.katago import Analysis, EngineError, EngineManager
+from playgo.record_import import EXTENSIONS, import_text
 from playgo.rules import BLACK, EMPTY, WHITE, IllegalMove, opponent
-from playgo.sgf import SgfGame, list_records, parse_sgf, save_record, validate_import
+from playgo.sgf import SgfGame, list_records, parse_sgf, save_record
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -187,7 +188,12 @@ class AppState:
             return cache[1]
         moves = list(sig)
         ana = await self.engine.analyze(
-            moves, to_move=to_move, max_visits=v, size=g.board.size, komi=g.cfg.komi
+            moves,
+            to_move=to_move,
+            max_visits=v,
+            size=g.board.size,
+            komi=g.cfg.komi,
+            initial_stones=g.cfg.initial_stones,
         )
         # 接管/悔棋期间完成的旧查询不能污染新对局（尺寸、贴目可能不同）。
         if self.game is not g or sig != tuple((m.color, m.point) for m in g.moves):
@@ -439,6 +445,7 @@ async def hint_stream() -> StreamingResponse:
             to_move=g.to_play,
             size=g.board.size,
             komi=g.cfg.komi,
+            initial_stones=g.cfg.initial_stones,
             source=(g.id,),
             is_current=lambda: (
                 state.game is g
@@ -505,8 +512,9 @@ async def records() -> list[dict]:
 
 @app.post("/api/records/import")
 async def import_record(request: Request, filename: str) -> dict:
-    """接收原始SGF文件，不依赖multipart；校验成功才写入独立棋谱库路径。"""
-    if not filename.lower().endswith(".sgf"):
+    """接收原始文件，不依赖 multipart；校验成功才以 SGF 写入独立棋谱库路径。"""
+    extension = filename.lower().rpartition(".")[2]
+    if "." not in filename or extension not in EXTENSIONS:
         raise HTTPException(400, err_detail("record.bad_extension"))
     raw = bytearray()
     async for chunk in request.stream():
@@ -514,30 +522,36 @@ async def import_record(request: Request, filename: str) -> dict:
             raise HTTPException(413, err_detail("record.too_large", {"max_mb": 2}))
         raw.extend(chunk)
     try:
-        _game, text = validate_import(bytes(raw))
+        text = import_text(bytes(raw), extension)
     except RecordError as exc:
         raise HTTPException(400, err_detail(exc.code, exc.params)) from exc
-    except (ValueError, LookupError) as exc:
+    except (ValueError, LookupError, OverflowError) as exc:
         raise HTTPException(400, err_detail("record.invalid_sgf")) from exc
     folder = settings.RECORDS_DIR / "imported"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{uuid.uuid4().hex}.sgf"
-    target.write_text(text, encoding="utf-8")
+    target.write_text(text, encoding="utf-8", newline="")
     return {"file": target.relative_to(settings.RECORDS_DIR).as_posix()}
 
 
 def _load_record(file_path: str) -> tuple[SgfGame, Path]:
     """按库内相对路径读棋谱；不存在或非 .sgf 抛 404。"""
-    f = settings.RECORDS_DIR / file_path
-    if not f.exists() or f.suffix != ".sgf":
+    folder = settings.RECORDS_DIR.resolve()
+    f = (folder / file_path).resolve()
+    if not f.is_relative_to(folder) or not f.is_file() or f.suffix.lower() != ".sgf":
         raise HTTPException(404, err_detail("record.not_found"))
-    return parse_sgf(f.read_text(encoding="utf-8")), f
+    try:
+        return parse_sgf(f.read_bytes()), f
+    except RecordError as exc:
+        raise HTTPException(400, err_detail(exc.code, exc.params)) from exc
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(400, err_detail("record.invalid_sgf")) from exc
 
 
 @app.get("/api/records/{file_path:path}")
 async def record_detail(file_path: str) -> dict:
     g, f = _load_record(file_path)
-    analysis = _read_review_analysis(f)
+    analysis = _read_review_analysis(f, g)
     return {
         "file": file_path,
         "size": g.size,
@@ -546,20 +560,33 @@ async def record_detail(file_path: str) -> dict:
         "white": g.white_name,
         "result": g.result,
         "date": g.date,
+        "initial_stones": [{"color": c, "point": p} for c, p in g.initial_stones],
+        "initial_player": g.initial_player,
         "moves": [{"color": c, "point": p} for c, p in g.moves],
         "analysis": analysis,
     }
 
 
-def _read_review_analysis(f: Path) -> dict | None:
+def _review_opening(game: SgfGame) -> dict | None:
+    # 旧版可能把野狐贴目当作 375 目，或忽略开局摆子。普通对局仍可复用原来的缓存。
+    if game.from_fox or game.initial_stones or game.handicap or game.initial_player != BLACK:
+        return {
+            "komi": game.komi,
+            "player": game.initial_player,
+            "stones": [list(stone) for stone in game.initial_stones],
+        }
+    return None
+
+
+def _read_review_analysis(f: Path, game: SgfGame) -> dict | None:
     try:
         data = json.loads(f.with_suffix(".analysis.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None  # 缺失/损坏的缓存当作未分析
     # 旧版按行棋方翻转的数据无效；低预算数据可暂时展示，自动分析会升级。
-    if isinstance(data, dict) and data.get("perspective") == "black":
-        return data
-    return None
+    if not isinstance(data, dict) or data.get("perspective") != "black":
+        return None
+    return data if data.get("opening") == _review_opening(game) else None
 
 
 @app.get("/api/review/hint/stream")
@@ -571,9 +598,10 @@ async def review_hint_stream(file: str, moves: int) -> StreamingResponse:
         state.hints.stream(
             state.engine,
             hist,
-            to_move=opponent(hist[-1][0]) if hist else sgf.moves[0][0] if sgf.moves else BLACK,
+            to_move=opponent(hist[-1][0]) if hist else sgf.initial_player,
             size=sgf.size,
             komi=sgf.komi,
+            initial_stones=sgf.initial_stones,
             source=(file, path.stat().st_mtime_ns),
             is_current=lambda: True,
         ),
@@ -595,12 +623,17 @@ async def review_hint(file: str, moves: int) -> dict:
     if cached:
         return cached
     hist = list(sgf.moves[:n])
-    to_move = opponent(hist[-1][0]) if hist else sgf.moves[0][0] if sgf.moves else BLACK
+    to_move = opponent(hist[-1][0]) if hist else sgf.initial_player
     try:
         engine = await state.engine.ensure_started()
         v = settings.HINT_VISITS if engine.is_gpu else settings.HINT_VISITS_CPU
         ana = await state.engine.analyze(
-            hist, to_move=to_move, max_visits=v, size=sgf.size, komi=sgf.komi
+            hist,
+            to_move=to_move,
+            max_visits=v,
+            size=sgf.size,
+            komi=sgf.komi,
+            initial_stones=sgf.initial_stones,
         )
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
@@ -641,12 +674,12 @@ async def review_takeover(req: TakeoverReq) -> dict:
         white_name=sgf.white_name,
         takeover=True,
         review_source=(req.file, n),
+        initial_stones=sgf.initial_stones,
+        initial_player=sgf.initial_player,
     )
     g = GameSession(cfg)
     try:
         g.seed_moves(list(sgf.moves[:n]))
-        if not n and sgf.moves:
-            g.to_play = sgf.moves[0][0]
     except IllegalMove as e:  # 外部棋谱可能含非法着法
         raise HTTPException(400, err_detail(e.code, e.params)) from e
     if state._ai_task and not state._ai_task.done():
@@ -692,25 +725,26 @@ async def review_analyze(req: ReviewReq) -> dict:
                 "backend": engine.backend,
                 "record_mtime_ns": f.stat().st_mtime_ns,
             }
-            cached = _read_review_analysis(f)
+            cached = _read_review_analysis(f, sgf)
             if (
                 not req.force
                 and cached
                 and all(
                     cached.get(key) == value
                     for key, value in metadata.items()
-                    if key != "visits"
+                    if key not in {"visits", "file"}
                 )
+                and str(cached.get("file")).replace("\\", "/") == job_key.replace("\\", "/")
                 and cached.get("visits", 0) >= visits
                 and len(cached.get("positions", [])) == total
             ):
                 job.update(done=True, progress=total)
                 await state.broadcast({"type": "review_done", "file": job_key, "total": total})
                 return
-            data: dict = metadata | {"positions": []}
+            data: dict = metadata | {"opening": _review_opening(sgf), "positions": []}
             job["analysis"] = data
             hist: list[tuple[int, int | None]] = []
-            to_move = sgf.moves[0][0] if sgf.moves else BLACK
+            to_move = sgf.initial_player
             for i in range(total):
                 # 一轮复盘绑定同一实例，避免切换引擎后混合不同模型的曲线。
                 check_engine(engine)
@@ -720,6 +754,7 @@ async def review_analyze(req: ReviewReq) -> dict:
                     max_visits=visits,
                     size=sgf.size,
                     komi=sgf.komi,
+                    initial_stones=sgf.initial_stones,
                 )
                 check_engine(engine)
                 data["positions"].append(

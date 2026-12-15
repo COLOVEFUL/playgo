@@ -363,7 +363,7 @@ async function showRecords(): Promise<void> {
   panel.innerHTML = `
     <div class="sec"><div class="records-header"><h3>${t("rec.title")}</h3>
       <button class="btn" id="rec-import" data-record-import title="${t("rec.import_tip")}">${t("rec.import")}</button>
-      <input id="rec-import-file" type="file" accept=".sgf,application/x-go-sgf" hidden></div>
+      <input id="rec-import-file" type="file" hidden></div>
       ${items.length ? `<table class="records">
         <tr><th>${t("rec.date")}</th><th>${t("rec.black")}</th><th>${t("rec.white")}</th><th>${t("rec.result")}</th><th>${t("rec.moves")}</th><th></th></tr>
         ${rows}</table>` : `<div style="font-size:12.5px;color:var(--ink-dim);padding:8px 0">${t("rec.empty")}</div>`}

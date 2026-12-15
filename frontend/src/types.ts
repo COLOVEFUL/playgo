@@ -82,6 +82,7 @@ export interface HintData {
   thinking: boolean;
   stop_reason: "visits" | "idle" | "error" | null;
   recommend_pass: boolean;
+  ownership?: number[]; // 新版推荐流提供当前局面的黑方视角归属
   to_play: number; // 推荐局面的行棋方 = 请求推荐的玩家，胜率展示视角
   move_count: number;
   winrate_black: number;
@@ -126,6 +127,9 @@ export interface RecordDetail {
   file: string;
   size: number;
   komi: number;
+  // 更新页面时旧版服务可能仍在运行，未提供起始局面时沿用原来的空盘重放。
+  initial_player?: number;
+  initial_stones?: { color: number; point: number }[];
   black: string;
   white: string;
   result: string;

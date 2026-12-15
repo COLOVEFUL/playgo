@@ -10,6 +10,7 @@ import { t } from "./i18n";
 
 const BLACK = 1;
 const WHITE = 2;
+const DEAD_THRESHOLD = 0.25; // 与后端 AppState.auto_scoring 的死子判定一致
 
 export interface BoardCallbacks {
   onPlay?: (point: number) => void;
@@ -120,12 +121,14 @@ export class GoBoard {
     this.schedule();
   }
 
-  setHints(h: HintMove[] | null): void {
+  setHints(h: HintMove[] | null, territory = this.territory): void {
     this.hints = h;
+    this.territory = territory;
     this.updateHintTitle();
     this.render();
   }
   setTerritory(t: number[] | null): void {
+    if (this.territory === t) return;
     this.territory = t;
     this.render();
   }
@@ -201,9 +204,9 @@ export class GoBoard {
     ctx.clearRect(0, 0, S, S);
     this.drawWood();
     this.drawGrid();
-    if (this.territory) this.drawTerritory();
     this.drawStones();
     if (this.mode === "scoring") this.drawDeadMarks();
+    else if (this.territory) this.drawTerritory();
     this.drawLastMove();
     if (this.hints && (this.mode === "play" || this.mode === "review")) this.drawHints();
     this.drawHover();
@@ -366,10 +369,12 @@ export class GoBoard {
     if (!c) return;
     const x = this.gx((this.lastMove % N) + 1);
     const y = this.gx(Math.floor(this.lastMove / N) + 1);
+    // 末手也可能是死子，外移圆环，给中央的归属方块留出间隔。
+    const radius = this.isEstimatedDead(this.lastMove) ? 0.35 : 0.19;
     ctx.strokeStyle = c === BLACK ? "rgba(235,225,200,.95)" : "rgba(20,16,10,.9)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(x, y, this.cell * 0.19, 0, 7);
+    ctx.arc(x, y, this.cell * radius, 0, 7);
     ctx.stroke();
   }
 
@@ -433,20 +438,36 @@ export class GoBoard {
     ctx.restore();
   }
 
+  private isEstimatedDead(point: number): boolean {
+    if (!this.territory || this.mode === "scoring") return false;
+    const owner = this.territory[point];
+    return (this.board[point] === BLACK && owner < -DEAD_THRESHOLD)
+      || (this.board[point] === WHITE && owner > DEAD_THRESHOLD);
+  }
+
   private drawTerritory(): void {
     const { ctx } = this;
     const N = this.sizeN;
     const t = this.territory!;
+    const hints = this.hints?.slice(0, MAX_HINTS);
+    ctx.save();
     for (let p = 0; p < N * N; p++) {
       const v = t[p] ?? 0;
-      if (Math.abs(v) < 0.12 || this.board[p] !== 0) continue;
+      const occupied = this.board[p] !== 0;
+      if (occupied) {
+        if (!this.isEstimatedDead(p) || this.anims.has(p)) continue;
+      } else if (Math.abs(v) < 0.12 || hints?.some(h => h.point === p)) continue;
       const x = this.gx((p % N) + 1);
       const y = this.gx(Math.floor(p / N) + 1);
-      ctx.beginPath();
-      ctx.arc(x, y, this.cell * 0.33, 0, 7);
-      ctx.fillStyle = v > 0 ? `rgba(63,111,208,${Math.min(0.72, Math.abs(v) * 0.8)})` : `rgba(214,86,58,${Math.min(0.72, Math.abs(v) * 0.8)})`;
-      ctx.fill();
+      // 死子上的方块用对方颜色，略小且更实，让棋子本身的颜色和轮廓仍然可辨。
+      const side = this.cell * (occupied ? 0.34 : 0.44);
+      ctx.fillStyle = v > 0 ? "#000" : "#fff";
+      ctx.globalAlpha = occupied
+        ? Math.min(1, 0.55 + Math.abs(v) * 0.45)
+        : Math.min(0.85, Math.abs(v) * 0.9);
+      ctx.fillRect(x - side / 2, y - side / 2, side, side);
     }
+    ctx.restore();
   }
 
   private drawHover(): void {

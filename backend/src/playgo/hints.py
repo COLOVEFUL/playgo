@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
     from playgo.katago import EngineManager, KataGoEngine
+    from playgo.rules import InitialStones
 
 
 @dataclass
@@ -27,6 +28,7 @@ class _HintSearch:
     size: int
     komi: float
     deadline: float
+    initial_stones: InitialStones
     listeners: set[asyncio.Queue[dict]] = field(default_factory=set)
     latest: dict | None = None
     task: asyncio.Task | None = None
@@ -51,6 +53,8 @@ class _HintSearch:
                 "move_count": len(self.moves),
                 "winrate_black": ana.winrate_black,
                 "score_lead_black": ana.score_lead_black,
+                # 同一次搜索已经包含归属，双开时不必等另一项查询结束。
+                "ownership": [round(value, 3) for value in ana.ownership],
                 "moves": ana.best_moves[: settings.HINT_MOVE_COUNT],
                 "recommend_pass": ana.top_is_pass,
                 "visits": ana.visits,
@@ -79,6 +83,7 @@ class _HintSearch:
             to_move=self.to_move,
             size=self.size,
             komi=self.komi,
+            initial_stones=self.initial_stones,
             max_visits=settings.ENGINE_MAX_VISITS,
             # 使用 KataGo 默认的无实际时长约束值，避免用户自定义 cfg 的 maxTime 截断。
             # 上层按 visits 进展监测超时；这里只保留 visits 硬上限。
@@ -174,6 +179,7 @@ class HintService:
         to_move: int,
         size: int,
         komi: float,
+        initial_stones: InitialStones = (),
         source: tuple,
         is_current: Callable[[], bool],
     ) -> AsyncIterator[str]:
@@ -191,14 +197,14 @@ class HintService:
 
             if not current():
                 return
-            key = (engine, source, tuple(moves), to_move, size, komi)
+            key = (engine, source, tuple(moves), to_move, size, komi, initial_stones)
             if key in self.cache:
                 self.cache.move_to_end(key)
                 yield json.dumps(self.cache[key]) + "\n"
                 return
             search = self._running.get(key)
             if search is None:
-                search = _HintSearch(engine, moves, to_move, size, komi, deadline)
+                search = _HintSearch(engine, moves, to_move, size, komi, deadline, initial_stones)
                 search.task = asyncio.create_task(search.run())
                 search.task.add_done_callback(search.finished)
                 self._active[search.task] = current

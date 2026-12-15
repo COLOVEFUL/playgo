@@ -1,8 +1,12 @@
 """KataGo 封装的纯逻辑测试（不启动真实引擎）。"""
 
+import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
-from playgo.katago import Analysis, KataGoEngine, from_kata_coords, to_kata_coords
+import pytest
+
+from playgo.katago import Analysis, EngineError, KataGoEngine, from_kata_coords, to_kata_coords
 from playgo.rules import WHITE
 
 
@@ -19,6 +23,18 @@ def test_auto_timeout_scales_with_visits_and_backend():
     assert gpu.auto_timeout(200) == 60.0  # 触及下限
     assert gpu.auto_timeout(800) == 126.0  # 30 + 800*0.12（困难档 GPU）
     assert cpu.auto_timeout(160) == 430.0  # 30 + 160*2.5（困难档 CPU 回退）
+
+
+@pytest.mark.parametrize("backend", ["opencl", "eigen"])
+def test_engine_has_parallel_slots_for_hints_and_territory(monkeypatch, backend):
+    launch = AsyncMock(side_effect=OSError)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    engine = KataGoEngine(Path("test.exe"), Path("model"), backend)
+    with pytest.raises(EngineError):
+        asyncio.run(engine.start())
+    cmd = launch.await_args.args
+    overrides = cmd[cmd.index("-override-config") + 1].split(",")
+    assert "numAnalysisThreads=2" in overrides
 
 
 def _fake_data() -> dict:

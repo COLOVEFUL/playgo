@@ -17,7 +17,8 @@ let hintAbort: AbortController | null = null;
 let hintKey = "";
 let terrOn = false;
 let hintMoveCount = -1;
-let terrMoveCount = -1;
+let terrAbort: AbortController | null = null;
+let ownership: number[] | null = null; // 当前完整局面的最近归属，开关只影响显示
 let els: Record<string, HTMLElement> = {};
 let winrateHist: { n: number; wr: number }[] = [];
 
@@ -129,6 +130,7 @@ export function initPlay(): void {
   btnHint.classList.toggle("on", hintOn);
   btnHint.setAttribute("aria-pressed", String(hintOn));
   btnTerr.classList.toggle("on", terrOn);
+  btnTerr.setAttribute("aria-pressed", String(terrOn));
   btnHint.addEventListener("click", () => {
     hintOn = !hintOn;
     btnHint.classList.toggle("on", hintOn);
@@ -142,8 +144,9 @@ export function initPlay(): void {
   btnTerr.addEventListener("click", () => {
     terrOn = !terrOn;
     btnTerr.classList.toggle("on", terrOn);
+    btnTerr.setAttribute("aria-pressed", String(terrOn));
     if (terrOn) void fetchTerritory();
-    else board.setTerritory(null);
+    else clearTerritory();
   });
 }
 
@@ -164,12 +167,12 @@ export function deactivatePlay(): void {
   hintAbort = null;
   hintKey = "";
   hintMoveCount = -1;
+  clearTerritory();
 }
 
 /** 语言切换后按当前状态与语言重渲染（棋盘/曲线/覆盖层全部恢复）。 */
 export function reapplyPlay(): void {
   hintMoveCount = -1;
-  terrMoveCount = -1;
   if (state) applyState(state, true);
   drawWinrateCurve();
 }
@@ -179,10 +182,7 @@ async function doUndo(): Promise<void> {
   try {
     const r = await api<{ ok: boolean; undid: number }>("/api/game/undo", {});
     if (!r.ok) toast(t("play.no_undo"));
-    hintMoveCount = -1;
-    terrMoveCount = -1;
-    board.setHints(null);
-    board.setTerritory(null);
+    // 由 WS 的新局面统一刷新，避免迟到的 HTTP 响应擦掉已经更新的两层标记。
   } catch (e) {
     toast(errText(e), true);
   }
@@ -282,7 +282,11 @@ async function fetchHint(): Promise<void> {
         || h.move_count !== state.moves.length || !isHumanTurn()) return;
       hintMoveCount = h.move_count;
       els.hintSec.setAttribute("aria-busy", String(h.thinking));
-      board.setHints(h.recommend_pass ? null : h.moves);
+      if (h.ownership?.length === state.size * state.size) {
+        ownership = h.ownership;
+      }
+      // 同一份分析的推荐和归属一次绘制，避免重复绘制整盘棋子。
+      board.setHints(h.recommend_pass ? null : h.moves, terrOn ? ownership : null);
       if (h.moves.length || h.recommend_pass) {
         const m = h.moves[0];
         const coord = h.recommend_pass ? t("rv.pass_move") : coordName(m.point, state.size);
@@ -311,18 +315,36 @@ async function fetchHint(): Promise<void> {
   }
 }
 
+function clearTerritory(): void {
+  terrAbort?.abort();
+  terrAbort = null;
+  board.setTerritory(null);
+}
+
 async function fetchTerritory(): Promise<void> {
-  if (!state || state.status !== "playing") return;
+  if (!terrOn || !state || state.status !== "playing"
+    || !document.getElementById("screen-play")?.classList.contains("active")) return;
+  if (ownership) {
+    board.setTerritory(ownership);
+    return;
+  }
+  if (terrAbort) return;
   const key = positionKey();
+  const controller = new AbortController();
+  terrAbort = controller;
+  const current = () => !controller.signal.aborted && terrOn && key === positionKey()
+    && state?.status === "playing" && !ownership;
   try {
-    const t0 = await api<TerritoryData>("/api/game/territory");
-    if (!terrOn || state.status !== "playing" || key !== positionKey()
-      || t0.move_count !== state.moves.length) return;
-    terrMoveCount = t0.move_count;
-    board.setTerritory(t0.ownership);
-    updateWinrate(t0.winrate_black, t0.score_lead_black);
+    const t0 = await api<TerritoryData>("/api/game/territory", undefined, controller.signal);
+    // 等待期间推荐流可能已经给出更深的分析，不能用迟到的快速查询覆盖它。
+    if (!current() || t0.move_count !== state.moves.length) return;
+    ownership = t0.ownership;
+    board.setTerritory(ownership);
+    if (hintMoveCount !== state.moves.length) updateWinrate(t0.winrate_black, t0.score_lead_black);
   } catch (e) {
-    if (terrOn && key === positionKey() && state?.status === "playing") toast(errText(e), true);
+    if (current()) toast(errText(e), true);
+  } finally {
+    if (terrAbort === controller) terrAbort = null;
   }
 }
 
@@ -351,8 +373,10 @@ function drawWinrateCurve(): void {
   const g = cv.getContext("2d")!;
   const W = cv.width, H = cv.height, mid = H / 2;
   g.clearRect(0, 0, W, H);
-  g.fillStyle = "rgba(79,127,217,.10)";
+  g.fillStyle = "rgba(0,0,0,.35)";
   g.fillRect(0, 0, W, mid);
+  g.fillStyle = "rgba(255,255,255,.08)";
+  g.fillRect(0, mid, W, mid);
   g.strokeStyle = "rgba(255,255,255,.12)";
   g.setLineDash([4, 5]);
   g.lineWidth = 1;
@@ -388,21 +412,17 @@ let gameId: string | null = null;
 function applyState(s: GameState, force = false): void {
   const prev = state;
   state = s;
-  if (positionKey(prev) !== positionKey(s)) {
+  if (positionKey(prev) !== positionKey(s) || s.status !== "playing") {
     hintMoveCount = -1;
-    terrMoveCount = -1;
+    ownership = null;
     board.setHints(null);
-    board.setTerritory(null);
+    clearTerritory();
   }
 
   // 换了新对局：清空全部派生数据（胜率历史/覆盖层）
   if (s.id !== gameId) {
     gameId = s.id;
     winrateHist = [];
-    hintMoveCount = -1;
-    terrMoveCount = -1;
-    board.setHints(null);
-    board.setTerritory(null);
     drawWinrateCurve();
   }
 
@@ -462,13 +482,11 @@ function applyState(s: GameState, force = false): void {
   for (let i = 0; i < s.moves.length; i += 2) {
     const row = document.createElement("div");
     row.className = "mv-row";
-    const b = s.moves[i];
-    let html = `<span><i class="n">${b.n}.</i><b class="b">● ${b.point == null ? t("play.pass_mark") : coordName(b.point, LETN)}</b></span>`;
-    if (s.moves[i + 1]) {
-      const w = s.moves[i + 1];
-      html += `<span><i class="n">${w.n}.</i><b class="w">○ ${w.point == null ? t("play.pass_mark") : coordName(w.point, LETN)}</b></span>`;
-    }
-    row.innerHTML = html;
+    row.innerHTML = s.moves.slice(i, i + 2).map((move) => {
+      const black = move.color === BLACK;
+      const point = move.point == null ? t("play.pass_mark") : coordName(move.point, LETN);
+      return `<span><i class="n">${move.n}.</i><b class="${black ? "b" : "w"}">${black ? "●" : "○"} ${point}</b></span>`;
+    }).join("");
     list.appendChild(row);
   }
   list.scrollTop = list.scrollHeight;
@@ -501,11 +519,7 @@ function applyState(s: GameState, force = false): void {
       }
       if (humanTurn && hintOn && hintMoveCount !== s.moves.length) void fetchHint();
     }
-    if (terrOn && terrMoveCount !== s.moves.length) {
-      board.setTerritory(null);
-      terrMoveCount = -1;
-      void fetchTerritory();
-    }
+    if (terrOn) void fetchTerritory();
   } else {
     // 点目/终局阶段撤下推荐
     if (hintAbort || hintMoveCount !== -1) clearHints();

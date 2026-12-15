@@ -78,22 +78,33 @@ on your own machine, no account, no network required after setup.
   show a retry message. Requests for the same position share one search and new
   subscribers receive its current progress, avoiding duplicate searches queueing
   behind a long-running analysis.
-- **Territory estimation** — per-point ownership heatmap + win rate / score lead
+- **Territory estimation** works alongside **AI hints** in play and review. Toggle either
+  independently. Black and white squares mark likely ownership, with stronger opacity
+  for more certain points. A white square on a black stone or a black square on a
+  white stone means the AI expects that stone to die. This preview does not affect
+  final scoring. Green hints take priority at shared points. Turning hints
+  off reveals the squares there. Live hints can show territory before the full review
+  reaches the current move.
 - **Auto-save** — finished games are written as SGF under `records/`
-- **Import local records** — click **Import SGF** in Records or the review screen
-  and select a local `.sgf` file (up to 2 MB). The imported record opens and starts
-  analysis automatically, without changing the current game. UTF-8 (including BOM)
-  and common SGF-declared encodings are supported; undeclared text tries UTF-8,
-  then GB18030. Each import gets a unique name under `records/imported/`, preserving
-  comments and variations without overwriting same-named files. Review follows the
-  first variation of the first game. Format, board size, komi and mainline legality
-  are checked before saving. Standard 2–19-line Go games are supported; setup stones,
-  handicap positions and explicit player-to-move properties are rejected with a message.
+- **Import local records** — choose **Import record** in Records or on the review screen.
+  Select an `.sgf`, `.gib`, `.ngf`, `.ugf` or `.ugi` file up to 2 MB. After validation,
+  PlayGo saves a separate UTF-8 SGF under `records/imported/` and opens review
+  automatically. The original file and the current game stay intact.
+  - Fox SGFs work directly, including the Fox convention of `KM[375]` for 7.5 points.
+    Open SGFs already under `records/` from the library without importing a second copy.
+  - SGF copies retain comments and branches. Review follows the first variation of
+    the first game. PlayGo reads UTF-8, UTF-16/32 with a BOM and common East Asian
+    encodings. With no declaration it tries UTF-8, then GB18030. Other formats
+    retain the main line and basic game info. Conversion omits comments, variations and clocks.
+  - Square boards from 2×2 to 19×19 support setup stones, handicap games and an
+    explicit starting player. SGFs with two or more handicap stones must give their
+    coordinates. Review, takeover and undo share the starting position at move zero.
+    Midgame setup edits and player overrides are unsupported.
 - **AI review** — replay any saved game with a clickable win-rate curve,
   per-move grading (brilliant → blunder), engine suggestions, and territory replay.
   **Opening a record starts analysis automatically**, using the active engine's
   strongest AI budget per position: **800 visits on GPU / 160 on CPU**, regardless
-  of the game's rank setting. It evaluates N+1 positions from the empty board
+  of the game's rank setting. It evaluates N+1 positions from the starting board
   through the last move, progressively drawing the curve and displaying progress
   and budget. Its horizontal axis is moves
   played; its vertical axis is always Black's win rate (100% at the top, 50% at
@@ -198,6 +209,7 @@ records are discarded. Switching languages preserves the board size and position
 │   │   │                   review hints & position takeover
 │   │   ├── downloader.py   On-demand engine/model download with progress callbacks
 │   │   ├── sgf.py          SGF (FF4) writer/parser + records library
+│   │   ├── record_import.py  GIB, NGF, UGF and UGI main line conversion and import
 │   │   └── settings.py     Time presets, difficulty table, engine-package
 │   │                       registry, official download URLs
 │   ├── tests/              Tests: rules, ko, scoring, clocks/byo-yomi timeout,

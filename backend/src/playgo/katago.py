@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from pathlib import Path
 
+    from playgo.rules import InitialStones
+
 log = logging.getLogger("playgo.katago")
 
 KATA_LETTERS = "ABCDEFGHJKLMNOPQRST"  # 跳过 I
@@ -123,7 +125,8 @@ class KataGoEngine:
                     "logToStdout=false",
                     "logAllGTPCommunication=false",
                     "allowResignation=false",
-                    f"numAnalysisThreads={1 if self.is_gpu else 2}",
+                    # 推荐可持续搜索数万次，留出第二个并行位置给形势判断或整谱复盘。
+                    "numAnalysisThreads=2",
                     f"numSearchThreadsPerAnalysisThread={self.num_threads}",
                     f"maxVisits={settings.ENGINE_MAX_VISITS}",
                 ]
@@ -272,6 +275,7 @@ class KataGoEngine:
         max_visits: int,
         size: int = 19,
         komi: float = settings.KOMI,
+        initial_stones: InitialStones = (),
         timeout: float | None = 0.0,
         human_profile: str | None = None,
         include_policy: bool = False,
@@ -295,6 +299,9 @@ class KataGoEngine:
             "moves": [
                 ["B" if c == BLACK else "W", to_kata_coords(p, size) if p is not None else "pass"]
                 for c, p in moves
+            ],
+            "initialStones": [
+                ["B" if c == BLACK else "W", to_kata_coords(p, size)] for c, p in initial_stones
             ],
             "analyzeTurns": [len(moves)],
             # 多搜索线程收尾可能多走 num_threads-1 visits，硬上限预留收尾空间。
@@ -652,6 +659,7 @@ class EngineManager:
         max_visits: int,
         size: int = 19,
         komi: float = settings.KOMI,
+        initial_stones: InitialStones = (),
         timeout: float = 0.0,
     ) -> Analysis:
         return await self._retry_on_wedge(
@@ -661,6 +669,7 @@ class EngineManager:
                 max_visits=max_visits,
                 size=size,
                 komi=komi,
+                initial_stones=initial_stones,
                 timeout=timeout,
             )
         )
