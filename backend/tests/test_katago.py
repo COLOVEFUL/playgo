@@ -1,11 +1,13 @@
 """KataGo 封装的纯逻辑测试（不启动真实引擎）。"""
 
 import asyncio
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+from playgo import settings
 from playgo.katago import Analysis, EngineError, KataGoEngine, from_kata_coords, to_kata_coords
 from playgo.rules import WHITE
 
@@ -17,6 +19,14 @@ def test_coord_roundtrip():
     assert from_kata_coords("Q17") == 15 + 2 * 19
 
 
+@pytest.mark.parametrize("size", [9, 13, 19])
+def test_every_intersection_roundtrips(size):
+    for point in range(size**2):
+        coord = to_kata_coords(point, size)
+        assert not coord.startswith("I")
+        assert from_kata_coords(coord, size) == point
+
+
 def test_auto_timeout_scales_with_visits_and_backend():
     gpu = KataGoEngine(Path("x"), Path("y"), "opencl")
     cpu = KataGoEngine(Path("x"), Path("y"), "eigen")
@@ -25,16 +35,24 @@ def test_auto_timeout_scales_with_visits_and_backend():
     assert cpu.auto_timeout(160) == 430.0  # 30 + 160*2.5（困难档 CPU 回退）
 
 
-@pytest.mark.parametrize("backend", ["opencl", "eigen"])
+@pytest.mark.parametrize("backend", ["opencl", "eigen", "tensorrt"])
 def test_engine_has_parallel_slots_for_hints_and_territory(monkeypatch, backend):
     launch = AsyncMock(side_effect=OSError)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     engine = KataGoEngine(Path("test.exe"), Path("model"), backend)
+    old_path = os.environ.get("PATH")
     with pytest.raises(EngineError):
         asyncio.run(engine.start())
+    assert launch.await_args is not None
     cmd = launch.await_args.args
     overrides = cmd[cmd.index("-override-config") + 1].split(",")
     assert "numAnalysisThreads=2" in overrides
+    env = launch.await_args.kwargs["env"]
+    if backend == "tensorrt":
+        assert env["PATH"].split(os.pathsep)[:2] == [str(p) for p in settings.nvidia_dirs()]
+    else:
+        assert env is None
+    assert os.environ.get("PATH") == old_path
 
 
 def _fake_data() -> dict:
@@ -70,6 +88,21 @@ def test_normalize_move_infos_sorted_and_pass_filtered():
     ]  # 按 order 排序，pass 被过滤
     assert ana.best_moves[0]["winrate_black"] == 0.74
     assert ana.best_moves[0]["score_lead_black"] == 5.6
+    assert ana.pass_winrate_black == 0.4
+    assert ana.pass_score_lead_black == 0.0
+    assert not ana.top_is_pass
+
+
+def test_top_pass_winrate_is_distinct_from_root():
+    data = _fake_data()
+    data["moveInfos"] = [{"move": "PASS", "order": 0, "winrate": 0.69, "scoreLead": -1.5}]
+    eng = KataGoEngine(Path("x"), Path("y"), "eigen")
+    ana = eng._normalize(data, to_move=WHITE, size=19)
+    assert ana.top_is_pass
+    assert ana.pass_winrate_black == 0.69
+    assert ana.pass_score_lead_black == -1.5
+    assert ana.winrate_black == 0.73
+    assert not ana.best_moves
 
 
 def test_normalize_handles_missing_fields():
@@ -79,3 +112,5 @@ def test_normalize_handles_missing_fields():
     assert ana.score_lead_black == 0.0
     assert len(ana.ownership) == 361
     assert ana.best_moves == []
+    assert ana.pass_winrate_black is None
+    assert ana.pass_score_lead_black is None

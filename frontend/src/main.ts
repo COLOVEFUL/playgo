@@ -4,7 +4,7 @@ import "./style.css";
 import { api, connectWs, onWs } from "./api";
 import { initLang, lang, onLangChange, setLang, t } from "./i18n";
 import type { EngineStatus, WsEvent } from "./types";
-import { initMenu, refreshMenu } from "./screens/menu";
+import { initMenu, refreshMenu, refreshResume } from "./screens/menu";
 import { initPlay, activatePlay, deactivatePlay, onGameEvent, reapplyPlay } from "./screens/play";
 import { initReview, activateReview, deactivateReview, reapplyReview } from "./screens/review";
 
@@ -63,13 +63,17 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => entities[char]);
 }
 
-export function showScreen(name: "menu" | "play" | "review"): void {
+export function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "records"): void {
   document.querySelectorAll<HTMLElement>(".screen").forEach((s) => s.classList.remove("active"));
   document.getElementById(`screen-${name}`)!.classList.add("active");
   if (name === "play") activatePlay();
   else deactivatePlay();
   if (name === "review") activateReview();
   else deactivateReview();
+  if (name === "menu") {
+    document.querySelector<HTMLElement>("#screen-menu .menu-main")!.scrollTop = 0;
+    void refreshMenu(focus);
+  }
 }
 
 export function fmtClock(sec: number, inByo: boolean): string {
@@ -81,21 +85,22 @@ export function fmtClock(sec: number, inByo: boolean): string {
 }
 
 export const LET = "ABCDEFGHJKLMNOPQRST";
-export function coordName(point: number, size = 19): string {
+export function coordName(point: number, size: number): string {
   const x = point % size;
   const y = Math.floor(point / size);
   return `${LET[x]}${size - y}`;
 }
 
+/** 从第 end 手往前，越过末尾停着，返回最近一次落子之前的手数。 */
+export function beforeLastStone(moves: { point: number | null }[], end = moves.length): number {
+  while (end > 0 && moves[end - 1].point === null) end--;
+  return Math.max(0, end - 1);
+}
+
 // ── 路由 ──
-document.getElementById("nav-home")!.addEventListener("click", () => {
-  showScreen("menu");
-  refreshMenu("engine");
-});
-document.getElementById("nav-records")!.addEventListener("click", () => {
-  showScreen("menu");
-  refreshMenu("records");
-});
+document.getElementById("nav-home")!.addEventListener("click", () => showScreen("menu", "engine"));
+document.getElementById("nav-records")!.addEventListener("click", () => showScreen("menu", "records"));
+window.addEventListener("review-loaded", refreshResume);
 document.getElementById("nav-lang")!.addEventListener("click", () => {
   setLang(lang() === "zh" ? "en" : "zh");
 });
@@ -131,6 +136,7 @@ onWs((ev: WsEvent) => {
       break;
   }
   onGameEvent(ev);
+  if (ev.type === "state") refreshResume();
 });
 
 // 初始拉取（成功后刷新菜单，启动早期没赶上预热广播时引擎面板也能渲染）

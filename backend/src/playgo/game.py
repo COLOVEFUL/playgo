@@ -30,7 +30,7 @@ class GameConfig:
     ai_style: str = "rank"  # rank=快速估计，human=官方人类棋风
     human_color: int = BLACK  # ai 模式下人类执子
     komi: float = settings.KOMI
-    size: int = settings.BOARD_SIZE  # 常规对局恒 19；复盘接管可来自小棋盘棋谱
+    size: int = settings.BOARD_SIZE  # 开局时确定，悔棋重建棋盘也沿用此值
     time: settings.TimeSettings = field(default_factory=settings.TimeSettings)
     black_name: str = "Black"
     white_name: str = "White"
@@ -214,7 +214,8 @@ class GameSession:
             raise IllegalMove(msg, code="game.ended_by_timeout")
         self.board.play(color, None)
         rec = self._record(color, None, [])
-        if self.board.is_over_by_passes():
+        # 试下允许连续停一手推演，只在主动请求时点目。
+        if not self.cfg.takeover and self.board.is_over_by_passes():
             self.status = STATUS_SCORING  # 等待引擎点目/玩家确认
         return rec
 
@@ -240,14 +241,20 @@ class GameSession:
     # ── 悔棋 ─────────────────────────────────────────────
 
     def undo(self) -> int:
-        """悔棋：人人退 1 手；人机退到再次轮到人类行棋。
+        """悔棋：试下退到上次实际落子之前，普通双人退一手，人机退到人类行棋。
 
         返回退掉的手数；0 表示无法悔棋（点目阶段先 resume 返回对弈）。
         """
         if self.status != STATUS_PLAYING or not self.moves:
             return 0
         count = 0
-        if self.cfg.mode == MODE_AI:
+        if self.cfg.takeover:
+            # 试下可以连续停一手。只跳过末尾的停着，历史里仅有停着时回到起始盘面。
+            while self.moves:
+                count += 1
+                if self.moves.pop().point is not None:
+                    break
+        elif self.cfg.mode == MODE_AI:
             human = self.cfg.human_color
             if not any(m.color == human for m in self.moves):
                 return 0  # 人类还没下过子，无可悔

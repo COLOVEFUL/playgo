@@ -7,8 +7,11 @@ PlayGo 自身代码以 MIT 许可发布（见仓库根 LICENSE）。以下为 Pl
 
 | 组件 | 用途 | 许可证 | 文本 |
 |---|---|---|---|
-| [KataGo](https://github.com/lightvector/KataGo) v1.18.1（OpenCL / Eigen 官方发行 exe） | 围棋 AI 引擎，作为独立子进程调用（不链接其代码） | MIT | `KATAGO-ENGINE-LICENSE.txt` |
-| [kata1-b18c384nbt](https://katagotraining.org/networks/) 神经网络 | 引擎权重，来自 katagotraining.org 官方发布 | KataGo Neural Network License（MIT 式） | `KATAGO-NETWORK-LICENSE.txt` |
+| [KataGo v1.19.0](https://github.com/lightvector/KataGo/releases/tag/v1.19.0)（TensorRT / OpenCL / Eigen 官方发行 exe） | 围棋 AI 引擎，作为独立子进程调用（不链接其代码） | MIT | `KATAGO-ENGINE-LICENSE.txt` |
+| [g170e-b10c128-s1141046784-d204142634](https://katagoarchive.org/g170/neuralnets/index.html) | CPU 轻量网络，支持 9、13、19 路 | [KataGo g170](https://katagotraining.org/network_license/) | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| [kata1-tf3-b11c768-s12802M-d6703M 与 kata1-b18c384nbt](https://katagotraining.org/networks/) | Transformer 和经典卷积网络权重 | [KataGo Neural Network License](https://katagotraining.org/network_license/) | `KATAGO-NETWORK-LICENSE.txt` |
+| [NVIDIA TensorRT 10.16.1.11](https://pypi.nvidia.com/tensorrt-cu13-libs/) | 可选 Windows 运行库，按需下载，发行包不含 | NVIDIA | 下载包内的 `*.dist-info/LICENSE.txt` |
+| [NVIDIA CUDA Runtime 13.2.86](https://pypi.org/project/nvidia-cuda-runtime/13.2.86/) | 可选 Windows 运行库，按需下载，发行包不含 | NVIDIA | 下载包内的 `*.dist-info/licenses/License.txt` |
 | [b18c384nbt-humanv0](https://github.com/lightvector/KataGo/releases/tag/v1.15.0) 人类棋风网络 | 20K～9D 人类策略，按需下载约95MB | KataGo Neural Network License（MIT 式） | `KATAGO-NETWORK-LICENSE.txt` |
 | [KaTrain](https://github.com/sanderland/katrain) Calibrated Rank 算法 | 快速练习的等级候选数公式及关键着/收官保护适配 | MIT | `KATRAIN-LICENSE.txt` |
 

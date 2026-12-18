@@ -1,16 +1,19 @@
 /** 对局页：棋盘 + 计时 + 操作 + AI推荐/形势判断 + 点目/结果流程。 */
 
-import { api, hintProgress, streamHint } from "../api";
+import { api } from "../api";
+import { streamPositionHints } from "../hint-history";
+import { HintPanel } from "../hint-panel";
 import { GoBoard } from "../board";
 import { sfx } from "../audio";
 import { errPayloadText, errText, t } from "../i18n";
 import { difficultyDetails, difficultyLabel, difficultySummary } from "../difficulty";
 import type { GameState, TerritoryData, WsEvent } from "../types";
-import { closeDialog, coordName, engineStatus, fmtClock, showDialog, showScreen, toast } from "../main";
+import { beforeLastStone, closeDialog, coordName, engineStatus, fmtClock, showDialog, showScreen, toast } from "../main";
 
 const BLACK = 1;
 
 let board: GoBoard;
+let panel: HintPanel;
 let state: GameState | null = null;
 let hintOn = false;
 let hintAbort: AbortController | null = null;
@@ -24,6 +27,7 @@ let winrateHist: { n: number; wr: number }[] = [];
 
 
 export function initPlay(): void {
+  panel?.close();
   const root = document.getElementById("screen-play")!;
   root.innerHTML = `
   <main class="play-main">
@@ -44,7 +48,7 @@ export function initPlay(): void {
       <div class="strength-note" id="strength-info"></div>
     </aside>
     <section class="board-wrap"><div class="board-frame"><canvas id="play-canvas"></canvas></div></section>
-    <aside class="panel right">
+    <aside class="panel right" id="play-history">
       <div class="sec" style="flex:1;display:flex;flex-direction:column;min-height:0">
         <h3>${t("play.moves")}</h3>
         <div class="movelist" id="movelist"></div>
@@ -55,11 +59,8 @@ export function initPlay(): void {
         <div class="wr-now"><span>${t("stone.black")} <b id="wr-b">50%</b></span><span id="wr-lead">${t("play.balanced")}</span><span>${t("stone.white")} <b id="wr-w">50%</b></span></div>
         <div class="wr-bar"><i id="wr-fill" style="width:50%"></i></div>
       </div>
-      <div class="sec" id="hint-sec">
-        <h3>${t("play.hint_title")}</h3>
-        <div class="hint-box" id="hint-box"><span class="pct">—</span><div id="hint-text" role="status" aria-live="polite">${t(hintOn ? "play.hint_wait" : "play.hint_off")}</div></div>
-      </div>
     </aside>
+    <aside class="panel right" id="score-panel" hidden aria-live="polite"></aside>
   </main>
   <footer class="controls">
     <button class="btn" id="btn-undo">${t("play.undo")}<span class="kbd">Ctrl+Z</span></button>
@@ -75,6 +76,7 @@ export function initPlay(): void {
   </footer>`;
 
   board = new GoBoard(document.getElementById("play-canvas") as HTMLCanvasElement, {
+    onHover: point => panel.hover(point),
     onPlay: async (p) => {
       if (!state || state.status !== "playing") return;
       try {
@@ -84,7 +86,8 @@ export function initPlay(): void {
       }
     },
     onToggleDead: async (p) => {
-      if (!state) return;
+      if (!state?.score_preview || state.status !== "scoring") return;
+      const previous = state;
       const cur = new Set(state.dead_stones);
       if (cur.has(p)) cur.delete(p);
       else cur.add(p);
@@ -93,18 +96,18 @@ export function initPlay(): void {
           "/api/game/dead-stones",
           { points: [...cur] },
         );
-        if (state) {
-          state.dead_stones = [...cur];
-          state.score_preview = r.score_preview;
-        }
+        if (state !== previous) return; // 新 WS 快照已接管画面
+        state.dead_stones = [...cur];
+        state.score_preview = r.score_preview;
         board.setDeadStones(cur);
-        renderScoringDialog();
+        renderScoring(state);
       } catch (e) {
         toast(errText(e), true);
       }
     },
   });
 
+  panel = new HintPanel(root, board, () => ({ game_id: state!.id }));
   const $ = (id: string) => document.getElementById(id)! as HTMLElement;
   els = {
     "pc-b": $("pc-b"), "pc-w": $("pc-w"),
@@ -115,7 +118,6 @@ export function initPlay(): void {
     "clock-b": $("clock-b"), "clock-w": $("clock-w"),
     rules: $("rules-note"), movelist: $("movelist"),
     wrB: $("wr-b"), wrW: $("wr-w"), wrLead: $("wr-lead"), wrFill: $("wr-fill"),
-    hintText: $("hint-text"), hintSec: $("hint-sec"),
     chip: document.getElementById("top-chip")!,
   };
 
@@ -159,10 +161,23 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+export function currentGame(): GameState | null {
+  return state;
+}
+
+/** 从主菜单的 REST 快照补齐尚未收到的对局状态，进入对局时再显示弹层。 */
+export function syncMenuGame(game: GameState | null): void {
+  if (game) applyState(game, true);
+  else state = null;
+}
+
 export function activatePlay(): void {
+  panel.syncRecent();
   if (state) applyState(state, true);
 }
 export function deactivatePlay(): void {
+  panel.close();
+  els.chip.style.display = "none";
   hintAbort?.abort();
   hintAbort = null;
   hintKey = "";
@@ -178,13 +193,36 @@ export function reapplyPlay(): void {
 }
 
 // ── 操作 ──
+type UndoResult = { ok: boolean; undid: number };
+let undoPending = false;
+
 async function doUndo(): Promise<void> {
+  if (undoPending || state?.status !== "playing") return;
+  const original = state;
+  undoPending = true;
   try {
-    const r = await api<{ ok: boolean; undid: number }>("/api/game/undo", {});
-    if (!r.ok) toast(t("play.no_undo"));
+    const r = await api<UndoResult>("/api/game/undo", {});
+    if (!r.ok) {
+      toast(t("play.no_undo"));
+      return;
+    }
+    if (original.takeover && original.last_move === null && r.undid === 1) {
+      // 旧服务仍在运行时仅撤一手。每次补退前核对原对局及完整前缀，避免误撤新棋。
+      const target = beforeLastStone(original.moves);
+      for (let n = original.moves.length - 1; n > target; n--) {
+        const { game } = await api<{ game: GameState | null }>("/api/state");
+        if (!document.getElementById("screen-play")?.classList.contains("active")
+          || !game?.takeover || game.id !== original.id || game.status !== "playing" || game.moves.length !== n
+          || game.moves.some((m, i) => m.color !== original.moves[i].color || m.point !== original.moves[i].point)) break;
+        const more = await api<UndoResult>("/api/game/undo", {});
+        if (!more.ok || more.undid !== 1) break;
+      }
+    }
     // 由 WS 的新局面统一刷新，避免迟到的 HTTP 响应擦掉已经更新的两层标记。
   } catch (e) {
     toast(errText(e), true);
+  } finally {
+    undoPending = false;
   }
 }
 
@@ -197,7 +235,7 @@ async function doPass(): Promise<void> {
   }
 }
 
-/** 主动点目：交给引擎判定死活并预览结果，接受与否在点目弹层中选择。 */
+/** 主动点目：引擎判定死活后，在右栏预览结果。 */
 async function doScore(): Promise<void> {
   if (!state || state.status !== "playing") return;
   try {
@@ -240,14 +278,7 @@ function clearHints(): void {
   hintKey = "";
   hintMoveCount = -1;
   board.setHints(null);
-  showHintMessage(t(hintOn ? "play.hint_wait" : "play.hint_off"));
-}
-
-function showHintMessage(message: string, busy = false): void {
-  els.hintText.textContent = message;
-  els.hintSec.setAttribute("aria-busy", String(busy));
-  const pct = els.hintText.parentElement!.querySelector(".pct");
-  if (pct) pct.textContent = "—";
+  panel.update(null, hintOn ? t("play.hint_wait") : "");
 }
 
 /** 手数相同也可能已悔棋重下或重新接管，按整条着法序列识别请求局面。 */
@@ -267,47 +298,32 @@ async function fetchHint(): Promise<void> {
     || !document.getElementById("screen-play")?.classList.contains("active")) return;
   const key = positionKey();
   if (hintAbort && hintKey === key) {
-    if (hintMoveCount !== state.moves.length) showHintMessage(t("play.hint_loading"), true);
+    if (hintMoveCount !== state.moves.length) panel.update(null, t("play.hint_loading"), true);
     return;
   }
   hintAbort?.abort();
   const controller = new AbortController();
   hintAbort = controller;
   hintKey = key;
-  showHintMessage(t("play.hint_loading"), true);
+  panel.update(null, t("play.hint_loading"), true);
   try {
-    await streamHint("/api/game/hint/stream", controller.signal, (h) => {
+    await streamPositionHints(state, state.moves.length, controller.signal, (h) => {
       // 响应到达时局面或轮次已变 → 丢弃
       if (controller.signal.aborted || !hintOn || !state || state.status !== "playing" || key !== positionKey()
         || h.move_count !== state.moves.length || !isHumanTurn()) return;
       hintMoveCount = h.move_count;
-      els.hintSec.setAttribute("aria-busy", String(h.thinking));
+      panel.update(h);
       if (h.ownership?.length === state.size * state.size) {
         ownership = h.ownership;
       }
       // 同一份分析的推荐和归属一次绘制，避免重复绘制整盘棋子。
-      board.setHints(h.recommend_pass ? null : h.moves, terrOn ? ownership : null);
-      if (h.moves.length || h.recommend_pass) {
-        const m = h.moves[0];
-        const coord = h.recommend_pass ? t("rv.pass_move") : coordName(m.point, state.size);
-        // 胜率按玩家棋色显示：推荐只在轮到该玩家时出现，视角即推荐局面的行棋方
-        const wr = h.recommend_pass ? h.winrate_black : m.winrate_black;
-        const myWr = h.to_play === BLACK ? wr : 1 - wr;
-        els.hintText.innerHTML = t("play.hint_item", {
-          color: t(h.to_play === BLACK ? "stone.black" : "stone.white"),
-          p: (myWr * 100).toFixed(1),
-          progress: hintProgress(h),
-        });
-        els.hintText.parentElement!.querySelector(".pct")!.textContent = coord;
-      } else {
-        showHintMessage(t("rv.hint_empty"), h.thinking);
-      }
+      board.setHints(h, terrOn ? ownership : null);
       updateWinrate(h.winrate_black, h.score_lead_black);
     });
   } catch (e) {
     if (!controller.signal.aborted && hintOn && key === positionKey()
       && state?.status === "playing") {
-      showHintMessage(t("play.hint_failed"));
+      panel.update(null, t("play.hint_failed"));
       toast(errText(e), true);
     }
   } finally {
@@ -413,6 +429,7 @@ function applyState(s: GameState, force = false): void {
   const prev = state;
   state = s;
   if (positionKey(prev) !== positionKey(s) || s.status !== "playing") {
+    panel.update(null);
     hintMoveCount = -1;
     ownership = null;
     board.setHints(null);
@@ -423,11 +440,18 @@ function applyState(s: GameState, force = false): void {
   if (s.id !== gameId) {
     gameId = s.id;
     winrateHist = [];
+    els.wrB.textContent = els.wrW.textContent = "50%";
+    els.wrLead.textContent = t("play.balanced");
+    els.wrFill.style.width = "50%";
     drawWinrateCurve();
   }
 
   if (board.size !== s.size) board.setSize(s.size); // 仅尺寸变化时重置
 
+  board.setHistory(s.moves);
+  board.mode = s.status === "scoring" ? "scoring" : "play";
+  board.clickableColor =
+    s.status === "playing" ? (s.mode === "ai" ? s.human_color : s.to_play) : null;
   // 落子动画：对比新手
   if (
     prev &&
@@ -446,9 +470,6 @@ function applyState(s: GameState, force = false): void {
   }
 
   board.setDeadStones(s.dead_stones);
-  board.mode = s.status === "scoring" ? "scoring" : "play";
-  board.clickableColor =
-    s.status === "playing" ? (s.mode === "ai" ? s.human_color : s.to_play) : null;
 
   // 左侧卡片
   els["name-b"].textContent = s.names.black;
@@ -463,8 +484,7 @@ function applyState(s: GameState, force = false): void {
   const diff = difficultyLabel(s.difficulty, s.ai_style);
   els.chip.title = s.mode === "ai" ? difficultyDetails(s.difficulty, engineStatus, s.ai_style) : "";
   document.getElementById("strength-info")!.textContent = s.mode === "ai" ? difficultySummary(s.difficulty, engineStatus, s.ai_style) : "";
-  els.chip.style.display = "";
-  els.chip.textContent =
+  const mode =
     s.mode === "ai"
       ? t("play.chip_ai", {
           diff,
@@ -473,6 +493,7 @@ function applyState(s: GameState, force = false): void {
       : s.takeover
         ? t("play.chip_takeover")
         : t("play.chip_pvp");
+  els.chip.textContent = `${t("board.lines", { n: s.size })} · ${mode}`;
   document.getElementById("btn-review")!.style.display = s.review_source ? "" : "none";
 
   // 手数列表
@@ -503,11 +524,13 @@ function applyState(s: GameState, force = false): void {
         komi: s.komi,
       })}<br>${t("play.rules_move", { n: s.moves.length + 1 })}`;
 
-  // 按钮状态（点目阶段的出口在点目弹层：确认结果 / 继续对弈）
+  // 点目阶段在右栏确认结果或继续对弈。
   setBtn("btn-undo", s.status === "playing");
   setBtn("btn-pass", s.status === "playing");
   setBtn("btn-score", s.status === "playing");
   setBtn("btn-resign", s.status === "playing");
+  setBtn("btn-hint", s.status === "playing");
+  setBtn("btn-terr", s.status === "playing");
 
   // AI 推荐/形势：局面一变立即撤下旧覆盖层（避免标记落在对方新子上），再按需刷新
   if (s.status === "playing") {
@@ -525,11 +548,11 @@ function applyState(s: GameState, force = false): void {
     if (hintAbort || hintMoveCount !== -1) clearHints();
   }
 
-  // 点目 / 结果流程
-  // 返回原复盘后，后台试下对局的终局状态不能再次弹窗遮住复盘页。
+  // 返回原复盘后，后台对局不能重新显示试下角标或弹层。
   if (!document.getElementById("screen-play")!.classList.contains("active")) return;
-  if (s.status === "scoring") showScoringDialog();
-  else if (!s.result) closeDialog();
+  els.chip.style.display = "";
+  renderScoring(s);
+  if (!s.result) closeDialog();
   if (s.status === "ended" && s.result) showResultDialog(s);
 }
 
@@ -582,36 +605,30 @@ function scoreText(winner: number, margin: number, b: number, w: number): string
       });
 }
 
-// ── 点目弹层 ──
-function showScoringDialog(): void {
-  // 引擎死活判定完成前无预览：先给"等待 + 继续对弈"出口，判定到达后整层重渲染
-  if (!state?.score_preview) {
-    const wait = showDialog(`
-      <h2>${t("play.score_title")}</h2>
-      <div class="body">${t("play.scoring_wait")}</div>
-      <div class="actions">
-        <button class="btn" id="dlg-continue">${t("play.score_resume")}</button>
-      </div>`);
-    wait.querySelector("#dlg-continue")!.addEventListener("click", doResume);
-    return;
-  }
-  const sp = state.score_preview;
-  const d = showDialog(`
-    <h2>${t("play.score_title")}</h2>
-    <div class="body">
-      ${t("play.score_desc")}
-      <div class="score-line">
-        <span>${t("play.black_area", { b: sp.black_area })}</span>
-        <span style="color:var(--gold-soft)">${scoreText(sp.winner, sp.margin, sp.black_area, sp.white_area)}</span>
-        <span>${t("play.white_area", { w: sp.white_area })}</span>
-      </div>
+// 点目占用右栏，保持棋盘尺寸与位置不变，让每颗棋子都能点击改判。
+function renderScoring(s: GameState): void {
+  const d = document.getElementById("score-panel")!;
+  const scoring = s.status === "scoring";
+  document.getElementById("play-history")!.hidden = scoring;
+  d.hidden = !scoring;
+  if (!scoring) return;
+  const sp = s.score_preview;
+  d.innerHTML = `
+    <div class="sec">
+      <h3>${t("play.score_title")}</h3>
+      ${sp ? `<div class="score-line"><span class="stone-ico b"></span>${t("play.black_area", { b: sp.black_area })}</div>
+        <div class="score-line"><span class="stone-ico w"></span>${t("play.white_area", { w: sp.white_area })}</div>
+        <strong>${sp.winner ? t("play.score_margin", {
+          who: t(sp.winner === BLACK ? "stone.black" : "stone.white"), margin: sp.margin,
+        }) : t("play.draw")}</strong>
+        <p>${t(s.takeover ? "play.score_desc_takeover" : "play.score_desc")}</p>`
+        : `<p>${t("play.scoring_wait")}</p>`}
     </div>
     <div class="actions">
+      ${sp ? `<button class="btn primary" id="dlg-confirm">${t("play.score_confirm")}</button>` : ""}
       <button class="btn" id="dlg-continue">${t("play.score_resume")}</button>
-      <button class="btn primary" id="dlg-confirm">${t("play.score_confirm")}</button>
-    </div>`);
-  d.querySelector("#dlg-confirm")!.addEventListener("click", async () => {
-    closeDialog();
+    </div>`;
+  d.querySelector("#dlg-confirm")?.addEventListener("click", async () => {
     try {
       await api("/api/game/confirm-score", {});
     } catch (e) {
@@ -623,16 +640,11 @@ function showScoringDialog(): void {
 
 /** 拒绝点目结果：不撤手数，返回对弈继续下。 */
 async function doResume(): Promise<void> {
-  closeDialog();
   try {
     await api("/api/game/resume", {});
   } catch (e) {
     toast(errText(e), true);
   }
-}
-
-function renderScoringDialog(): void {
-  if (state?.status === "scoring") showScoringDialog();
 }
 
 // ── 结果弹层 ──
@@ -680,6 +692,16 @@ export function onGameEvent(ev: WsEvent): void {
   switch (ev.type) {
     case "engine":
     case "engine_restarted":
+      if (ev.type === "engine_restarted") {
+        ownership = null;
+        clearHints();
+        clearTerritory();
+      }
+      // TensorRT 初始化可能超过首报时限。就绪后只补发当前局面仍需要的请求。
+      if (ev.engine.available && state?.status === "playing") {
+        if (hintOn && !hintAbort && hintMoveCount < 0) void fetchHint();
+        if (terrOn && !ownership) void fetchTerritory();
+      }
       if (state?.mode === "ai") {
         els.chip.title = difficultyDetails(state.difficulty, ev.engine, state.ai_style);
         document.getElementById("strength-info")!.textContent = difficultySummary(state.difficulty, ev.engine, state.ai_style);

@@ -16,7 +16,7 @@ export function difficultyDetails(id: string, status: EngineStatus | null, style
   if (!engine) return t("diff.pending");
   const preset = status?.difficulties.find((x) => x.id === id);
   const visits = id !== "max" && style === "rank" ? 1 : preset ? (engine.gpu ? preset.visits : preset.cpu_visits) : "—";
-  const scale = engine.model.startsWith("lionffen_b6c64") ? "b6c64" : "b18c384nbt";
+  const scale = engine.model.match(/(?:tf\d+-)?b\d+c\d+(?:nbt)?/)?.[0] ?? "—";
   const main = t("diff.engine_details", {
     backend: engine.backend, model: engine.model, scale, visits,
   });
@@ -30,6 +30,6 @@ export function difficultySummary(id: string, status: EngineStatus | null, style
   const preset = status.difficulties.find((x) => x.id === id);
   const visits = id !== "max" && style === "rank" ? 1 : preset ? (status.engine.gpu ? preset.visits : preset.cpu_visits) : "—";
   return t(id === "max" ? "diff.active_max" : style === "rank" ? "diff.active_quick" : "diff.active_human", {
-    model: status.engine.model, backend: status.engine.backend, visits,
+    model: status.engine.model.replace(/^kata1-(tf\d+-b\d+c\d+)-.*$/, "$1"), backend: status.engine.backend, visits,
   });
 }

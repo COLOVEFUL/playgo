@@ -12,7 +12,9 @@ import contextlib
 import json
 import logging
 import math
+import os
 import random
+import re
 import subprocess
 import sys
 import uuid
@@ -46,7 +48,26 @@ def to_kata_coords(point: int, size: int = 19) -> str:
 def from_kata_coords(s: str, size: int = 19) -> int:
     x = KATA_LETTERS.index(s[0].upper())
     y = size - int(s[1:])
+    if x >= size or not 0 <= y < size:
+        msg = f"坐标越界: {s}"
+        raise ValueError(msg)
     return y * size + x
+
+
+def _principal_variation(info: dict, point: int, size: int) -> list[int | None]:
+    """KataGo 的 pv 从候选本身开始。截断异常尾部，不能跳过一手导致黑白错位。"""
+    line: list[int | None] = [point]
+    pv = info.get("pv")
+    if not isinstance(pv, list) or not pv or pv[0] != info["move"]:
+        return line
+    for move in pv[1 : settings.VARIATION_REPLIES + 1]:
+        if not isinstance(move, str):
+            break
+        try:
+            line.append(None if move.lower() == "pass" else from_kata_coords(move, size))
+        except (ValueError, IndexError):
+            break
+    return line
 
 
 @dataclass
@@ -62,11 +83,13 @@ class Analysis:
     score_lead_black: float  # 目差（黑领先为正）
     ownership: list[float]  # +黑 -白，len=size*size
     best_moves: list[dict] = field(default_factory=list)
-    # 每项: {point, order, prior, winrate_black, score_lead_black, pv:[(color,point)]}
+    # pv 为从候选自身开始的落点数组，None 表示停一手。
     visits: int = 0
     human_policy: list[float] = field(default_factory=list)
     policy: list[float] = field(default_factory=list)
     top_is_pass: bool = False  # 保留搜索第一候选的 pass，推荐列表仍只包含落点
+    pass_winrate_black: float | None = None  # 停一手也有独立的落子后胜率
+    pass_score_lead_black: float | None = None
 
 
 class EngineError(PlayGoError):
@@ -79,7 +102,8 @@ class KataGoEngine:
     def __init__(self, exe: Path, model: Path, backend: str) -> None:
         self.exe = exe
         self.model = model
-        self.backend = backend  # "eigen" | "opencl"
+        self.backend = backend
+        self.version: str | None = None  # 按运行中进程的输出识别，允许旧版离线启动
         human_path = settings.DOWNLOADED_DIR / settings.HUMAN_MODEL_NAME
         self.human_model = human_path if human_path.exists() else None
         self.proc: asyncio.subprocess.Process | None = None
@@ -93,18 +117,18 @@ class KataGoEngine:
         self._any_response_seen = False
         self._ready_line_seen = False
         self._stderr_tail: list[str] = []
-        # Eigen CPU 减线程，OpenCL 按 GPU 线程
-        self.num_threads = 2 if backend == "eigen" else 12
+        self.num_threads = 12 if self.is_gpu else 2
 
     @property
     def is_gpu(self) -> bool:
-        return self.backend == "opencl"
+        return self.backend in {"opencl", "tensorrt"}
 
     def describe(self) -> dict:
         return {
             "exe": str(self.exe),
             "model": self.model.name,
             "backend": self.backend,
+            "version": self.version,
             "gpu": self.is_gpu,
             "human_model": self.human_model.name if self.human_model else None,
         }
@@ -143,10 +167,16 @@ class KataGoEngine:
             ]
             if self.human_model:
                 cmd.extend(["-human-model", str(self.human_model)])
+            env = None
+            if self.backend == "tensorrt":
+                env = os.environ.copy()
+                paths = [str(path) for path in settings.nvidia_dirs()]
+                env["PATH"] = os.pathsep.join([*paths, env.get("PATH", "")])
             log.info("启动引擎: %s", " ".join(cmd))
             try:
                 self.proc = await asyncio.create_subprocess_exec(
                     *cmd,
+                    env=env,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -163,14 +193,16 @@ class KataGoEngine:
             self._reader = asyncio.create_task(self._read_stdout())
             self._watcher = asyncio.create_task(self._read_stderr())
 
+            # 首次 OpenCL 调优和 TensorRT 构建可能耗时数分钟，与分析查询时限无关。
+            ready_timeout = 600 if self.is_gpu else 120
             try:
-                await asyncio.wait_for(self._wait_ready(), timeout=120)
+                await asyncio.wait_for(self._wait_ready(), timeout=ready_timeout)
             except TimeoutError:
                 await self.stop()
-                msg = "引擎就绪超时（120s）"
+                msg = f"引擎就绪超时（{ready_timeout}s）"
                 self.failed_reason = msg
                 raise EngineError(
-                    msg, code="engine.ready_timeout", params={"seconds": 120}
+                    msg, code="engine.ready_timeout", params={"seconds": ready_timeout}
                 ) from None
             self.ready = True
             log.info("引擎就绪: %s", self.describe())
@@ -245,6 +277,10 @@ class KataGoEngine:
             if text:
                 self._stderr_tail.append(text)
                 del self._stderr_tail[:-30]  # 只留末尾 30 行供排错
+                if self.version is None:
+                    match = re.search(r"\bKataGo (v\d+\.\d+\.\d+)", text)
+                    if match:
+                        self.version = match[1]
                 if "Started, ready to begin handling requests" in text:
                     self._ready_line_seen = True
                 log.debug("[katago] %s", text)
@@ -323,6 +359,7 @@ class KataGoEngine:
         if max_time is not None:
             payload.setdefault("overrideSettings", {})["maxTime"] = max_time
         if on_update:
+            payload["analysisPVLen"] = settings.VARIATION_REPLIES
             payload["reportDuringSearchEvery"] = settings.HINT_REPORT_SECONDS
             self._progress[rid] = lambda data: on_update(self._normalize(data, to_move, size))
         fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
@@ -370,6 +407,7 @@ class KataGoEngine:
         ownership = list(data.get("ownership") or [0.0] * (size * size))
         best: list[dict] = []
         ordered = sorted(data.get("moveInfos", []), key=lambda m: m.get("order", 99))
+        passing = next((m for m in ordered if m.get("move", "").lower() == "pass"), {})
         for m in ordered:
             mv = m.get("move", "")
             if not mv or mv.lower() == "pass":
@@ -385,7 +423,7 @@ class KataGoEngine:
                     "prior": m.get("prior", 0.0),
                     "winrate_black": m["winrate"],
                     "score_lead_black": m["scoreLead"],
-                    "pv": m.get("pvVisits", None) or [],
+                    "pv": _principal_variation(m, point, size),
                 }
             )
         return Analysis(
@@ -398,6 +436,8 @@ class KataGoEngine:
             human_policy=list(data.get("humanPolicy") or []),
             policy=list(data.get("policy") or []),
             top_is_pass=bool(ordered and ordered[0].get("move", "").lower() == "pass"),
+            pass_winrate_black=passing.get("winrate"),
+            pass_score_lead_black=passing.get("scoreLead"),
         )
 
     # ── AI 行棋（按难度） ────────────────────────────────
@@ -426,9 +466,9 @@ class KataGoEngine:
         if human and not self.human_model:
             msg = "缺少人类棋风模型"
             raise EngineError(msg, code="engine.human_model_required")
-        if human and size != settings.BOARD_SIZE:
-            msg = "人类段级位只适用于十九路"
-            raise EngineError(msg, code="engine.human_board_size")
+        if human and size not in settings.BOARD_SIZES:
+            msg = "不支持的对局路数"
+            raise EngineError(msg, code="game.bad_board_size")
         visits = preset["cpu_visits"] if not self.is_gpu else preset["visits"]
         if quick:
             visits = 1
@@ -457,14 +497,21 @@ class KataGoEngine:
                 raise EngineError(msg, code="engine.policy_missing")
             assert legal is not None
             return quick_move(ana.policy, legal, settings.QUICK_RANKS[difficulty]), ana
-        point = self._choose(ana, preset, legal)
+        point = self._choose(ana, preset, legal, size=size)
         return point, ana
 
-    def _choose(self, ana: Analysis, preset: dict, legal: set[int] | None = None) -> int | None:
+    def _choose(
+        self,
+        ana: Analysis,
+        preset: dict,
+        legal: set[int] | None = None,
+        *,
+        size: int = settings.BOARD_SIZE,
+    ) -> int | None:
         if preset["pick"] == "human":
             msg = "无有效人类策略"
             # 缺字段/模型不兼容必须报错，绝不静默用超强主网络替代目标等级。
-            if len(ana.human_policy) != settings.BOARD_SIZE**2 + 1:
+            if len(ana.human_policy) != size * size + 1:
                 raise EngineError(msg, code="engine.human_policy_missing")
             if ana.top_is_pass:
                 return None
@@ -485,8 +532,7 @@ class KataGoEngine:
 
 
 # ── 引擎包选择持久化（backend/engines/choice.json）──────────────────
-# 只在用户显式切换时写入；缺省选择按磁盘已装包推导（GPU 装全→gpu，否则 cpu），
-# 于是"全新装机下载完 GPU 包"时推导默认自然翻转为 gpu，即下载后自动切换。
+# 显式选择始终优先；没写过选择时按磁盘上已装好的包推导。
 
 
 def _choice_path() -> Path:
@@ -511,18 +557,25 @@ def write_choice(pkg_id: str) -> None:
     tmp.replace(path)
 
 
-def _pkg_installed(pkg: settings.EnginePackage) -> bool:
-    """包是否装全（exe 与配套网络都在；文件即事实，与下载器幂等判定一致）。"""
-    return pkg.exe.exists() and pkg.model.exists()
+def package_installed(pkg: settings.EnginePackage) -> bool:
+    """旧 CPU、GPU 包可离线运行，missing 仍提示补齐新版引擎或模型。"""
+    return (
+        pkg.runtime_exe.is_file()
+        and pkg.runtime_model.is_file()
+        and (pkg.backend != "tensorrt" or all(installed(i) for i in pkg.items))
+    )
 
 
 def _default_choice() -> str:
-    """缺省选择：老环境（GPU 包已装全）保持 GPU 体验不变，全新装机默认 CPU 轻量包。"""
-    return "gpu" if _pkg_installed(settings.PACKAGES["gpu"]) else "cpu"
+    for key in settings.ENGINE_PRIORITY:
+        pkg = settings.PACKAGES.get(key)
+        if pkg and package_installed(pkg):
+            return key
+    return "cpu"
 
 
 class EngineManager:
-    """持有当前引擎包对应的引擎进程；启动顺序 = 用户选择优先，另一已装包兜底。"""
+    """用户选择优先，依次尝试其他已安装的包，回落不改写用户选择。"""
 
     def __init__(self) -> None:
         self.engine: KataGoEngine | None = None
@@ -531,12 +584,13 @@ class EngineManager:
         self._restart_lock = asyncio.Lock()
 
     def _ordered_packages(self) -> list[settings.EnginePackage]:
-        """启动候选包：选中包优先，另一包仅在装全时兜底（如无 OpenCL 设备回落 CPU）。"""
+        """TensorRT 启动失败时优先用 OpenCL 加载相同的 Transformer 权重。"""
         selected = settings.PACKAGES[self.selected_id]
-        other = settings.PACKAGES["cpu" if selected.id == "gpu" else "gpu"]
         cands = [selected]
-        if other.id != selected.id and _pkg_installed(other):
-            cands.append(other)
+        for key in settings.ENGINE_PRIORITY:
+            other = settings.PACKAGES.get(key)
+            if other and key != selected.id and package_installed(other):
+                cands.append(other)
         return cands
 
     def _package_view(self, pkg: settings.EnginePackage) -> dict:
@@ -547,10 +601,14 @@ class EngineManager:
         return {
             "id": pkg.id,
             "backend": pkg.backend,
-            "gpu": pkg.backend == "opencl",
-            "model": pkg.model.name,
-            "installed": _pkg_installed(pkg),
-            "active": bool(self.engine and self.engine.backend == pkg.backend),
+            "gpu": pkg.backend != "eigen",
+            "model": pkg.runtime_model.name,
+            "installed": package_installed(pkg),
+            "active": bool(
+                self.engine
+                and self.engine.backend == pkg.backend
+                and self.engine.model == pkg.runtime_model
+            ),
             "missing": missing,
             "size_mb": sum(m["size_mb"] for m in missing),
         }
@@ -558,6 +616,7 @@ class EngineManager:
     def status(self) -> dict:
         return {
             "available": self.engine.ready if self.engine else False,
+            "starting": self._starting is not None and self.engine is None,
             "engine": self.engine.describe() if self.engine else None,
             "selected": self.selected_id,
             "packages": [self._package_view(p) for p in settings.PACKAGES.values()],
@@ -586,9 +645,9 @@ class EngineManager:
         if self._starting:
             return await asyncio.shield(self._starting)
         cands = [
-            KataGoEngine(p.exe, p.model, p.backend)
+            KataGoEngine(p.runtime_exe, p.runtime_model, p.backend)
             for p in self._ordered_packages()
-            if _pkg_installed(p)
+            if package_installed(p)
         ]
         if not cands:
             msg = "未找到可用引擎，请先下载"
@@ -618,9 +677,17 @@ class EngineManager:
         if not task.cancelled():
             task.exception()  # 所有等待者已离开时也收取启动异常，避免未检索警告
 
-    async def restart(self) -> KataGoEngine:
+    async def restart(
+        self, *, select_id: str | None = None, failed: KataGoEngine | None = None
+    ) -> KataGoEngine:
         """重建引擎（下载补齐文件/实例疑似卡死时）。select/_after/自愈重试共用，串行执行。"""
         async with self._restart_lock:
+            # 切换引擎会唤醒旧进程的挂起查询。等到锁时新实例已就绪，不能再杀一次。
+            if failed is not None and failed is not self.engine:
+                return await self.ensure_started()
+            if select_id is not None:
+                write_choice(select_id)
+            self.selected_id = read_choice() or _default_choice()
             if self._starting:
                 # 等在途启动收尾，绝不 cancel——cancel 会孤儿化半启动的子进程
                 with contextlib.suppress(BaseException):
@@ -633,9 +700,7 @@ class EngineManager:
     async def select(self, pkg_id: str) -> KataGoEngine:
         """切换引擎包：持久化选择 → 停旧 → 启新（选中包启动失败回落另一已装包，
         选择不回写撤销——保留用户意图，状态里 selected != active 供前端提示）。"""
-        write_choice(pkg_id)
-        self.selected_id = pkg_id
-        return await self.restart()
+        return await self.restart(select_id=pkg_id)
 
     # ── 带自愈的查询入口：超时/进程退出=实例疑似卡死或被切换重启，重启后重试一次 ──
 
@@ -647,8 +712,8 @@ class EngineManager:
             except EngineError as e:
                 if e.code not in ("engine.analyze_timeout", "engine.exited") or attempt == 2:
                     raise
-                log.warning("引擎无响应/已退出，重启后重试: %s", e)
-                await self.restart()
+                log.warning("引擎无响应/已退出，检查当前实例后重试: %s", e)
+                await self.restart(failed=engine)
         raise EngineError(msg="unreachable", code="engine.not_ready")
 
     async def analyze(

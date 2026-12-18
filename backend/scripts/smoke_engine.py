@@ -6,11 +6,21 @@
 import asyncio
 import sys
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, "src")
 
 from playgo import settings
-from playgo.katago import EngineManager, KataGoEngine, from_kata_coords, read_choice, to_kata_coords
+from playgo.katago import (
+    EngineManager,
+    KataGoEngine,
+    from_kata_coords,
+    package_installed,
+    read_choice,
+    to_kata_coords,
+)
 from playgo.rules import BLACK
 
 # Windows GBK 控制台打不出 ✓/✅ 等字符时的兜底
@@ -44,16 +54,38 @@ async def test_difficulties(engine: KataGoEngine, moves: list[tuple[int, int | N
         print(f"[OK] {diff} 选点 {pt} 用时 {time.monotonic() - t0:.1f}s")
 
 
-async def main() -> None:
-    test_coords()
-    mgr = EngineManager()
+async def test_small_boards(engine: KataGoEngine) -> None:
+    """小棋盘除了能落子，还须返回真实的目差与归属，不能只校验数组长度。"""
+    for size in (9, 13):
+        low = 2 if size == 9 else 3
+        corner = low * (size + 1)
+        area = size * size
+        moves: list[tuple[int, int | None]] = [(1, corner), (2, area - 1 - corner)]
+        ana = await engine.analyze(moves, to_move=BLACK, max_visits=40, size=size, komi=6.5)
+        assert len(ana.ownership) == area
+        assert any(abs(v) > 0.12 for v in ana.ownership), "引擎未给出有效归属"
+        assert ana.best_moves
+        assert all(0 <= m["point"] < area for m in ana.best_moves)
+        for style in ("rank", "human") if engine.human_model else ("rank",):
+            point, result = await engine.pick_move(
+                moves, BLACK, "10k", style=style, size=size, komi=6.5
+            )
+            assert point is not None
+            assert 0 <= point < area
+            assert len(result.policy if style == "rank" else result.human_policy) == area + 1
+        print(f"[OK] {engine.backend} {size} 路策略与形势，目差 {ana.score_lead_black:+.1f}")
+
+
+async def test_active(mgr: EngineManager) -> None:
     t0 = time.monotonic()
     engine = await mgr.ensure_started()
     print(f"[OK] 引擎就绪 {engine.describe()} 用时 {time.monotonic() - t0:.1f}s")
+    active = next(pkg["id"] for pkg in mgr.status()["packages"] if pkg["active"])
+    assert active == mgr.selected_id, f"启动回落: {mgr.selected_id} → {active}"
 
     # 空盘分析（首次含 OpenCL 调优）
     t0 = time.monotonic()
-    ana = await engine.analyze([], to_move=BLACK, max_visits=40)
+    ana = await engine.analyze([], to_move=BLACK, max_visits=40, size=19, komi=settings.KOMI)
     dt = time.monotonic() - t0
     print(
         f"[OK] 空盘分析 {dt:.1f}s 黑胜率={ana.winrate_black:.3f} "
@@ -76,7 +108,7 @@ async def main() -> None:
     # 入侵被网络判为对方势力，符号不稳定，不能用作视角校验。
     moves: list[tuple[int, int | None]] = [(1, 3 + 3 * 19), (2, 15 + 15 * 19), (1, 15 + 3 * 19)]
     t0 = time.monotonic()
-    ana2 = await engine.analyze(moves, to_move=2, max_visits=40)
+    ana2 = await engine.analyze(moves, to_move=2, max_visits=40, size=19, komi=settings.KOMI)
     own = ana2.ownership
     black_stone = own[3 + 3 * 19]  # 黑星位(3,3)本点
     white_stone = own[15 + 15 * 19]  # 白星位(15,15)本点
@@ -94,34 +126,39 @@ async def main() -> None:
 
     # AI 选点（各难度）
     await test_difficulties(engine, moves)
+    await test_small_boards(engine)
 
-    # ── 引擎包切换往返：CPU 轻量包（.txt.gz 旧格式端到端加载）→ 切回 GPU ──
-    cpu_pkg, gpu_pkg = settings.PACKAGES["cpu"], settings.PACKAGES["gpu"]
-    if cpu_pkg.exe.exists() and cpu_pkg.model.exists():
+    # 每个已装包均须真正启动并返回分析，后端相同、模型不同也不能误判成功。
+    for key, pkg in settings.PACKAGES.items():
+        if not package_installed(pkg) or key == active:
+            continue
         t0 = time.monotonic()
-        engine = await mgr.select("cpu")
-        assert engine.backend == "eigen", engine.describe()
-        assert engine.model.name == settings.LITE_MODEL_NAME, engine.describe()
-        print(f"[OK] select('cpu') → {engine.describe()} 用时 {time.monotonic() - t0:.1f}s")
-        ana3 = await engine.analyze([], to_move=BLACK, max_visits=20)
-        assert 0.2 < ana3.winrate_black < 0.7, f"轻量网空盘黑胜率异常: {ana3.winrate_black}"
+        engine = await mgr.select(key)
+        assert engine.backend == pkg.backend, engine.describe()
+        assert engine.model == pkg.runtime_model, engine.describe()
+        assert read_choice() == key
+        print(f"[OK] select('{key}') → {engine.describe()} 用时 {time.monotonic() - t0:.1f}s")
+        await test_small_boards(engine)
+        ana3 = await engine.analyze([], to_move=BLACK, max_visits=20, size=19, komi=settings.KOMI)
+        assert 0.2 < ana3.winrate_black < 0.7, f"空盘黑胜率异常: {ana3.winrate_black}"
         print(
-            f"[OK] 轻量网空盘分析 黑胜率={ana3.winrate_black:.3f} "
+            f"[OK] {key} 空盘分析 黑胜率={ana3.winrate_black:.3f} "
             f"目差={ana3.score_lead_black:+.1f} visits={ana3.visits}"
         )
-        expected = "cpu"
-        if gpu_pkg.exe.exists() and gpu_pkg.model.exists():
-            t0 = time.monotonic()
-            engine = await mgr.select("gpu")
-            assert engine.backend == "opencl", engine.describe()
-            expected = "gpu"
-            print(f"[OK] select('gpu') → {engine.describe()} 用时 {time.monotonic() - t0:.1f}s")
-        assert read_choice() == expected, f"choice.json 应为 {expected}: {read_choice()}"
-        print(f"[OK] choice.json = {read_choice()}")
-    else:
-        print("[SKIP] CPU 轻量包未装全（缺 eigen exe 或轻量网络），跳过切换测试")
 
-    await mgr.shutdown()
+
+async def main() -> None:
+    test_coords()
+    mgr = EngineManager()
+    # 先读取用户选择，测试切换时只在临时目录写入偏好。
+    with (
+        TemporaryDirectory() as tmp,
+        patch("playgo.katago._choice_path", return_value=Path(tmp) / "choice.json"),
+    ):
+        try:
+            await test_active(mgr)
+        finally:
+            await mgr.shutdown()
     print("全部通过 ✅")
 
 

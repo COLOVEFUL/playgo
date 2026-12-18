@@ -4,8 +4,9 @@
 悬停幽灵子、AI 推荐标记、形势热力图、死子标记、复盘导航。
 */
 
-import type { HintMove } from "./types";
-import { HINT_COLORS, hintBackground, hintWinrate, isPreferredHint, MAX_HINTS } from "./hint-style";
+import type { HintMove, HintPosition, PlayedMove, VariationMove } from "./types";
+import { changeTitle, gradeTitle, HINT_COLORS, HINT_LETTERS, hintBackground, MAX_HINTS, playedTitle } from "./hint-style";
+import { assessMove } from "./move-grade";
 import { t } from "./i18n";
 
 const BLACK = 1;
@@ -32,8 +33,13 @@ export class GoBoard {
   private sizeN = 19;
   private board: Int8Array;
   private lastMove: number | null = null;
+  private recent: { point: number; color: number; n: number }[] = [];
+  private recentCount = 1;
+  private preview: { grid: Int8Array; marks: Map<number, string>; last: number | null } | null = null;
+  private emphasized: number | null = null;
   private toPlay = BLACK;
-  private hints: HintMove[] | null = null;
+  private hintPosition: HintPosition | null = null;
+  private played: PlayedMove | null = null;
   private territory: number[] | null = null;
   private dead = new Set<number>();
   private anims = new Map<number, Anim>();
@@ -47,7 +53,7 @@ export class GoBoard {
     return this.sizeN;
   }
 
-  /** play: 人落子; scoring: 点死子; review: 仅展示 */
+  /** play: 人落子；scoring: 点死子；review: 从当前局面试下 */
   mode: "play" | "scoring" | "review" = "play";
   /** 哪一方的轮次允许点击落子（null=不可落子） */
   clickableColor: number | null = BLACK;
@@ -66,7 +72,8 @@ export class GoBoard {
   // ── 布局 ─────────────────────────────────────────────
 
   private get margin(): number {
-    return this.cssSize * 0.055;
+    // 小棋盘边缘至少留一格，容纳边线棋子、悬停圈与坐标。绘制和点击共用此边距。
+    return this.cssSize * Math.max(0.055, 1 / (this.sizeN + 1));
   }
   private get cell(): number {
     return (this.cssSize - this.margin * 2) / (this.sizeN - 1);
@@ -95,6 +102,56 @@ export class GoBoard {
     this.dead.clear();
     this.anims.clear();
     this.lastMove = null;
+    this.recent = [];
+    this.preview = null;
+    this.hover = null;
+    this.hintPosition = null;
+    this.played = null;
+    this.emphasized = null;
+    this.territory = null;
+    this.updateHintTitle();
+  }
+
+  setRecentCount(count: number): void {
+    this.recentCount = count;
+    this.render();
+  }
+
+  /** 使用真实手数。停一手保留序号，提子后同点再下只标最新那手。 */
+  setHistory(moves: { color: number; point: number | null }[], end = moves.length): void {
+    this.recent = [];
+    for (let n = end; n > 0 && this.recent.length < 5; n--) {
+      const { point, color } = moves[n - 1];
+      if (point !== null) this.recent.push({ point, color, n });
+    }
+  }
+
+  emphasizeHint(point: number | null): void {
+    this.emphasized = point;
+    this.render();
+  }
+
+  /** 在快照副本上重放变化，退出时原局面和覆盖层仍然完整。 */
+  setVariation(moves: VariationMove[] | null, letter = ""): void {
+    this.preview = null;
+    this.hover = null;
+    this.emphasized = null;
+    if (moves) {
+      const grid = this.board.slice();
+      const marks = new Map<number, string>();
+      moves.forEach(({ point, color, captured }, i) => {
+        if (point === null) return;
+        grid[point] = color;
+        marks.set(point, i ? String(i) : letter);
+        for (const p of captured) {
+          grid[p] = 0;
+          marks.delete(p);
+        }
+      });
+      this.preview = { grid, marks, last: moves[moves.length - 1]?.point ?? null };
+    }
+    this.updateHintTitle();
+    this.render();
   }
 
   setPosition(board: ArrayLike<number>, lastMove: number | null, toPlay: number): void {
@@ -121,8 +178,13 @@ export class GoBoard {
     this.schedule();
   }
 
-  setHints(h: HintMove[] | null, territory = this.territory): void {
-    this.hints = h;
+  private get hints(): HintMove[] | null {
+    return this.hintPosition?.recommend_pass ? null : this.hintPosition?.moves ?? null;
+  }
+
+  setHints(h: HintPosition | null, territory = this.territory, played: PlayedMove | null = null): void {
+    this.hintPosition = h;
+    this.played = played;
     this.territory = territory;
     this.updateHintTitle();
     this.render();
@@ -141,6 +203,7 @@ export class GoBoard {
 
   private bindInput(): void {
     this.canvas.addEventListener("mousemove", (e) => {
+      if (this.preview) return;
       const p = this.pointAt(e);
       if (p !== this.hover) {
         this.hover = p;
@@ -156,14 +219,19 @@ export class GoBoard {
       this.render();
     });
     this.canvas.addEventListener("click", (e) => {
+      if (this.preview) return;
       const p = this.pointAt(e);
       if (p == null) return;
       if (this.mode === "scoring") {
         if (this.board[p] !== 0) this.cb.onToggleDead?.(p);
-      } else if (this.mode === "play" && this.clickableColor === this.toPlay) {
-        if (this.board[p] === 0) this.cb.onPlay?.(p);
+      } else if (this.canPlayAt(p)) {
+        this.cb.onPlay?.(p);
       }
     });
+  }
+
+  private canPlayAt(point: number): boolean {
+    return this.mode !== "scoring" && this.clickableColor === this.toPlay && this.board[point] === 0;
   }
 
   private pointAt(e: MouseEvent): number | null {
@@ -205,10 +273,20 @@ export class GoBoard {
     this.drawWood();
     this.drawGrid();
     this.drawStones();
+    if (this.preview) {
+      this.drawLabels(this.preview.marks, this.preview.grid, this.preview.last);
+      return;
+    }
     if (this.mode === "scoring") this.drawDeadMarks();
-    else if (this.territory) this.drawTerritory();
-    this.drawLastMove();
-    if (this.hints && (this.mode === "play" || this.mode === "review")) this.drawHints();
+    else {
+      const marks = new Map<number, string>();
+      for (const { point, color, n } of this.recent.slice(0, this.recentCount)) {
+        if (this.board[point] === color && !marks.has(point)) marks.set(point, String(n));
+      }
+      if (this.territory) this.drawTerritory(marks);
+      this.drawLabels(marks, this.board, this.lastMove);
+    }
+    if ((this.hints || this.played) && this.mode !== "scoring") this.drawHints();
     this.drawHover();
   }
 
@@ -230,41 +308,44 @@ export class GoBoard {
     ctx.lineCap = "round";
     for (let pass = 0; pass < 2; pass++) {
       ctx.strokeStyle = pass === 0 ? "rgba(255,238,190,.35)" : "rgba(92,60,22,.85)";
-      ctx.lineWidth = (pass === 0 ? 1.6 : 1.15) * Math.max(1, this.cell / 40);
+      ctx.lineWidth = (pass === 0 ? 1.6 : 1.15) * Math.min(1.4, Math.max(1, this.cell / 40));
       ctx.beginPath();
+      const offset = pass === 0 ? 0.8 : 0;
+      const start = this.gx(1) + offset;
+      const end = this.gx(N) + offset;
       for (let i = 1; i <= N; i++) {
-        ctx.moveTo(this.gx(i) - 0.7, this.gx(1) + 0.7);
-        ctx.lineTo(this.gx(i) - 0.7, this.gx(N) + 0.7);
-        ctx.moveTo(this.gx(1) + 0.7, this.gx(i) - 0.7);
-        ctx.lineTo(this.gx(N) + 0.7, this.gx(i) - 0.7);
+        const pos = this.gx(i) + offset;
+        ctx.moveTo(pos, start);
+        ctx.lineTo(pos, end);
+        ctx.moveTo(start, pos);
+        ctx.lineTo(end, pos);
       }
       ctx.stroke();
     }
-    // 星位
+    // 9、13 路标四角和天元，19 路另标四边的星位。这里的行列从 1 开始。
     ctx.fillStyle = "rgba(80,50,18,.92)";
-    const stars =
-      this.sizeN === 19
-        ? [4, 10, 16]
-        : this.sizeN === 13
-          ? [4, 7, 10]
-          : this.sizeN === 9
-            ? [3, 5, 7]
-            : [];
-    for (const sx of stars)
-      for (const sy of stars) {
+    if (N === 9 || N === 13 || N === 19) {
+      const low = N === 9 ? 3 : 4;
+      const mid = (N + 1) / 2;
+      const high = N + 1 - low;
+      const lines = N === 19 ? [low, mid, high] : [low, high];
+      const star = (x: number, y: number) => {
         ctx.beginPath();
-        ctx.arc(this.gx(sx), this.gx(sy), 3.4 * Math.max(1, this.cell / 40), 0, 7);
+        ctx.arc(this.gx(x), this.gx(y), Math.min(6, Math.max(2.5, this.cell * 0.085)), 0, 7);
         ctx.fill();
-      }
+      };
+      for (const x of lines) for (const y of lines) star(x, y);
+      if (N !== 19) star(mid, mid);
+    }
     // 坐标
-    const fs = Math.max(9, this.cell * 0.3);
+    const fs = Math.min(17, Math.max(9, this.cell * 0.3));
     ctx.font = `${fs}px Georgia,serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "rgba(70,44,16,.62)";
     const LET = "ABCDEFGHJKLMNOPQRST";
+    const off = Math.min(this.margin * 0.72, this.margin - fs * 0.65);
     for (let i = 1; i <= N; i++) {
-      const off = this.margin * 0.42;
       ctx.fillText(LET[i - 1], this.gx(i), this.margin - off);
       ctx.fillText(LET[i - 1], this.gx(i), this.cssSize - this.margin + off);
       ctx.fillText(String(N + 1 - i), this.margin - off, this.gx(i));
@@ -323,12 +404,13 @@ export class GoBoard {
   private drawStones(): void {
     const now = performance.now();
     const N = this.sizeN;
+    const stones = this.preview?.grid ?? this.board;
     for (let p = 0; p < N * N; p++) {
-      const c = this.board[p];
+      const c = stones[p];
       if (c === 0) continue;
       const x = this.gx((p % N) + 1);
       const y = this.gx(Math.floor(p / N) + 1);
-      const a = this.anims.get(p);
+      const a = this.preview ? null : this.anims.get(p);
       if (!a) {
         this.drawStone(x, y, c, this.dead.has(p) ? 0.35 : 1);
         continue;
@@ -361,48 +443,67 @@ export class GoBoard {
     }
   }
 
-  private drawLastMove(): void {
-    if (this.lastMove == null) return;
-    const { ctx } = this;
-    const N = this.sizeN;
-    const c = this.board[this.lastMove];
-    if (!c) return;
-    const x = this.gx((this.lastMove % N) + 1);
-    const y = this.gx(Math.floor(this.lastMove / N) + 1);
-    // 末手也可能是死子，外移圆环，给中央的归属方块留出间隔。
-    const radius = this.isEstimatedDead(this.lastMove) ? 0.35 : 0.19;
-    ctx.strokeStyle = c === BLACK ? "rgba(235,225,200,.95)" : "rgba(20,16,10,.9)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, this.cell * radius, 0, 7);
-    ctx.stroke();
+  private drawLabels(marks: Map<number, string>, grid: Int8Array, last: number | null): void {
+    const { ctx, cell } = this;
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const [point, label] of marks) {
+      const x = this.gx((point % this.sizeN) + 1);
+      const y = this.gx(Math.floor(point / this.sizeN) + 1);
+      const black = grid[point] === BLACK;
+      const candidate = this.preview && HINT_LETTERS.includes(label);
+      if (point === last || candidate) {
+        ctx.strokeStyle = candidate ? (black ? "#efd48b" : "#906220") : black ? "#ff966e" : "#b34222";
+        ctx.lineWidth = Math.max(1.25, cell * 0.052);
+        ctx.beginPath();
+        ctx.arc(x, y, cell * 0.406, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = black ? "#fffaf0" : "#211c17";
+      ctx.font = `bold ${Math.min(26, cell * (label.length > 2 ? 0.345 : 0.49))}px Arial,sans-serif`;
+      ctx.fillText(label, x, y + cell * 0.018, cell * 0.66);
+    }
+    ctx.restore();
   }
 
   private updateHintTitle(): void {
+    const position = this.hintPosition;
+    if (!position || this.hover === null) {
+      this.canvas.title = "";
+      return;
+    }
+    if (this.played?.point === this.hover) {
+      this.canvas.title = playedTitle(this.played, position);
+      return;
+    }
     const hint = this.hints?.slice(0, MAX_HINTS).find((item) => item.point === this.hover);
-    this.canvas.title = hint ? t("hint.tooltip", {
-      kind: t(isPreferredHint(hint) ? "hint.preferred" : "hint.alternative"),
-      color: t(this.toPlay === BLACK ? "stone.black" : "stone.white"),
-      p: (hintWinrate(hint, this.toPlay) * 100).toFixed(1),
-    }) : "";
+    this.canvas.title = hint ? [
+      changeTitle(position.winrate_black, hint.winrate_black, position.to_play),
+      gradeTitle(assessMove(position, hint, hint.point, position.to_play)),
+    ].filter(Boolean).join("\n") : "";
   }
 
   private drawHints(): void {
     const { ctx } = this;
     const N = this.sizeN;
-    const hints = this.hints!.slice(0, MAX_HINTS);
+    const hints = this.hints?.slice(0, MAX_HINTS) ?? [];
     const radius = this.cell * 0.46;
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    hints.forEach((hint) => {
-      const x = this.gx((hint.point % N) + 1);
-      const y = this.gx(Math.floor(hint.point / N) + 1);
-      const preferred = isPreferredHint(hint);
+    const played = this.played?.point;
+    const drawMarker = (point: number, label: string, hint?: HintMove) => {
+      const x = this.gx((point % N) + 1);
+      const y = this.gx(Math.floor(point / N) + 1);
+      const result = hint && this.hintPosition
+        ? assessMove(this.hintPosition, hint, point, this.hintPosition.to_play) : null;
+      const preferred = result?.grade === "preferred";
+      const shared = hint && point === played;
       const inset = Math.max(2.2, Math.min(3, this.cell * 0.07));
-      ctx.fillStyle = hintBackground(hint, hints, this.toPlay);
-      ctx.strokeStyle = preferred ? HINT_COLORS.preferred : HINT_COLORS.border;
-      ctx.lineWidth = preferred ? Math.min(2.2, this.cell * 0.1) : 1.2;
+      ctx.fillStyle = hint ? hintBackground(result) : "rgba(20,85,63,.55)";
+      ctx.strokeStyle = preferred ? HINT_COLORS.preferred : hint ? HINT_COLORS.border : "rgba(185,215,197,.55)";
+      ctx.lineWidth = preferred ? Math.min(2.2, this.cell * 0.1) : hint ? 1.2 : 1;
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fill();
@@ -416,25 +517,33 @@ export class GoBoard {
         ctx.stroke();
       }
 
-      // 小棋盘显示空间充足；窄窗口的十九路棋盘简写为整数，悬停可看完整胜率。
-      const compact = this.cell < 28;
-      const winrate = hintWinrate(hint, this.toPlay);
-      const pct = compact
-        ? `${Math.round(winrate * 100)}`
-        : `${(winrate * 100).toFixed(1)}%`;
-      let fontSize = Math.min(18, Math.max(9, this.cell * (compact ? 0.48 : 0.3)));
-      ctx.font = `600 ${fontSize}px Consolas,monospace`;
-      const available = (radius - (preferred ? inset : 0)) * 2 - 2;
-      fontSize *= Math.min(1, available / ctx.measureText(pct).width);
-      ctx.font = `600 ${fontSize}px Consolas,monospace`;
-      // 浅色半透明选点会露出木纹和网格，给文字描深色细边以保持胜率可读。
+      if (point === this.emphasized) {
+        ctx.strokeStyle = "#fff9de";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x, y, this.cell * 0.51, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const fontSize = Math.min(28, Math.max(9, this.cell * (hint ? 0.5 : 0.45)));
+      const baseline = y + 0.5 - (shared ? this.cell * 0.04 : 0);
+      ctx.font = `${hint ? "bold" : "500"} ${fontSize}px Arial,"Microsoft YaHei",sans-serif`;
       ctx.strokeStyle = HINT_COLORS.background;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = hint ? 2 : 1.2;
       ctx.lineJoin = "round";
-      ctx.strokeText(pct, x, y + 0.5);
+      ctx.strokeText(label, x, baseline);
       ctx.fillStyle = HINT_COLORS.foreground;
-      ctx.fillText(pct, x, y + 0.5);
-    });
+      ctx.fillText(label, x, baseline);
+      // 重合时保留原候选色阶、字母和首选金环，仅在字母下方加一个小点。
+      if (shared) {
+        ctx.beginPath();
+        ctx.arc(x, y + this.cell * 0.27, Math.min(2, this.cell * 0.045), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+    hints.forEach((hint, index) => drawMarker(hint.point, HINT_LETTERS[index], hint));
+    if (played != null && !hints.some(h => h.point === played)) {
+      drawMarker(played, t("played.mark"));
+    }
     ctx.restore();
   }
 
@@ -445,7 +554,7 @@ export class GoBoard {
       || (this.board[point] === WHITE && owner > DEAD_THRESHOLD);
   }
 
-  private drawTerritory(): void {
+  private drawTerritory(marks: Map<number, string>): void {
     const { ctx } = this;
     const N = this.sizeN;
     const t = this.territory!;
@@ -456,29 +565,30 @@ export class GoBoard {
       const occupied = this.board[p] !== 0;
       if (occupied) {
         if (!this.isEstimatedDead(p) || this.anims.has(p)) continue;
-      } else if (Math.abs(v) < 0.12 || hints?.some(h => h.point === p)) continue;
+      } else if (Math.abs(v) < 0.12 || this.played?.point === p || hints?.some(h => h.point === p)) continue;
       const x = this.gx((p % N) + 1);
       const y = this.gx(Math.floor(p / N) + 1);
       // 死子上的方块用对方颜色，略小且更实，让棋子本身的颜色和轮廓仍然可辨。
-      const side = this.cell * (occupied ? 0.34 : 0.44);
+      const numbered = marks.has(p);
+      const side = this.cell * (numbered ? 0.24 : occupied ? 0.34 : 0.44);
+      const offset = (numbered ? this.cell * 0.30 : 0) - side / 2;
       ctx.fillStyle = v > 0 ? "#000" : "#fff";
       ctx.globalAlpha = occupied
         ? Math.min(1, 0.55 + Math.abs(v) * 0.45)
         : Math.min(0.85, Math.abs(v) * 0.9);
-      ctx.fillRect(x - side / 2, y - side / 2, side, side);
+      ctx.fillRect(x + offset, y + offset, side, side);
     }
     ctx.restore();
   }
 
   private drawHover(): void {
-    if (this.hover == null || this.mode !== "play") return;
-    if (this.clickableColor !== this.toPlay) return;
-    if (this.board[this.hover] !== 0) return;
+    if (this.hover == null || !this.canPlayAt(this.hover)) return;
     const { ctx } = this;
     const N = this.sizeN;
     const x = this.gx((this.hover % N) + 1);
     const y = this.gx(Math.floor(this.hover / N) + 1);
-    const hinted = this.hints?.slice(0, MAX_HINTS).some((hint) => hint.point === this.hover);
+    const hinted = this.hover === this.played?.point
+      || this.hints?.slice(0, MAX_HINTS).some((hint) => hint.point === this.hover);
     if (!hinted) this.drawStone(x, y, this.toPlay, 0.45);
     // 首选的金环保持可见；悬停轮廓使用绿色，避免被误认成首选。
     ctx.strokeStyle = hinted ? HINT_COLORS.border : "rgba(228,192,84,.8)";

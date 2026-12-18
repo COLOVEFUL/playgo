@@ -7,10 +7,16 @@ offering 20K–9D human-style rank profiles, live AI hints and territory estimat
 byo-yomi clocks, undo, automatic SGF saving and AI deep review — all running
 on your own machine, no account, no network required after setup.
 
-![Engine](https://img.shields.io/badge/AI-KataGo%20b18c384nbt-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Engine](https://img.shields.io/badge/AI-KataGo%20v1.19.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## ✨ Features
 
+- **Board size** — open **Play vs AI** or **Two players** and select **9×9, 13×13 or 19×19**.
+  The first game defaults to 19×19. Later games on the same page reuse your last choice.
+  All three sizes offer the same komi options, clocks, undo, hints, variations, territory
+  estimates and scoring. Records and resume buttons show the board size. Review and
+  takeover use the original size. If the dialog only offers 19×19 and asks for a restart,
+  finish your current game and restart the PlayGo server.
 - **Local two-player** — hot-seat play, black first, Chinese (area) scoring
 - **Play vs AI** — **20K/15K/10K/5K/1K/1D/3D/5D/7D/9D**, plus
   **Maximum**. The default is Quick practice at 10K. Kyu counts down as strength increases; dan counts up.
@@ -19,8 +25,8 @@ on your own machine, no account, no network required after setup.
   |---|---|---|
   | Quick practice: 15K/10K/5K/1K/1D/3D | Existing main model, KaTrain-style calibrated rank algorithm, 1 visit | Estimates only; calibration does not transfer unchanged across models |
   | Human style: 20K–9D presets | Official Human SL `b18c384nbt-humanv0`, original-probability policy sampling | Human-style targets, not PlayGo match-calibrated ranks; high-dan strength may fall short |
-  | Maximum, CPU | `lionffen_b6c64`, best searched move, 160 visits | Model-dependent, no fixed dan claim |
-  | Maximum, GPU | `kata1-b18c384nbt`, best searched move, 800 visits | Stronger model/search budget, no fixed dan claim |
+  | Maximum, CPU | `g170e-b10c128`, best searched move, 160 visits | Model-dependent, no fixed dan claim |
+  | Maximum, GPU | TF3 Transformer `b11c768` or classic CNN `b18c384nbt`, best searched move, 800 visits | Model-dependent, no fixed dan claim |
 
   Quick practice needs no additional model. Choose **Human style** and download
   its optional model (~95MB) to use human-style targets; the new-game dialog also links to this download. Without it,
@@ -30,9 +36,11 @@ on your own machine, no account, no network required after setup.
   model uses 64 visits only to decide when to pass. Hints and review still use the
   main model at their own analysis budgets.
 
-  These labels follow [KataGo's Human SL profiles and recommended sampling recipe](https://github.com/lightvector/KataGo/blob/v1.18.1/docs/Analysis_Engine.md#human-sl-analysis-guide),
+  These labels follow [KataGo's Human SL profiles and recommended sampling recipe](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md#human-sl-analysis-guide),
   also used by [KaTrain's human-like AI](https://github.com/sanderland/katrain#ais).
-  Human-style labels are 19×19 imitation targets. Quick practice adapts KaTrain’s
+  All three board sizes offer the same ranks. [Human SL has less training data for
+  smaller boards](https://github.com/lightvector/KataGo/issues/1020), so playing strength
+  may differ from 19×19. Quick practice adapts KaTrain’s
   calibrated-rank candidate-count formula, uniform sampling without replacement,
   and key-move/endgame safeguards; it stays within the reference 15K–3D range.
   PlayGo has not match-calibrated either mode. Neither mode gives equivalents of Chinese rank certificates
@@ -45,22 +53,78 @@ on your own machine, no account, no network required after setup.
   byo-yomi: each turn restarts at a full period, and a period is spent only
   when it expires mid-turn (several can burn in one turn); loss when they run
   out (presets: 5:00 / 60:00 / free)
-- **Undo** — 1 move in PvP; in AI mode back to your previous turn (Ctrl+Z)
-- **Progressive AI hints** — up to five candidates (or Pass), with your side's win
-  rate centered inside green markers, without letters or detached labels.
-  A **gold double ring identifies the engine's top pick**, independently of the
-  highest displayed win rate. Candidates within 3 percentage points of the best
-  displayed win rate share the opaque pine-green background; larger gaps make it
-  lighter and more transparent, reaching 25% opacity at 25 points behind. The wood
-  grain shows through, while a thin dark text outline keeps win rates readable. Rates are compared
-  from the side-to-play perspective. The top pick need not have the lightest color.
-  Color represents the win-rate gap, while actual visits and search status in
-  the sidebar show whether analysis is still deepening.
-  Play and review sidebars label the top pick and Black/White win rate; a preferred
-  Pass is shown as text. Narrow boards show rounded integer rates; hover for the full
-  percentage and top-pick/candidate status without a ghost stone covering the value.
-  Fewer candidates are shown when fewer are available.
-  One continuous search reports early results about every
+- **Undo** — in a review variation, click **Undo** or press Ctrl+Z to remove
+  all trailing passes and the last stone played. If the history contains only
+  passes, this restores the starting position. Normal two-player games undo
+  one move. Against the AI, undo returns to your previous turn. In a replay,
+  Ctrl+Z moves the cursor back before the last stone. Arrow keys still step
+  through every move, including passes.
+- **Resume from the menu** — **Resume game** or **Resume variation** reopens the
+  live game. **Resume review** restores the last record and move you viewed,
+  even after a refresh in the same tab. Both shortcuts can appear together.
+  **Return to review** from a variation still goes back to the original takeover
+  position. Clocks and AI play continue while the menu is open.
+- **Recent moves** — choose 1, 2 or 5 in the left sidebar during play or review.
+  The default is 1. The board shows actual move numbers with a red ring around
+  the last stone. A pass advances the number without using a stone label.
+  Captured stones lose their labels. Both screens share the browser setting.
+- **AI hints** — up to five green markers, A–E, follow the engine ranking.
+  The left sidebar shows coordinates, grades and win rates for the side to move.
+  Hover over a row or point to locate its counterpart. The gold double ring
+  marks the engine's top pick, which may have a lower win rate than another move.
+  If Pass ranks first, the sidebar shows Pass and the board clears the A–E markers.
+  Markers lighten as the loss in win rate or expected score increases.
+- **Move grades** — hints, the last move, the recorded move and review all use
+  the same scale. The engine's first choice earns **Top pick**. PlayGo compares
+  each other move with that pick from the mover's perspective and uses **the worse
+  of the two grades**. Gains count as zero loss. The cutoffs below are PlayGo's
+  estimates. Reaching a cutoff puts the move in the next grade.
+
+  | Grade | Win rate loss (percentage points) | Expected score loss (points) |
+  |---|---:|---:|
+  | Good | Under 1 | Under 0.5 |
+  | Solid | 1 to under 3 | 0.5 to under 1 |
+  | Slow | 3 to under 8 | 1 to under 2 |
+  | Dubious | 8 to under 15 | 2 to under 5 |
+  | Mistake | 15 or more | 5 or more |
+
+  If two moves both show 99.9% but the top pick leads by 20 points and the
+  other by 14, the six-point loss makes the other move a Mistake. The sidebar
+  shows points lost under the grade when score loss determines the worse grade.
+  Hover over a row or marker to see both losses. If the top pick lacks a complete
+  estimate, PlayGo compares the move with the position before it.
+- **Last move** — enable hints during play, a trial game or review. The sidebar
+  shows the move number, color, coordinate or pass, and the mover's win rate
+  after the move. The engine's first choice in the preceding position earns
+  **Top pick**. Other moves use the scale above. The row appears after the first move. If you enable
+  hints midgame, the win rate appears while the engine analyzes the prior position.
+  When you click a hint to start a trial game, the first move keeps its top-pick
+  status from review.
+- **Win rate change** — each candidate and the next recorded move show the change
+  from the current position in percentage points (pp). If White has a 45.0% chance
+  now and playing A would raise it to 48.0%, A shows **+3.0** in green. Losses
+  appear in red with a minus sign. The last move compares the mover's win rate
+  before and after that move. Hover over a row or board marker to see both estimates.
+- **Compare the recorded move** — in review, enable hints to see the next move
+  in the record as a muted green circle marked **P**. Its separate **Played** row shows
+  the move number, coordinate, win rate for the player who made it and grade.
+  The same grading scale applies even outside the top five. Only the engine's
+  first choice earns **Top pick**. Click the row to preview the next 10 or 20
+  AI replies. All five candidate slots remain
+  available. When the move matches a candidate, a small dot appears below the
+  candidate letter. The top pick keeps its gold double ring.
+  Both rows share the same estimate, grade and line. A recorded pass appears only in
+  the sidebar. The row disappears at the end of the record. Use the replay
+  controls to follow the actual game or click the board to play a move yourself.
+- **Variation preview** — click a candidate row to see the line on the main board.
+  The letter marks your choice, followed by 10 numbered replies by default.
+  Switch to 20, use the slider or arrow keys to step through the line, or select
+  another candidate. Click the selected row again, use **Exit preview** or
+  press Esc to return. The game clock keeps running. To play a move yourself,
+  exit the preview first. The preview uses the KataGo line at the time of the
+  click and extends short lines with further analysis until two passes or the
+  selected limit. It leaves the game, record and review curve untouched.
+- **Progressive search** — one continuous search reports early results about every
   **0.25 seconds** and keeps deepening toward the configured **100,000-visit**
   engine ceiling on both CPU and GPU. It keeps the same search tree, with room
   reserved below the ceiling for search threads finishing. Actual visits and
@@ -101,7 +165,10 @@ on your own machine, no account, no network required after setup.
     coordinates. Review, takeover and undo share the starting position at move zero.
     Midgame setup edits and player overrides are unsupported.
 - **AI review** — replay any saved game with a clickable win-rate curve,
-  per-move grading (brilliant → blunder), engine suggestions, and territory replay.
+  per-move grades, engine suggestions, and territory replay. With hints on,
+  the review panel uses the same live estimates as the Last move row. Both
+  freeze during a variation preview. Turning hints off uses the full-game
+  analysis again. Estimates can change with search depth.
   **Opening a record starts analysis automatically**, using the active engine's
   strongest AI budget per position: **800 visits on GPU / 160 on CPU**, regardless
   of the game's rank setting. It evaluates N+1 positions from the starting board
@@ -116,7 +183,8 @@ on your own machine, no account, no network required after setup.
   from live hints, which can search up to 100,000 visits at the current position;
   enabling hints does not update the full-game curve. Complete results are saved
   and reused for the same model and record version when their budget is sufficient.
-  Old 64-visit results and results from other models are upgraded automatically.
+  Old results missing the top pick's score, 64-visit results and results from
+  other models are upgraded automatically.
   The **AI review** button retries failures or manually recalculates; duplicate
   requests share an existing job. Analysis can continue in the background and uses
   one engine instance throughout; an engine switch interrupts it without replacing
@@ -126,33 +194,34 @@ on your own machine, no account, no network required after setup.
   full-game analysis needed first. Uses the same continuous, visit-capped search;
   completed results are cached for up to 64 positions, isolated by engine,
   record version, board size and komi
-- **Takeover** — take over any reviewed position and play it out yourself,
-  handling both Black and White to verify your reading; free clock, original
-  board size and komi, hints/territory still available; takeover games are not saved.
-  **Return to review** takes you back to the original record and takeover move
-- **Scoring** — after two passes, or at any moment via the **Score** button:
-  the engine marks dead stones and counts both sides with the chosen komi,
-  then asks whether you accept the verdict — confirm to end and save the game,
-  or keep playing (no moves are undone)
+- **Try a move** — click an empty intersection in review, including an AI
+  suggestion, to play the first move of a variation. An illegal move leaves the
+  current game intact. Starting a variation replaces the current game. You play
+  both sides without a clock, with the original board size and komi. Hints,
+  territory and undo remain available. Variations are never saved.
+- **Scoring** — two consecutive passes start scoring in regular games. In a
+  variation you can keep passing or playing, and use **Score** when ready.
+  Red crosses mark dead stones. Click any stone to change its status and see the
+  updated scores in the right sidebar. Confirm to finish or resume play with every move intact.
 
-To explore a variation, open a saved game in Records and use the arrows, slider,
-or curve to choose a position. Toggle **AI hint** for live candidates (win rates
-are shown for the side to move), or click **Take over** to play both sides and
-undo moves freely. Click **Return to review** to resume the original replay;
-you can choose another position and take over again. Suggestions refresh as you
-navigate, with loading/error messages; stale results from earlier positions or
-records are discarded. Switching languages preserves the board size and position.
+Open a game in Records and use the arrows, slider or win-rate curve to choose
+a position. Click the board to try a move, or choose **Take over** if you want
+to pass first. **Return to review** restores the exact position before your
+first trial move. **AI hint** shows win rates for the side to move and refreshes
+as you navigate. Loading and error messages reflect the current position.
+Switching languages preserves the board size and position.
 
 ## 📄 License
 
 - **PlayGo's own code** (everything in this repository except downloaded
   binaries): **MIT** — see [LICENSE](LICENSE).
 - **KataGo engine** and its **neural networks** are third-party works by
-  David J Wu ("lightvector") and katagotraining.org contributors, both under
-  MIT-style licenses. They are **not committed to this repo**; the app
-  downloads them on demand from official sources into `backend/engines/`
-  (and `package.bat` bundles them for offline distribution, which requires
-  shipping their license texts — already handled).
+  David J Wu ("lightvector") and katagotraining.org contributors. The engine,
+  GPU network and Human SL use MIT-style licenses. The CPU model uses
+  [CC0 for g170 networks](https://katagotraining.org/network_license/). The app
+  downloads them on demand from official sources into `backend/engines/`.
+  The default offline build includes the CPU engine, lightweight model and license texts.
+- NVIDIA runtimes are optional downloads for TensorRT and retain their own licenses.
 - Full details: [docs/licenses/THIRD-PARTY-NOTICES.md](docs/licenses/THIRD-PARTY-NOTICES.md)
 
 ## 🏗️ Architecture
@@ -177,9 +246,8 @@ records are discarded. Switching languages preserves the board size and position
 │  │ clocks,     │  └──────┬───────┘  │  extract, progress │    │
 │  │ byo-yomi,   │         │          └────────────────────┘    │
 │  │ undo        │  katago.exe analysis (subprocess)            │
-│  └────────────┘  Engine packages: CPU lite (default) /        │
-│                  GPU strongest (optional); startup falls back │
-│                  to the other installed package on failure    │
+│  └────────────┘  CPU Lite / GPU Classic / Transformer         │
+│                  On failure, try the next installed package   │
 │                                                                │
 │  sgf.py (SGF read/write)   settings.py (presets & URLs)       │
 │  records/ (SGF + analysis cache)   ticker task (clock → WS)   │
@@ -198,12 +266,13 @@ records are discarded. Switching languages preserves the board size and position
 │   │   │                   Chinese area scoring (数子法) — pure, fully unit-tested
 │   │   ├── game.py         Authoritative game state machine: turn order, per-player
 │   │   │                   clocks, byo-yomi periods, undo semantics, scoring flow
-│   │   │                   (two passes or on demand; declining resumes losslessly)
+│   │   │                   (manual scoring only in review variations)
 │   │   ├── katago.py       KataGo **analysis engine** wrapper: subprocess lifecycle,
 │   │   │                   JSON-line protocol, perspective pinned to Black
 │   │   │                   (reportAnalysisWinratesAs=BLACK — winrate/scoreLead/
 │   │   │                   ownership arrive black-viewpoint, no flipping),
 │   │   │                   ranks = Human SL policy; Maximum = main-model search
+│   │   ├── variations.py   Replay candidate lines and stream additional replies
 │   │   ├── main.py         FastAPI app: REST + /ws, AI move orchestration,
 │   │   │                   auto dead-stone detection, review batch analysis,
 │   │   │                   review hints & position takeover
@@ -216,14 +285,17 @@ records are discarded. Switching languages preserves the board size and position
 │   │                       engine normalization (black-perspective),
 │   │                       engine-package selection & defaulting
 │   └── engines/            Runtime home of katago.exe + networks (git-ignored)
-│       ├── bundled/eigen/    CPU engine (cpu package component)
-│       ├── downloaded/       GPU engine + strong/lite networks
+│       ├── bundled/eigen-v1.19.0/   CPU engine
+│       ├── downloaded/       GPU engines, optional runtimes and model weights
 │       └── choice.json       User's package choice (written on explicit switch)
 ├── frontend/               TypeScript + Vite (no runtime framework)
 │   └── src/
 │       ├── board.ts        Canvas renderer: flat kaya-toned board, gradient stones,
 │       │                   place/capture animations, hover ghost, hint rings,
 │       │                   ownership heatmap, dead-stone marking, review nav
+│       ├── hint-panel.ts   Last move, candidate win rate changes and variation controls
+│       ├── hint-history.ts Reuse or analyze the position before the last move
+│       ├── move-grade.ts   Shared win rate and score loss grading for play and review
 │       ├── audio.ts        Stone "clack" synthesized via WebAudio (no assets)
 │       ├── api.ts          REST helper + WebSocket bus with auto-reconnect
 │       ├── types.ts        DTOs mirroring the backend
@@ -250,16 +322,27 @@ records are discarded. Switching languages preserves the board size and position
 
 | Representation | Origin | Notes |
 |---|---|---|
-| Internal `point = y*19+x` | top-left, y down | used everywhere in PlayGo |
+| Internal `point = y*size+x` | top-left, y down | `size` is the current board width |
 | KataGo analysis `"Q16"` | bottom-left, letters skip **I** | converted in/out |
 | SGF `pd` | top-left, letters a–s (no skip) | converted in/out |
 | Perspective | — | the engine is pinned with `reportAnalysisWinratesAs=BLACK` (matching the shipped config): winrate / scoreLead / ownership always arrive in **Black's viewpoint** regardless of whose turn it is, and flow through unmodified |
 
 ### API surface
 
+`GET /api/state` advertises `board_sizes`. Send an integer `size` of 9, 13 or 19
+to `POST /api/game/new`. Omitting it defaults to 19. Game snapshots, record lists
+and record details all include `size`.
+
+`GET /api/game/hint?previous=true` analyzes the position before the last move
+without changing the game. It returns `null` at move zero or if the game changes.
+Review uses `GET /api/review/hint?file=…&moves=N-1`. Hint reports include
+`pass_winrate_black` and `pass_score_lead_black`, Black's win rate and score lead
+after a pass, or `null` when unavailable. Each review position's `best` includes
+the pick's coordinates, win rate and lead. A pass has a `null` point.
+
 REST: `GET /api/state` · `POST /api/game/new|move|pass|resign|undo|dead-stones|confirm-score` ·
 `GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/review/analyze` ·
-`GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves` (NDJSON) · `POST /api/review/takeover` ·
+`GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves` (NDJSON) · `POST /api/hint/variation` (NDJSON) · `POST /api/review/takeover` ·
 `GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select`
 
 WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
@@ -298,22 +381,15 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
   `reportAnalysisWinratesAs=BLACK` (the same value the official config ships
   since v1.13), so every winrate, score lead and ownership value — for AI
   moves, hints, territory and review alike — already is from Black's
-  perspective no matter whose turn it is; nothing downstream flips it. Review
+  perspective. The UI converts hint win rates for the side to move. Review
   caches carry a `perspective` marker and pre-fix caches are treated as
   un-analyzed.
 - **Dead-stone detection** at scoring reuses the analysis `ownership` vector:
   stones sitting on points owned by the opponent beyond a threshold are
   proposed as dead; the player can override by clicking.
-- Engine packages (v1.18.1) and networks are downloaded **from official sources
-  only** (GitHub releases · katagotraining.org): the **CPU lite package is the
-  default** (Eigen + lionffen_b6c64 lightweight net, ~8 MB — plays smoothly
-  without a GPU), while the **GPU strongest package is optional** (OpenCL +
-  `kata1-b18c384nbt` strong net, ~100 MB), downloaded in-app on demand and
-  switchable at any time; a selected GPU package that fails to start falls back
-  to the installed CPU package. The server warms the engine at startup,
-  absorbing first-run OpenCL tuning (~a minute, cached afterwards); query
-  timeouts scale with difficulty and a wedged engine instance is restarted and
-  retried automatically.
+- PlayGo checks SHA-256 digests before installing [KataGo v1.19.0](https://github.com/lightvector/KataGo/releases/tag/v1.19.0),
+  models and runtimes from official sources. The server warms the engine at
+  startup and caches GPU tuning results. Query timeouts scale with search size.
 - Other open-source components and their licenses are inventoried in
   [docs/licenses/THIRD-PARTY-NOTICES.md](docs/licenses/THIRD-PARTY-NOTICES.md).
 
@@ -323,8 +399,8 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 
 - **Python 3.11+** and [uv](https://docs.astral.sh/uv/)
 - **Node.js 18+** (only to build the frontend once)
-- Optional: any NVIDIA/AMD GPU (OpenCL) for fast analysis; CPU-only works with
-  reduced visit budgets automatically
+- Optional GPU with OpenCL support. For TensorRT, use an NVIDIA RTX GPU with a
+  driver that supports CUDA 13.2.
 
 ### One click (Windows)
 
@@ -332,8 +408,12 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 double-click  start.bat
 ```
 
-It builds the frontend if needed, syncs the backend, starts the server on
-`http://127.0.0.1:8900` and opens your browser.
+The launcher builds the frontend if needed, syncs the backend dependencies and
+opens your browser when the [PlayGo home page](http://127.0.0.1:8900/) is ready.
+Keep the terminal open while playing. Press `Ctrl+C` to stop the server.
+Double-click again to reopen the running game without restarting it.
+If the browser does not open, use the link above. If startup fails, the terminal
+stays open so you can read the error.
 
 ### Manual, step by step
 
@@ -355,26 +435,39 @@ uv run uvicorn playgo.main:app --host 127.0.0.1 --port 8900
 
 ### First-run engine setup
 
-With no engine present, the menu's engine panel shows two **engine-package
-cards** to download and switch between:
+In the main menu, click **Download** or **Update**, then **Switch to this engine**.
+The status line shows the running KataGo version, backend and model.
+The current package is marked **Active**.
 
-- **CPU Lite (default)** — Eigen engine + lionffen_b6c64 lightweight net,
-  ~8 MB. The recommended choice for computers without a GPU: small download,
-  responsive play.
-- **GPU Strongest (optional)** — OpenCL engine + b18c384nbt strong net,
-  ~100 MB. Requires a dedicated GPU; activates automatically once downloaded.
+| Package | Main model and requirements | Approx. initial download |
+|---|---|---:|
+| CPU Lite (default) | Eigen with [g170e-b10c128](https://katagoarchive.org/g170/neuralnets/index.html) | 17 MB |
+| GPU Classic | OpenCL with the b18c384nbt convolutional network | 100 MB |
+| Transformer · OpenCL | TF3 for OpenCL GPUs | 256 MB |
+| Transformer · TensorRT | TF3 for NVIDIA RTX, including TensorRT 10.16.1 and CUDA 13.2 runtimes | 2 GB |
 
-Downloads land in `backend/engines/` and persist. Any fully-installed package
-can be switched to at any time with one click (the engine process restarts;
-switching mid-game is safe). If you skip downloading, AI features will prompt
-for it when first needed.
+Both Transformer packages use the same [official weights](https://katagotraining.org/networks/)
+(`kata1-tf3-b11c768-s12802M-d6703M`). PlayGo downloads shared files once and
+shows the size of the remaining downloads. On NVIDIA RTX, try TensorRT first.
+Its local runtimes only affect the KataGo subprocess. The system PATH stays unchanged.
+First-time GPU tuning can take several minutes. Even with a tuning cache, TensorRT
+can take tens of seconds to start. Wait until the engine is ready
+before starting a timed game. Switching engines interrupts active analysis
+and preserves the game and running clocks. Enabled hints resume when the engine is ready.
+
+PlayGo remembers explicit choices in `backend/engines/choice.json`. Otherwise
+it tries installed packages in order of preference, starting with TensorRT,
+then Transformer OpenCL, GPU Classic and CPU Lite. Startup failures use the
+same fallback order and leave the saved choice intact. Older CPU and GPU
+Classic installations can start offline. Updates keep the old files, including
+the 19×19-specific `lionffen_b6c64`. Update CPU Lite for smaller boards.
 
 To distribute the default CPU-only offline copy: download the CPU package, then
 `package.bat` → `dist-app/PlayGo` (CPU engine/model and license texts included).
 
 The default `package.bat` distribution includes only the CPU lite engine and model.
-GPU (~100MB) and Human SL (~95MB) downloads are optional, performed in the app;
-even if installed on the packaging machine they are excluded from the release.
+GPU engines, NVIDIA runtimes, GPU models and Human SL (~95 MB) are optional
+in-app downloads and are excluded from the release.
 
 ### Development mode
 
@@ -399,7 +492,7 @@ cd frontend && npm run dev    # http://localhost:5173
 
 # tests & lint
 cd backend && uv run pytest && uv run ruff check .
-cd frontend && npx tsc --noEmit
+cd frontend && npm test && npx tsc --noEmit
 ```
 
 ## 📊 Project status
@@ -407,8 +500,7 @@ cd frontend && npx tsc --noEmit
 All core flows are covered by automated tests (rules/ko/scoring/clocks) and
 were verified end-to-end in a real browser against the live engine:
 game → AI reply → hints → territory → undo → scoring → SGF save → review
-analysis. Known simplifications: single concurrent game per server session;
-board size fixed at 19×19.
+analysis. Each server instance holds one game at a time.
 
 **UI languages**: Chinese and English — follows your browser language on first
 visit, switchable anytime from the header toggle (persisted).

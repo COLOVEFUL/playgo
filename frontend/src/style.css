@@ -86,7 +86,11 @@ main.play-main { flex: 1; display: flex; align-items: stretch; padding: 16px 18p
 }
 
 /* ── 玩家卡片 ── */
-.panel.left { width: 250px; flex: 0 0 250px; padding: 14px; gap: 12px; }
+.panel.left {
+  width: 250px; flex: 0 0 250px; padding: 14px; gap: 12px;
+  overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--panel-edge) transparent;
+}
+.panel.left > * { flex-shrink: 0; }
 .player-card {
   border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 12px; padding: 12px 12px 10px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
@@ -121,6 +125,15 @@ main.play-main { flex: 1; display: flex; align-items: stretch; padding: 16px 18p
 
 /* ── 右面板 ── */
 .panel.right { width: 296px; flex: 0 0 296px; }
+.panel.right[hidden] { display: none; }
+#score-panel { overflow-y: auto; }
+#score-panel .sec { flex: none; }
+#score-panel p { font-size: 13px; color: var(--ink-dim); line-height: 1.85; }
+#score-panel p b { color: var(--ink); }
+#score-panel strong { display: block; margin: 20px 0 10px; color: var(--gold-soft); font-size: 20px; }
+#score-panel .actions { display: grid; gap: 10px; padding: 14px; }
+.score-line { display: flex; gap: 6px; align-items: center; font-size: 14px; margin: 12px 0; }
+.score-line b { font-family: Consolas, monospace; font-size: 22px; }
 .movelist { flex: 1; overflow-y: auto; min-height: 100px; scrollbar-width: thin; scrollbar-color: rgba(201, 162, 39, 0.3) transparent; }
 .mv-row { display: flex; flex-wrap: wrap; gap: 7px 14px; font-size: 12px; font-family: Consolas, monospace; line-height: 1.5; }
 .mv-row span { min-width: 52px; cursor: pointer; }
@@ -129,16 +142,125 @@ main.play-main { flex: 1; display: flex; align-items: stretch; padding: 16px 18p
 .wr-now { display: flex; justify-content: space-between; margin-top: 9px; font-size: 12.5px; }
 .wr-bar { height: 6px; border-radius: 3px; margin-top: 7px; background: #d8d2c2; position: relative; overflow: hidden; }
 .wr-bar > i { position: absolute; inset: 0; right: auto; background: linear-gradient(90deg, #23252b, #4a4d55); border-radius: 3px 0 0 3px; transition: width 0.5s; }
-.hint-box {
-  display: flex; gap: 10px; align-items: center; font-size: 12px;
-  background: rgba(33, 110, 85, 0.16); border: 1px solid rgba(137, 201, 164, 0.35);
-  border-radius: 9px; padding: 9px 11px;
+/* 最近落子与推荐在两屏使用相同位置，列表与棋盘字母一一对应。 */
+.recent-setting, .hint-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px;
 }
-.hint-box .pct { font-family: Consolas, monospace; font-size: 19px; color: #efd48b; }
-.hint-coordinate { color: #b9e8ce; }
-.hint-preferred { display: inline-block; color: #efd48b; background: rgba(239, 212, 139, 0.12); border-radius: 4px; padding: 2px 6px; font-size: 11px; line-height: 1.4; }
-.hint-rate { display: block; margin-top: 4px; }
-.hint-box small { color: var(--ink-dim); display: block; font-size: 10.5px; margin-top: 2px; }
+.move-choices {
+  display: inline-flex; border-radius: 8px; padding: 3px; background: rgba(0,0,0,.24);
+  border: 1px solid rgba(255,255,255,.09);
+}
+.move-choices button {
+  background: none; color: var(--ink-dim); font-size: 12px; padding: 5px 9px;
+  border: none; cursor: pointer; border-radius: 5px; white-space: nowrap;
+}
+.move-choices button:hover { color: var(--ink); }
+.move-choices button[aria-pressed=true] {
+  color: #f7dda0; background: rgba(201,162,39,.2); box-shadow: inset 0 0 0 1px var(--panel-edge);
+}
+.hint-panel { padding-top: 11px; border-top: 1px solid var(--panel-edge); container-type: inline-size; }
+.hint-heading { margin-bottom: 7px; }
+.hint-heading strong { font-weight: 600; color: var(--gold-soft); }
+.hint-heading span { color: var(--ink-dim); font-size: 11px; }
+.hint-panel:has(.hint-baseline[hidden]) .hint-heading span { display: none; }
+.hint-baseline, .previous-name { font-size: 12px; color: #c9c1ac; }
+.hint-baseline { padding: 2px 0 4px; font-variant-numeric: tabular-nums; }
+.previous-row:not([hidden]) + .hint-baseline {
+  margin-top: 3px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.08);
+}
+.hint-item:not([hidden]) {
+  display: grid; align-items: center;
+  grid-template-columns: 23px minmax(25px,max-content) 1fr auto minmax(43px,max-content) 7px;
+  gap: 0 4px; width: 100%; padding: 5px 4px; border: 1px solid transparent;
+  background: transparent; text-align: left; color: var(--ink); font-size: 13px;
+}
+.previous-row:not([hidden]) { padding-top: 0; }
+.previous-name { grid-column: 1 / -1; margin: 0 0 4px -5px; }
+.previous-row .stone-ico { width: 19px; height: 19px; justify-self: center; }
+.hint-choice {
+  border-radius: 7px; cursor: pointer;
+}
+.hint-choice b {
+  display: grid; place-items: center; border-radius: 50%; height: 23px; width: 23px;
+  color: #f3fff7; background: #14553f; border: 1px solid #72a58b; font: bold 13px Arial,sans-serif;
+}
+.hint-row[data-grade=preferred] b { border: 3px double #efd48b; }
+.hint-coordinate, .hint-rate { font: 600 13px Consolas,monospace; }
+.hint-delta { font: 12px Consolas,monospace; color: var(--ink-dim); text-align: right; padding-left: 4px; }
+.hint-delta[data-sign=gain] { color: #a3d8b0; }
+.hint-delta[data-sign=loss] { color: #fa927b; }
+.hint-grade { color: #b8b19e; font-size: 11.5px; }
+.hint-grade small { display: block; font: 11px/1.05 Consolas,monospace; white-space: nowrap; }
+[data-grade=preferred] .hint-grade { color: #efd48b; }
+[data-grade=good] .hint-grade { color: #a3d8b0; }
+[data-grade=slow] .hint-grade { color: #e9ae6b; }
+:is([data-grade=doubtful],[data-grade=bad]) .hint-grade { color: #fa927b; }
+.hint-choice span:last-child { color: var(--ink-dim); font-size: 17px; }
+.hint-choice:hover, .hint-choice.hover { background: rgba(128,188,160,.10); }
+.hint-choice[aria-pressed=true] { background: rgba(37,122,90,.26); border-color: #548c70; }
+.played-row b {
+  background: rgba(20,85,63,.55); border-color: rgba(114,165,139,.55);
+  color: #c1d9cc; font-weight: 500;
+}
+.played-name { grid-column: 2 / 5; grid-row: 2; font-size: 11px; color: var(--ink-dim); }
+.hint-status {
+  font-size: 11px; color: var(--ink-dim); line-height: 1.65; margin-top: 6px; white-space: pre-line;
+}
+.hint-status::first-line { color: #c9c1ac; }
+.hint-choice:focus-visible, .move-choices button:focus-visible, .variation-bar button:focus-visible {
+  outline: 2px solid var(--gold-soft); outline-offset: 1px;
+}
+.viewing-pv > :is(.review-bar, .controls) { display: none; }
+.viewing-pv .board-frame canvas { cursor: default; }
+.viewing-pv .recent-setting { opacity: .55; }
+.viewing-pv #rv-meta b { visibility: hidden; }
+.variation-bar:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; flex: 0 0 auto;
+  min-height: 64px; gap: 12px 20px; padding: 9px 12px; background: #17140f;
+  border-top: 1px solid rgba(239,212,139,.28);
+}
+#screen-play .variation-bar { min-height: 78px; }
+.variation-heading { color: #efd48b; font-size: 15px; }
+.pv-nav { display: flex; align-items: center; gap: 10px; }
+.pv-nav input { width: clamp(110px,20vw,350px); accent-color: var(--gold-soft); }
+.pv-nav button:disabled { opacity: .35; cursor: default; }
+.variation-bar output { min-width: 128px; font: 14px Consolas,monospace; white-space: pre; }
+@media (max-height: 800px) {
+  .play-main .panel.left { gap: 7px; padding: 11px; }
+  .panel.left .player-card { padding: 7px 10px; }
+  .player-card .clock { font-size: 22px; }
+  .player-card .meta { margin-top: 3px; }
+  #screen-play .player-card {
+    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px;
+  }
+  #screen-play .player-card .row { grid-column: 1 / -1; }
+  #screen-play .player-card .meta { flex-wrap: wrap; padding-right: 3px; }
+  .panel.left .rules-note { line-height: 1.5; padding-top: 6px; }
+  .hint-panel { padding-top: 8px; }
+  .hint-heading { margin-bottom: 4px; }
+  .hint-choice:not([hidden]) { padding-block: 4px; }
+  #screen-review .panel.left:has(.played-row:not([hidden])) { gap: 5px; padding: 9px 11px; }
+  #screen-review .hint-choice:not([hidden]) { padding-block: 3px; }
+  #screen-review .rules-note { line-height: 1.35; }
+  .hint-status { line-height: 1.45; }
+}
+@media (max-width: 1180px) {
+  .move-choices button { padding-inline: 6px; }
+}
+@container (max-width: 205px) {
+  .hint-item:not([hidden]) {
+    padding-inline: 1px; column-gap: 3px;
+    grid-template-columns: 21px minmax(22px,max-content) 1fr auto minmax(39px,max-content);
+  }
+  .hint-choice b { width: 21px; height: 21px; font-size: 12px; }
+  .hint-choice span:last-child { display: none; }
+  .previous-name { margin-left: -2px; }
+  .hint-grade, .played-name { font-size: 10.5px; }
+  .hint-grade small { font-size: 10px; }
+  .hint-coordinate, .hint-rate { font-size: 12px; }
+  .hint-delta { font-size: 11.5px; }
+  .hint-heading span { font-size: 10px; }
+}
 
 /* ── 底部控制栏 ── */
 footer.controls {
@@ -170,6 +292,24 @@ footer.controls {
 }
 .menu-hero .slogan { font-family: var(--serif); letter-spacing: 8px; color: var(--ink-dim); margin-top: 14px; font-size: 15px; }
 .menu-cards { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; max-width: 1060px; }
+/* 返回入口独立于棋谱库和引擎面板，短窗口也能先看到正在进行的棋局。 */
+#resume-slot:not([hidden]) {
+  width: min(100%, 996px); flex: none; display: flex; gap: 14px; flex-wrap: wrap; justify-content: center;
+}
+.resume-link:not([hidden]) {
+  display: flex; align-items: center; gap: 15px; flex: 1 1 320px; max-width: 490px; min-width: 0;
+  padding: 14px 18px; background: var(--panel); border: 1px solid var(--panel-edge);
+  color: var(--ink); border-radius: 12px; cursor: pointer; text-align: left;
+}
+.resume-link:hover, .resume-link:focus-visible { border-color: var(--gold-soft); }
+.resume-link > span:first-child { font-size: 21px; color: var(--gold-soft); }
+#card-resume > span:first-child { color: var(--good); font-size: 16px; }
+.resume-link > span:last-child { min-width: 0; }
+.resume-link strong { font: 600 16px var(--serif); letter-spacing: 1px; }
+.resume-link small {
+  display: block; margin-top: 4px; font-size: 12px; color: var(--ink-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .mcard {
   width: 320px; border: 1px solid var(--panel-edge); border-radius: 16px; padding: 22px;
   background: var(--panel); backdrop-filter: blur(8px); cursor: pointer; transition: 0.22s;
@@ -182,7 +322,8 @@ footer.controls {
   width: min(1000px, 94vw); max-height: 420px; overflow-y: auto; flex-shrink: 0;
 }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
-.form-item { display: flex; flex-direction: column; gap: 6px; }
+.form-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.form-wide { grid-column: 1 / -1; }
 .form-item > label { font-size: 11px; letter-spacing: 2px; color: var(--ink-dim); }
 .seg { display: flex; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 9px; overflow: hidden; }
 .seg button {
@@ -190,11 +331,16 @@ footer.controls {
   font-size: 12.5px; cursor: pointer; transition: 0.15s; letter-spacing: 1px;
 }
 .seg button.on { background: rgba(201, 162, 39, 0.2); color: #f0dfae; }
+.seg button:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: -3px; }
+.seg button:hover { color: var(--ink); }
+#seg-size button, #seg-time button, #seg-komi button {
+  font-variant-numeric: tabular-nums; white-space: nowrap; padding-inline: 3px;
+}
+#seg-time button, #seg-komi button { letter-spacing: 0; }
 .seg button:not(:last-child) { border-right: 1px solid rgba(255, 255, 255, 0.08); }
 .seg .note { display: block; font-size: 9.5px; opacity: 0.7; letter-spacing: 0; margin-top: 2px; }
 
 /* 段级位选项完整显示；说明紧邻选择，延续棋盘界面的金色与墨色。 */
-.strength-field { grid-column: 1 / -1; }
 .strength-select {
   width: 100%; padding: 10px 12px; border: 1px solid var(--panel-edge);
   border-radius: 9px; background: #241b10; color: var(--ink); font: inherit;
@@ -232,8 +378,6 @@ table.records .btn { padding: 5px 12px; font-size: 11.5px; }
 .dialog h2 { font-family: var(--serif); letter-spacing: 4px; font-size: 19px; margin-bottom: 14px; color: var(--gold-soft); }
 .dialog .body { font-size: 13.5px; line-height: 2; color: var(--ink); }
 .dialog .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
-.score-line { display: flex; justify-content: space-between; font-size: 15px; margin: 8px 0; }
-.score-line b { font-family: Consolas, monospace; font-size: 22px; }
 .dl-row { margin: 10px 0; }
 .dl-row .label { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 6px; }
 .progress { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
@@ -241,13 +385,19 @@ table.records .btn { padding: 5px 12px; font-size: 11.5px; }
 
 /* ── 引擎包卡片（菜单引擎面板） ── */
 .eng-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.pkg-cards { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
+.eng-line > span { overflow-wrap: anywhere; }
+.pkg-cards {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px;
+}
+@media (max-width: 800px) { .pkg-cards { grid-template-columns: minmax(0, 1fr); } }
 .pkg-card {
-  flex: 1; min-width: 260px; border: 1px solid var(--panel-edge); border-radius: 12px;
+  min-width: 0; border: 1px solid var(--panel-edge); border-radius: 12px;
   padding: 14px 16px; background: rgba(255, 255, 255, 0.02);
 }
 .pkg-card.active { border-color: rgba(126, 180, 120, 0.55); }
-.pkg-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pkg-card .btn { padding: 7px 14px; font-size: 12px; }
+.pkg-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.pkg-card .label { flex-wrap: wrap; gap: 4px; }
 .pkg-head b { font-size: 14px; letter-spacing: 1px; }
 .pkg-desc { font-size: 12px; color: var(--ink-dim); line-height: 1.8; margin: 8px 0 2px; }
 .pkg-card .chip {
@@ -269,13 +419,15 @@ table.records .btn { padding: 5px 12px; font-size: 11.5px; }
 .nav-btn:hover { background: rgba(255, 255, 255, 0.09); }
 .move-slider { width: 340px; accent-color: var(--gold); }
 .move-label { font-family: Consolas, monospace; font-size: 14px; min-width: 84px; text-align: center; }
-#winrate-cv { width: 100%; height: 96px; display: block; border-radius: 8px; background: rgba(0, 0, 0, 0.22); cursor: crosshair; }
+#wr-cv { width: 100%; height: 96px; display: block; border-radius: 8px; background: rgba(0, 0, 0, 0.22); cursor: crosshair; }
 .own-canvas-wrap { line-height: 0; }
 /* 曲线使用侧栏实际宽度，整谱横轴始终完整；短窗口仅滚动逐手说明。 */
 .review-curve-sec { flex: 0 0 auto; min-width: 0; }
 #rv-curve { display: block; width: 100%; height: clamp(100px, 24vh, 190px); cursor: crosshair; }
 .curve-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font: 11px Consolas, monospace; color: var(--ink-dim); }
 .review-move-sec { flex: 1; min-height: 0; overflow-y: auto; }
+#rv-moveinfo .hint-grade { font-size: inherit; }
+.rv-loss { color: #c9c1ac; font-size: 12px; line-height: 1.55; margin-bottom: 4px; }
 #screen-review .wr-now { flex-wrap: wrap; gap: 4px 8px; font-size: 11px; }
 #rv-curve-hint { flex: 1; text-align: center; }
 
@@ -293,4 +445,18 @@ table.records .btn { padding: 5px 12px; font-size: 11.5px; }
 @media (max-width: 1180px) {
   .panel.left { width: 210px; flex-basis: 210px; }
   .panel.right { width: 240px; flex-basis: 240px; }
+}
+@media (max-width: 1370px) {
+  .review-bar { gap: 7px; }
+  .review-bar .move-slider { flex: 1 1 110px; min-width: 90px; max-width: 340px; }
+  .review-bar .btn, footer.controls .btn { padding-inline: 12px; letter-spacing: 1px; }
+}
+@media (max-width: 1080px) {
+  .review-bar .nav-btn { width: 34px; height: 36px; }
+  .review-bar .btn, footer.controls .btn { font-size: 12px; padding-inline: 9px; letter-spacing: 0; }
+  .review-bar .move-label { min-width: 64px; font-size: 12.5px; }
+  .review-bar .divider, footer.controls .divider { margin: 0 2px; }
+  footer.controls { gap: 8px; }
+  .variation-bar:not([hidden]) { gap: 10px; }
+  .wr-now { flex-wrap: wrap; gap: 3px; font-size: 11px; }
 }

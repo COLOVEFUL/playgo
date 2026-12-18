@@ -72,6 +72,31 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
   return (await res.json()) as T;
 }
 
+/** 推荐和只读变化图共用逐行解析，取消信号交给 fetch 关闭连接。 */
+export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGenerator<T> {
+  const res = await fetch(path, init);
+  if (!res.ok) {
+    const body = await res.json() as { detail: ErrPayload };
+    throw new ApiError(body.detail.code, body.detail.args ?? {});
+  }
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = done ? "" : lines.pop()!;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const data = JSON.parse(line) as Awaited<T> & { error?: ErrPayload };
+      if (data.error) throw new ApiError(data.error.code, data.error.args ?? {});
+      yield data;
+    }
+    if (done) return;
+  }
+}
+
 /** 按行接收推荐；取消 fetch 会关闭响应流，由后端终止对应引擎查询。 */
 export async function streamHint(
   path: string, signal: AbortSignal, update: (hint: HintData) => void,
@@ -85,32 +110,14 @@ export async function streamHint(
   if (signal.aborted) controller.abort();
   let latest: HintData | null = null;
   try {
-    const res = await fetch(path, { signal: controller.signal });
-    if (!res.ok) {
-      const body = await res.json() as { detail: ErrPayload };
-      throw new ApiError(body.detail.code, body.detail.args ?? {});
-    }
-    const reader = res.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const lines = buffer.split("\n");
-      buffer = lines.pop()!;
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const data = JSON.parse(line) as HintData & { error?: ErrPayload };
-        if (data.error) throw new ApiError(data.error.code, data.error.args ?? {});
-        if (data.visits > (latest?.visits ?? 0)) {
-          clearTimeout(deadline);
-          waitSeconds = 17;
-          deadline = setTimeout(() => controller.abort(), waitSeconds * 1000);
-        }
-        latest = data;
-        update(data);
+    for await (const data of readAnalysis<HintData>(path, { signal: controller.signal })) {
+      if (data.visits > (latest?.visits ?? 0)) {
+        clearTimeout(deadline);
+        waitSeconds = 17;
+        deadline = setTimeout(() => controller.abort(), waitSeconds * 1000);
       }
-      if (done) break;
+      latest = data;
+      update(data);
     }
     if (!latest) throw new ApiError("engine.not_ready", {});
     if (latest.thinking) update({ ...latest, thinking: false, stop_reason: "error" });

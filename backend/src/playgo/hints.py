@@ -57,6 +57,8 @@ class _HintSearch:
                 "ownership": [round(value, 3) for value in ana.ownership],
                 "moves": ana.best_moves[: settings.HINT_MOVE_COUNT],
                 "recommend_pass": ana.top_is_pass,
+                "pass_winrate_black": ana.pass_winrate_black,
+                "pass_score_lead_black": ana.pass_score_lead_black,
                 "visits": ana.visits,
                 "budget_visits": settings.ENGINE_MAX_VISITS,
                 "ai_visits": ai_visits,
@@ -138,6 +140,49 @@ class HintService:
         self.cache[key] = data
         if len(self.cache) > 64:
             self.cache.popitem(last=False)
+
+    async def previous(
+        self,
+        manager: EngineManager,
+        moves: list[tuple[int, int | None]],
+        *,
+        size: int,
+        komi: float,
+        initial_stones: InitialStones,
+        is_current: Callable[[], bool],
+    ) -> Analysis | None:
+        """只补算上一手落子前的局面。换局或走棋时与当前推荐一同终止。"""
+        engine = await manager.ensure_started()
+
+        def current() -> bool:
+            return is_current() and manager.engine is engine
+
+        if not current():
+            return None
+        # 不经自愈重试，避免辅助查询超时导致当前局面的搜索被重启。
+        task = asyncio.create_task(
+            engine.analyze(
+                moves[:-1],
+                to_move=moves[-1][0],
+                max_visits=settings.HINT_VISITS if engine.is_gpu else settings.HINT_VISITS_CPU,
+                size=size,
+                komi=komi,
+                initial_stones=initial_stones,
+                timeout=settings.HINT_FIRST_RESULT_SECONDS,
+            )
+        )
+        self._active[task] = current
+        try:
+            result = await task
+        except asyncio.CancelledError:
+            # 主动取消过期查询时返回空结果。调用者本身被取消时继续向上传播。
+            caller = asyncio.current_task()
+            if caller and caller.cancelling():
+                raise
+            return None
+        finally:
+            self._active.pop(task, None)
+        return result if current() else None
 
     async def cancel_stale(self) -> None:
         tasks = [task for task, current in self._active.items() if not current()]

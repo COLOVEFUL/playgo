@@ -1,24 +1,29 @@
 /** 复盘页：棋谱回放 + 胜率曲线 + AI 逐手分析 + 形势回看 + AI 推荐/接管试下。 */
 
-import { api, hintProgress, onWs, streamHint } from "../api";
+import { api, ApiError, onWs } from "../api";
+import { carryReviewHints, streamPositionHints } from "../hint-history";
+import { HintPanel } from "../hint-panel";
+import { lossText, rateText, winrateChange } from "../hint-style";
+import { assessMove, topPick } from "../move-grade";
 import { GoBoard } from "../board";
 import { errPayloadText, errText, t } from "../i18n";
-import type { MsgKey } from "../i18n";
-import type { GameState, HintData, RecordDetail, ReviewAnalysis, WsEvent } from "../types";
-import { coordName, escapeHtml, showScreen, toast } from "../main";
+import type { GameState, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, WsEvent } from "../types";
+import { beforeLastStone, coordName, escapeHtml, showScreen, toast } from "../main";
 import { onGameEvent } from "./play";
 import { bindRecordImport } from "../record-import";
 
 const BLACK = 1;
 
 let board: GoBoard;
+let panel: HintPanel;
 let detail: RecordDetail | null = null;
 let curIdx = 0; // 第 0 手为原谱的起始局面，可能已有摆子
 let analysis: ReviewAnalysis | null = null;
 let terrToggle = false;
 let liveOwnership: number[] | null = null; // 整谱还没算到当前手时，使用实时推荐的归属
 let hintToggle = false;
-let hintData: HintData | null = null; // 当前局面（= curIdx）的复盘推荐
+let hintData: PositionHints | null = null; // 当前局面（= curIdx）的复盘推荐
+let postMove: HintPosition | "failed" | null = null;
 let hintRequest = 0;
 let hintAbort: AbortController | null = null;
 let loadRequest = 0;
@@ -30,11 +35,32 @@ let reviewProgress: { done: number; total: number; visits: number } | null = nul
 let reviewFailed = false;
 let curveResize: ResizeObserver | null = null;
 
+type ReviewCursor = Pick<RecordDetail, "file" | "black" | "white"> & { size?: number; moves: number; total: number };
+const CURSOR_KEY = "playgo.review";
+
+/** 当前标签页的复盘进度独立于试下的接管位置，刷新后也能从菜单继续。 */
+export function currentReview(): ReviewCursor | null {
+  if (detail) {
+    const { file, black, white, size, moves } = detail;
+    return { file, black, white, size, moves: curIdx, total: moves.length };
+  }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(CURSOR_KEY) ?? "null") as ReviewCursor | null;
+    if (saved && typeof saved.file === "string" && typeof saved.black === "string"
+      && typeof saved.white === "string" && Number.isInteger(saved.moves)
+      && Number.isInteger(saved.total) && saved.moves >= 0 && saved.moves <= saved.total) {
+      return saved;
+    }
+  } catch { /* 存储不可用时仍可在当前页面往返 */ }
+  return null;
+}
+
 export function initReview(): void {
+  panel?.close();
   const root = document.getElementById("screen-review")!;
   root.innerHTML = `
   <main class="play-main">
-    <aside class="panel left" style="padding:14px;gap:12px">
+    <aside class="panel left">
       <div class="player-card">
         <div class="row"><span class="stone-ico b"></span><div><div class="p-name" id="rv-black"></div></div></div>
       </div>
@@ -62,7 +88,7 @@ export function initReview(): void {
   </main>
   <footer class="review-bar">
     <button class="nav-btn" id="rv-home" title="${t("rv.first")}">⏮</button>
-    <button class="nav-btn" id="rv-prev" title="${t("rv.prev")}">◀</button>
+    <button class="nav-btn" id="rv-prev" title="${t("rv.prev")} · ${t("rv.undo_tip")}">◀</button>
     <div class="move-label" id="rv-label">0 / 0</div>
     <button class="nav-btn" id="rv-next" title="${t("rv.next")}">▶</button>
     <button class="nav-btn" id="rv-end" title="${t("rv.last")}">⏭</button>
@@ -76,7 +102,11 @@ export function initReview(): void {
     <button class="btn" id="rv-back">${t("rv.menu")}</button>
   </footer>`;
 
-  board = new GoBoard(document.getElementById("rv-canvas") as HTMLCanvasElement, {});
+  board = new GoBoard(document.getElementById("rv-canvas") as HTMLCanvasElement, {
+    onHover: point => panel.hover(point),
+    onPlay: (point) => void doTakeover(point),
+  });
+  panel = new HintPanel(root, board, () => ({ file: detail!.file }), renderMoveInfo);
   board.mode = "review";
   board.clickableColor = null;
 
@@ -114,7 +144,7 @@ export function initReview(): void {
       render();
     }
   });
-  $("rv-takeover").addEventListener("click", doTakeover);
+  $("rv-takeover").addEventListener("click", () => void doTakeover());
   $("rv-analyze").addEventListener("click", () => void startAnalysis(true));
 
   const curve = $("rv-curve") as HTMLCanvasElement;
@@ -135,6 +165,12 @@ export function initReview(): void {
 // document/window/bus 级监听只挂一次（initReview 可重复调用于语言切换重建）
 document.addEventListener("keydown", (e) => {
   if (!document.getElementById("screen-review")?.classList.contains("active")) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && detail && !loading) {
+    // 原谱只移动游标，不操作后台对局。左右方向键仍逐手回放，包括停一手。
+    e.preventDefault();
+    if (curIdx > 0) goto(beforeLastStone(detail.moves, curIdx));
+    return;
+  }
   if (e.key === "ArrowLeft") goto(curIdx - 1);
   if (e.key === "ArrowRight") goto(curIdx + 1);
 });
@@ -148,6 +184,20 @@ window.addEventListener("open-review", (e) => {
 
 onWs((ev: WsEvent) => {
   if (!detail || loading) return;
+  if (ev.type === "engine" || ev.type === "engine_restarted") {
+    if (ev.type === "engine_restarted") {
+      hintAbort?.abort();
+      hintAbort = null;
+      hintRequest++;
+      hintData = null;
+      postMove = null;
+      liveOwnership = null;
+      render();
+    }
+    // 首次 GPU 调优可能晚于首报时限，启用中的推荐在引擎就绪后恢复。
+    if (ev.engine.available && hintToggle && !hintAbort && !hintData) void fetchHint();
+    return;
+  }
   if (ev.type === "review_progress" && ev.file === detail.file) {
     const firstProgress = reviewProgress === null;
     reviewRunning = true;
@@ -176,6 +226,7 @@ onWs((ev: WsEvent) => {
 });
 
 export async function activateReview(): Promise<void> {
+  panel.syncRecent();
   if (!detail && !loading) {
     const request = loadRequest;
     const list = await api<{ file: string }[]>("/api/records").catch(() => []);
@@ -186,6 +237,7 @@ export async function activateReview(): Promise<void> {
 }
 
 export function deactivateReview(): void {
+  panel.close();
   hintAbort?.abort();
   hintAbort = null;
   hintRequest++;
@@ -200,13 +252,17 @@ export function reapplyReview(): void {
   document.getElementById("rv-black")!.textContent = detail.black;
   document.getElementById("rv-white")!.textContent = detail.white;
   document.getElementById("rv-meta")!.innerHTML =
-    `${escapeHtml(detail.date)}<br>${t("rv.komi", { komi: detail.komi, result: escapeHtml(detail.result || "?") })}<br>${t("rv.total_moves", { n: detail.moves.length })}`;
+    `${[t("board.lines", { n: detail.size }), escapeHtml(detail.date)].filter(Boolean).join(" · ")}<br>`
+    + `${t("rv.komi", { komi: detail.komi, result: escapeHtml(detail.result || "?") })}<br>${t("rv.total_moves", { n: detail.moves.length })}`
+    + `<br><b>${t(detail.takeover_with_move ? "rv.try_move" : "rv.try_move_restart")}</b>`;
   goto(curIdx);
 }
 
 function updateButtons(): void {
+  const disabled = !detail || loading || takeoverPending;
+  board.canvas.inert = disabled;
   for (const id of ["rv-hint", "rv-terr", "rv-analyze", "rv-takeover"]) {
-    (document.getElementById(id) as HTMLButtonElement).disabled = !detail || loading || takeoverPending;
+    (document.getElementById(id) as HTMLButtonElement).disabled = disabled;
   }
   (document.getElementById("rv-analyze") as HTMLButtonElement).disabled ||= reviewRunning;
   const status = document.getElementById("rv-analysis-status")!;
@@ -255,11 +311,14 @@ async function startAnalysis(force = false): Promise<void> {
 async function load(file: string, moves = 0): Promise<void> {
   const request = ++loadRequest;
   loading = true;
+  panel.update(null);
+  hintAbort?.abort();
   reviewRunning = false;
   reviewProgress = null;
   reviewFailed = false;
   hintRequest++;
   hintData = null;
+  postMove = null;
   hintStatus = null;
   board.setHints(null);
   updateButtons();
@@ -272,10 +331,15 @@ async function load(file: string, moves = 0): Promise<void> {
     curIdx = moves;
     loading = false;
     reapplyReview();
+    window.dispatchEvent(new Event("review-loaded"));
     void startAnalysis();
   } catch (e) {
     if (request !== loadRequest) return;
     toast(errText(e), true);
+    if (!detail && e instanceof ApiError && e.code === "record.not_found" && currentReview()?.file === file) {
+      try { sessionStorage.removeItem(CURSOR_KEY); } catch { /* 存储不可用 */ }
+      if (document.getElementById("screen-review")?.classList.contains("active")) showScreen("menu", "records");
+    }
   } finally {
     if (request === loadRequest) {
       loading = false;
@@ -302,8 +366,12 @@ function goto(n: number): void {
   if (!detail || loading) return;
   const max = detail.moves.length;
   const next = Math.max(0, Math.min(max, n));
-  if (next !== curIdx) liveOwnership = null;
+  if (next !== curIdx) {
+    panel.close();
+    liveOwnership = null;
+  }
   curIdx = next;
+  try { sessionStorage.setItem(CURSOR_KEY, JSON.stringify(currentReview())); } catch { /* 仅保留内存进度 */ }
   (document.getElementById("rv-slider") as HTMLInputElement).value = String(curIdx);
   document.getElementById("rv-label")!.textContent = `${curIdx} / ${max}`;
   document.getElementById("rv-curve-position")!.textContent = `${curIdx} / ${max}`;
@@ -313,6 +381,26 @@ function goto(n: number): void {
 }
 
 // ── 复盘 AI 推荐：对照"我下的"与"AI 正着"（独立于整谱深度复盘） ──
+function playedMove(hint: HintPosition): PlayedMove | undefined {
+  const n = hint.move_count + 1;
+  const next = detail?.moves[n - 1];
+  if (!next) return;
+  // 与推荐重合时共用同一次搜索。其他情况只取实战落子后的局面，不能拿当前根胜率代替。
+  const match = next.color === hint.to_play ? hint.moves.find(m => m.point === next.point) : undefined;
+  const quick = postMove && postMove !== "failed" && postMove.move_count === n ? postMove : null;
+  const pass = next.color === hint.to_play && next.point === null
+    && hint.pass_winrate_black != null && hint.pass_score_lead_black != null
+    ? { winrate_black: hint.pass_winrate_black, score_lead_black: hint.pass_score_lead_black } : null;
+  // 两项数据必须取自同一份分析。旧服务没有停一手目差时，取整谱或落子后快搜。
+  const estimate = match ?? pass ?? analysis?.positions[n] ?? quick;
+  const replies = quick?.recommend_pass ? [null] : quick?.moves[0]?.pv ?? [];
+  return {
+    ...next, n, winrate_black: estimate?.winrate_black ?? null,
+    score_lead_black: estimate?.score_lead_black ?? null, failed: !estimate && postMove === "failed",
+    pv: match?.pv?.length ? match.pv : [next.point, ...replies.slice(0, 20)],
+  };
+}
+
 async function fetchHint(): Promise<void> {
   if (!detail || loading || !hintToggle
     || !document.getElementById("screen-review")?.classList.contains("active")) return;
@@ -324,15 +412,31 @@ async function fetchHint(): Promise<void> {
   const request = ++hintRequest;
   const isCurrent = () => !controller.signal.aborted && request === hintRequest && hintToggle && !loading
     && detail?.file === file && curIdx === moves;
+  postMove = null;
+  let pending: Promise<void> | undefined;
+  // 整谱还没算到且实战点不在候选中时，每次导航最多补一次快搜，不阻塞推荐流。
+  const evaluateNext = async () => {
+    try {
+      const data = await api<HintPosition>(
+        `/api/review/hint?file=${encodeURIComponent(file)}&moves=${moves + 1}`, undefined, controller.signal,
+      );
+      if (!isCurrent() || data.move_count !== moves + 1) return;
+      postMove = data;
+    } catch {
+      if (!isCurrent()) return;
+      postMove = "failed";
+    }
+    render();
+  };
   hintStatus = "loading";
   render();
   try {
-    await streamHint(`/api/review/hint/stream?file=${encodeURIComponent(file)}&moves=${moves}`,
-      controller.signal, (h) => {
+    await streamPositionHints({ ...detail, analysis }, moves, controller.signal, (h) => {
       // 响应到达时已导航离开该局面 → 丢弃
       if (!isCurrent() || h.move_count !== moves) return;
       hintStatus = null;
       hintData = h;
+      if (!pending && playedMove(h)?.winrate_black === null) pending = evaluateNext();
       if (h.ownership?.length === board.size * board.size) liveOwnership = h.ownership;
       render();
     });
@@ -342,34 +446,38 @@ async function fetchHint(): Promise<void> {
     toast(errText(e), true);
     render();
   } finally {
+    await pending;
     if (hintAbort === controller) hintAbort = null;
   }
 }
 
 /** 导航后同步推荐覆盖层：命中缓存直接上，否则清掉并按需拉取。 */
 function syncHints(): void {
+  if (hintToggle && hintData && !hintData.thinking && hintData.move_count === curIdx) return;
   hintAbort?.abort();
   hintAbort = null;
   if (!hintToggle) return;
-  if (hintData && !hintData.thinking && hintData.move_count === curIdx) {
-    board.setHints(hintData.recommend_pass ? null : hintData.moves);
-  } else {
-    hintData = null;
-    board.setHints(null);
-    void fetchHint();
-  }
+  hintData = null;
+  board.setHints(null);
+  void fetchHint();
 }
 
-/** 接管试下：从当前局面起开一盘黑白皆由玩家执的对局（不限时、不存谱）。 */
-async function doTakeover(): Promise<void> {
+/** 棋盘点击与按钮共用接管流程，前者在同一请求中落下第一手。 */
+async function doTakeover(point?: number): Promise<void> {
   if (!detail || loading || takeoverPending) return;
+  const request = loadRequest;
+  const moves = curIdx;
   takeoverPending = true;
   updateButtons();
   try {
     const snap = await api<GameState>("/api/review/takeover", {
       file: detail.file,
-      moves: curIdx,
+      moves,
+      point,
     });
+    if (request !== loadRequest || moves !== curIdx
+      || !document.getElementById("screen-review")?.classList.contains("active")) return;
+    carryReviewHints(detail, snap);
     toast(t("rv.takeover_toast"));
     onGameEvent({ type: "state", game: snap }); // 直接套用对局页渲染，不等 WS
     showScreen("play");
@@ -381,16 +489,6 @@ async function doTakeover(): Promise<void> {
   }
 }
 
-/** 评估标签：以行棋方视角的胜率变化 */
-function gradeMove(delta: number): { textKey: MsgKey; color: string } {
-  if (delta >= 0.08) return { textKey: "rv.grade_brilliant", color: "#e8c860" };
-  if (delta >= 0.03) return { textKey: "rv.grade_good", color: "#9dc98f" };
-  if (delta > -0.03) return { textKey: "rv.grade_plain", color: "var(--ink-dim)" };
-  if (delta > -0.08) return { textKey: "rv.grade_slow", color: "#e8a04c" };
-  if (delta > -0.15) return { textKey: "rv.grade_bad", color: "#e07856" };
-  return { textKey: "rv.grade_blunder", color: "#e2543e" };
-}
-
 function render(): void {
   if (!detail) return;
   const N = detail.size;
@@ -399,66 +497,66 @@ function render(): void {
   replay(grid, detail, curIdx);
   const last = detail.moves[curIdx - 1];
   const first = detail.initial_player ?? detail.moves[0]?.color ?? BLACK;
-  board.setPosition(grid, last?.point ?? null, last ? 3 - last.color : first);
+  const toPlay = last ? 3 - last.color : first;
+  board.clickableColor = detail.takeover_with_move ? toPlay : null;
+  board.setHistory(detail.moves, curIdx);
+  board.setPosition(grid, last?.point ?? null, toPlay);
 
   // 当前手有整谱结果时以它为准。实时归属仅用于显示，不回写胜率曲线。
   const ownership = analysis?.positions[curIdx]?.ownership ?? liveOwnership;
-  const hints = hintToggle && hintData?.move_count === curIdx && !hintData.recommend_pass
-    ? hintData.moves : null;
-  board.setHints(hints, terrToggle ? ownership : null);
+  const current = hintToggle && hintData?.move_count === curIdx
+    ? { ...hintData, played: playedMove(hintData) } : null;
+  const prior = analysis?.positions[curIdx - 1];
+  if (prior && current?.previous && typeof current.previous.before === "string") {
+    current.previous = { ...current.previous, before: prior };
+  }
+  board.setHints(current, terrToggle ? ownership : null, current?.played);
 
-  // 本手分析
-  const info = document.getElementById("rv-moveinfo")!;
-  info.innerHTML = `<span style="color:var(--ink-dim)">${t("rv.position_pending")}</span>`;
-  if (!analysis) {
-    info.innerHTML = `<span style="color:var(--ink-dim)">${t("rv.not_analyzed")}</span>`;
-  } else if (curIdx === 0) {
-    const p0 = analysis.positions[0];
-    info.innerHTML = p0
-      ? `${t("rv.initial", { p: (p0.winrate_black * 100).toFixed(1) })}<br>${t("rv.ai_best")}<b>${p0.best ? coordName(p0.best.point, N) : "—"}</b>`
-      : "—";
-  } else {
-    const before = analysis.positions[curIdx - 1];
-    const after = analysis.positions[curIdx];
-    const mv = detail.moves[curIdx - 1];
-    if (before && after) {
-      const mover = mv.color;
-      const wrBefore = mover === BLACK ? before.winrate_black : 1 - before.winrate_black;
-      const wrAfter = mover === BLACK ? after.winrate_black : 1 - after.winrate_black;
-      const delta = wrAfter - wrBefore;
-      const g = gradeMove(delta);
-      const best = before.best;
-      const isBest = best && mv.point === best.point;
-      info.innerHTML = `
-        ${t("rv.move_n_color", { n: curIdx, color: t(mover === BLACK ? "stone.black" : "stone.white") })} <b>${mv.point == null ? t("rv.pass_move") : coordName(mv.point, N)}</b>
-        ${isBest ? `<span style="color:#e8c860"> ${t("rv.ai_pick")}</span>` : ""}
-        <br>${t("rv.grade")}<b style="color:${g.color}">${t(g.textKey)}</b>${t("rv.winrate_drop", { p: (delta * 100).toFixed(1) })}
-        <br>${t("rv.pos_winrate", { p: (after.winrate_black * 100).toFixed(1) })}
-        <br>${t("rv.lead", {
-          who: t(after.score_lead_black >= 0 ? "stone.black" : "stone.white"),
-          x: Math.abs(after.score_lead_black).toFixed(1),
-        })}
-        ${!isBest && best ? `<br>${t("rv.suggest")}<b style="color:#e8c860">${coordName(best.point, N)}</b>（${(best.winrate_black * 100).toFixed(1)}%）` : ""}`;
-    }
-  }
-  // 复盘推荐（开启且数据对应当前局面时）：首选点 + 行棋方视角胜率
-  if (hintToggle && hintData && hintData.move_count === curIdx
-    && (hintData.moves.length || hintData.recommend_pass)) {
-    const m = hintData.moves[0];
-    const blackWr = hintData.recommend_pass ? hintData.winrate_black : m.winrate_black;
-    const wr = hintData.to_play === BLACK ? blackWr : 1 - blackWr;
-    info.innerHTML += `<br>${t("rv.hint_line", {
-      coord: hintData.recommend_pass ? t("rv.pass_move") : coordName(m.point, N),
-      color: t(hintData.to_play === BLACK ? "stone.black" : "stone.white"),
-      p: (wr * 100).toFixed(1),
-    })}<br><small>${hintProgress(hintData)}</small>`;
-  } else if (hintToggle) {
-    const key = hintStatus === "error" ? "rv.hint_failed"
-      : hintStatus === "loading" ? "rv.hint_loading" : "rv.hint_empty";
-    info.innerHTML += `<br>${t(key)}`;
-  }
+  const key = hintStatus === "error" ? "rv.hint_failed"
+    : hintStatus === "loading" ? "rv.hint_loading" : "rv.hint_empty";
+  panel.update(current, hintToggle && !current ? t(key) : "", hintToggle && hintStatus === "loading");
   drawCurve();
   updateButtons();
+}
+
+/** 右栏与左栏上一手使用同一份可见报告（含冻结的变化图）。关闭推荐后使用整谱前后局面。 */
+function renderMoveInfo(hint: PositionHints | null): void {
+  if (!detail || loading) return;
+  const { size } = detail;
+  const coord = (point: number | null) => point === null ? t("rv.pass_move") : coordName(point, size);
+  const info = document.getElementById("rv-moveinfo")!;
+  info.dataset.grade = "";
+  const after = hint ?? analysis?.positions[curIdx];
+  const before = hint?.previous?.before ?? analysis?.positions[curIdx - 1];
+  if (curIdx === 0 && after) {
+    const best = topPick(after);
+    info.innerHTML = `${t("rv.initial", { p: (after.winrate_black * 100).toFixed(1) })}<br>`
+      + `${t("rv.ai_best")}<b>${best ? coord(best.point) : "—"}</b>`;
+    return;
+  }
+  if (!before || typeof before === "string" || !after) {
+    const key = before === "failed" ? "hint.previous_failed"
+      : analysis || hint ? "rv.position_pending" : "rv.not_analyzed";
+    info.innerHTML = `<span style="color:var(--ink-dim)">${t(key)}</span>`;
+    return;
+  }
+  const { color, point } = detail.moves[curIdx - 1];
+  const result = assessMove(before, after, point, color);
+  const best = topPick(before);
+  const bestRate = best?.winrate_black == null ? "" : ` (${rateText(best.winrate_black, color)})`;
+  info.dataset.grade = result?.grade ?? "";
+  info.innerHTML = `
+    ${t("rv.move_n_color", { n: curIdx, color: t(color === BLACK ? "stone.black" : "stone.white") })} <b>${coord(point)}</b>
+    <br>${t("rv.grade")}<b class="hint-grade">${result ? t(`hint.grade_${result.grade}`) : "—"}</b>${t("rv.winrate_drop", {
+      p: winrateChange(before.winrate_black, after.winrate_black, color),
+    })}
+    ${result && result.grade !== "preferred" ? `<div class="rv-loss">${lossText(result)}</div>` : "<br>"}
+    ${t("rv.pos_winrate", { p: (after.winrate_black * 100).toFixed(1) })}
+    <br>${t("rv.lead", {
+      who: t(after.score_lead_black >= 0 ? "stone.black" : "stone.white"),
+      x: Math.abs(after.score_lead_black).toFixed(1),
+    })}
+    ${result?.grade !== "preferred" && best ? `<br>${t("rv.suggest")}<b style="color:#e8c860">${coord(best.point)}</b>${bestRate}` : ""}`;
 }
 
 /** 用完整规则重放到第 n 手（结果写入 grid；SGF 为合法对局）。 */

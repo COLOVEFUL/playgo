@@ -1,8 +1,11 @@
-/** 推荐点胜率越低越浅、越透明；金环仍仅代表引擎综合首选。 */
+/** 推荐与复盘共用评价文案，金环仅代表引擎一选。 */
 
-import type { HintMove } from "./types";
+import { t } from "./i18n";
+import { assessMove, type Assessment } from "./move-grade";
+import type { HintPosition, PlayedMove } from "./types";
 
-export const MAX_HINTS = 5;
+export const HINT_LETTERS = "ABCDE";
+export const MAX_HINTS = HINT_LETTERS.length;
 export const HINT_COLORS = {
   background: "#14553f",
   foreground: "#f3fff7",
@@ -10,20 +13,58 @@ export const HINT_COLORS = {
   preferred: "#efd48b",
 };
 
-export function hintWinrate(hint: HintMove, toPlay: number): number {
-  return Math.max(0, Math.min(1, toPlay === 1 ? hint.winrate_black : 1 - hint.winrate_black));
+export function sideWinrate(black: number, color: number): number {
+  return Math.max(0, Math.min(1, color === 1 ? black : 1 - black));
 }
 
-export function hintBackground(hint: HintMove, hints: HintMove[], toPlay: number): string {
-  const best = Math.max(...hints.map((candidate) => hintWinrate(candidate, toPlay)));
-  // 使用绝对百分点差：小于 3pp 保持底色，不能把相近候选强行拉成最大色差。
-  // 落后越多透明度越高，木纹透出后呈现更浅的绿色；25pp 时保留 25% 不透明度。
-  const gap = best - hintWinrate(hint, toPlay);
-  const amount = Math.max(0, Math.min(1, (gap - 0.03) / 0.22));
+export function rateText(black: number, color: number): string {
+  return `${(sideWinrate(black, color) * 100).toFixed(1)}%`;
+}
+
+/** 始终以落子方比较前后局面，先做差再取一位小数，极小变化统一显示 0.0。 */
+export function winrateChange(before: number, after: number, color: number): string {
+  const diff = sideWinrate(after, color) - sideWinrate(before, color);
+  const tenths = Math.round(Math.abs(diff) * 1000 + 1e-9);
+  return tenths === 0 ? "0.0" : `${diff > 0 ? "+" : "−"}${(tenths / 10).toFixed(1)}`;
+}
+
+export function changeTitle(before: number, after: number, color: number): string {
+  return t("hint.change", {
+    color: t(color === 1 ? "stone.black" : "stone.white"),
+    before: rateText(before, color), after: rateText(after, color),
+    delta: winrateChange(before, after, color),
+  });
+}
+
+export function playedRate(move: PlayedMove): string {
+  if (move.winrate_black === null) return move.failed ? "—" : "…";
+  return rateText(move.winrate_black, move.color);
+}
+
+export function lossText(result: Assessment): string {
+  return t(result.againstPick ? "hint.loss_pick" : "hint.loss_position", {
+    win: result.winLoss.toFixed(2), points: result.pointLoss.toFixed(2),
+  });
+}
+
+export function gradeTitle(result: Assessment | null): string {
+  if (!result) return "";
+  const label = t(`hint.grade_${result.grade}`);
+  return result.grade === "preferred" ? label : `${label} · ${lossText(result)}`;
+}
+
+export function playedTitle(move: PlayedMove, before: HintPosition): string {
+  if (move.failed) return t("played.failed");
+  const tip = t("played.tip", {
+    n: move.n, change: move.winrate_black === null ? "…" : changeTitle(before.winrate_black, move.winrate_black, move.color),
+  });
+  return [tip, gradeTitle(assessMove(before, move, move.point, move.color))].filter(Boolean).join("\n");
+}
+
+export function hintBackground(result: Assessment | null): string {
+  // 两种损失取较明显的色阶，胜率已接近极值时也能看出损目较大的落点。
+  const amount = result ? Math.min(1, Math.max(0,
+    (result.winLoss - 3) / 22, (result.pointLoss - 1) / 6,
+  )) : 0;
   return `rgba(20, 85, 63, ${(1 - 0.75 * amount).toFixed(3)})`;
-}
-
-export function isPreferredHint(hint: HintMove): boolean {
-  // 不能按数组第一项推断：停一手或坐标过滤后，剩余第一项未必是综合首选。
-  return hint.order === 0;
 }

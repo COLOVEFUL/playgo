@@ -60,7 +60,42 @@ def test_takeover_any_position_and_return_source(review_env, moves):
         save.assert_not_called()
 
 
-def test_invalid_takeover_keeps_current_game_and_ai(review_env, tmp_path):
+@pytest.mark.parametrize(
+    ("moves", "point", "color", "captured"),
+    [(0, 0, BLACK, []), (1, 40, WHITE, []), (2, 9, BLACK, [0]), (4, 80, BLACK, [])],
+)
+def test_takeover_plays_clicked_move_once(review_env, moves, point, color, captured):
+    req = main.TakeoverReq(file="sample.sgf", moves=moves, point=point)
+    snap = asyncio.run(main.review_takeover(req))
+    assert snap["review_source"] == {"file": req.file, "moves": moves}
+    assert len(snap["moves"]) == moves + 1
+    assert snap["last_move"] == point
+    assert snap["board"][point] == color
+    assert snap["moves"][-1]["captured"] == captured
+    assert snap["to_play"] != color
+    review_env.emit_state.assert_called_once()
+    game = review_env.game
+    assert game.undo() == 1
+    assert len(game.moves) == moves
+    assert game.to_play == color
+    assert game.board.grid[point] == 0
+    if captured:
+        assert game.board.grid[0] == WHITE
+
+
+@pytest.mark.parametrize(
+    ("file", "moves", "point", "code"),
+    [
+        ("invalid.sgf", 2, None, "record.invalid_sgf"),
+        ("sample.sgf", 1, 1, "move.occupied"),
+        ("sample.sgf", 3, 0, "move.suicide"),
+        ("sample.sgf", 0, 81, "move.out_of_bounds"),
+        ("ko.sgf", 1, 10, "move.superko"),
+    ],
+)
+def test_invalid_takeover_keeps_current_game_and_ai(
+    review_env, tmp_path, *, file, moves, point, code
+):
     current = GameSession(GameConfig())
     review_env.game = current
     ai_task = Mock()
@@ -68,11 +103,49 @@ def test_invalid_takeover_keeps_current_game_and_ai(review_env, tmp_path):
     review_env._ai_task = ai_task
     invalid = SgfGame(moves=[(BLACK, 0), (WHITE, 0)])
     (tmp_path / "invalid.sgf").write_text(invalid.to_sgf(), encoding="utf-8")
+    (tmp_path / "ko.sgf").write_bytes(b"(;SZ[9]AB[ab][ba][bc]AW[bb][db][ca][cc]PL[B];B[cb])")
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.review_takeover(main.TakeoverReq(file="invalid.sgf", moves=2)))
+        asyncio.run(main.review_takeover(main.TakeoverReq(file=file, moves=moves, point=point)))
     assert exc.value.status_code == 400
+    assert isinstance(exc.value.detail, dict)
+    assert exc.value.detail["code"] == code
     assert review_env.game is current
     ai_task.cancel.assert_not_called()
+    review_env.emit_state.assert_not_called()
+
+
+@pytest.mark.parametrize(("moves", "point"), [(1, 40), (4, None)])
+def test_takeover_passes_allow_play_until_manual_scoring(review_env, moves, point):
+    async def scenario():
+        await main.review_takeover(main.TakeoverReq(file="sample.sgf", moves=moves, point=point))
+        game = review_env.game
+        review_env.auto_scoring = AsyncMock()
+        color = game.to_play
+        for _ in range(2):
+            await main.pass_move()
+            assert game.status == "playing"
+        review_env.auto_scoring.assert_not_awaited()
+        assert game.to_play == color
+        assert [m.point for m in game.moves[-2:]] == [None, None]
+        # 按钮接管的原谱末手也是停一手，应跨过它撤回第 3 手的提子。
+        expected = 3 if point is not None else 4
+        assert (await main.undo()) == {"ok": True, "undid": expected}
+        assert game.cfg.review_source == ("sample.sgf", moves)
+        assert len(game.moves) == (1 if point is not None else 2)
+        if point is None:
+            assert game.board.grid[0] == WHITE
+            assert game.board.captures[BLACK] == 0
+        else:
+            assert game.board.grid[point] == 0
+        await main.pass_move()
+        mover = game.to_play
+        await main.play_move(main.MoveReq(point=41))
+        assert game.board.grid[41] == mover
+        await main.request_score()
+        assert game.status == "scoring"
+        review_env.auto_scoring.assert_awaited_once()
+
+    asyncio.run(scenario())
 
 
 def test_review_hint_uses_prefix_size_komi_and_cache(review_env):
@@ -136,6 +209,7 @@ def test_inflight_analysis_keeps_original_position_and_does_not_cache(
             original.play(BLACK, 40)
         release.set()
         response = await task
+        assert response is not None
         assert response["move_count"] == 0
         if not territory:
             assert response["to_play"] == BLACK
@@ -168,15 +242,23 @@ def setup_review_engine(app_state, *, gpu=False):
     return engine, calls
 
 
-def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path):
+@pytest.mark.parametrize(("moves", "point"), [(1, None), (0, 9)])
+def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, moves, point):
     # 白方先行，白落 ab 提走左上角黑子；接管后悔棋应回到摆好的局面。
     (tmp_path / "setup.sgf").write_bytes(b"(;SZ[9]KM[0.5]AB[aa]AW[ba]PL[W];W[ab])")
     stones = ((BLACK, 0), (WHITE, 1))
+
+    async def check_white_to_play(response):
+        lines = [line async for line in response.body_iterator]
+        assert len(lines) == 1
+        assert isinstance(lines[0], str)
+        assert json.loads(lines[0])["to_play"] == WHITE
 
     async def scenario():
         engine, calls = setup_review_engine(review_env)
         review_env.engine.analyze = engine.analyze
         detail = await main.record_detail("setup.sgf")
+        assert detail["takeover_with_move"] is True
         assert detail["initial_player"] == WHITE
         assert detail["initial_stones"] == [{"color": c, "point": p} for c, p in stones]
         await main.review_analyze(main.ReviewReq(file="setup.sgf"))
@@ -184,9 +266,10 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path):
         assert [hist for hist, _ in calls] == [[], [(WHITE, 9)]]
         assert [opts["to_move"] for _, opts in calls] == [WHITE, BLACK]
         assert (await main.review_hint("setup.sgf", 0))["to_play"] == WHITE
-        stream = await main.review_hint_stream("setup.sgf", 0)
-        assert [json.loads(line)["to_play"] async for line in stream.body_iterator] == [WHITE]
-        snap = await main.review_takeover(main.TakeoverReq(file="setup.sgf", moves=1))
+        await check_white_to_play(await main.review_hint_stream("setup.sgf", 0))
+        req = main.TakeoverReq(file="setup.sgf", moves=moves, point=point)
+        snap = await main.review_takeover(req)
+        assert snap["review_source"] == {"file": req.file, "moves": moves}
         assert snap["board"][:2] == [0, WHITE]
         assert snap["captures"]["white"] == 1
         assert snap["to_play"] == BLACK
@@ -198,9 +281,10 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path):
         assert game.board.captures[WHITE] == 0
         assert (bytes(game.board.grid), WHITE) in game.board._pos_keys
         await main.territory()
-        assert (await main.hint())["to_play"] == WHITE
-        live = await main.hint_stream()
-        assert [json.loads(line)["to_play"] async for line in live.body_iterator] == [WHITE]
+        hint = await main.hint()
+        assert hint is not None
+        assert hint["to_play"] == WHITE
+        await check_white_to_play(await main.hint_stream())
         assert len(calls) == 7
         assert all(opts["initial_stones"] == stones for _, opts in calls)
 
@@ -257,7 +341,37 @@ def test_review_budget_prefixes_and_progressive_curve(review_env, tmp_path, gpu)
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("change", [None, "force", "budget", "model", "record", "legacy"])
+def test_review_keeps_top_pick_pair_in_live_progress_and_saved_analysis(review_env):
+    async def scenario():
+        engine, _calls = setup_review_engine(review_env)
+        pick = {"point": 0, "winrate_black": 0.999, "score_lead_black": 19.5}
+        passing = {"point": None, "winrate_black": 0.001, "score_lead_black": -20.5}
+
+        async def analyze(moves, **kwargs):
+            return Analysis(
+                kwargs["to_move"],
+                0.7,
+                2,
+                [0.0] * 81,
+                best_moves=[{**pick, "order": 1 if moves else 0}],
+                top_is_pass=len(moves) == 1,
+                pass_winrate_black=0.001,
+                pass_score_lead_black=-20.5,
+            )
+
+        engine.analyze = analyze
+        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
+        await review_env.review_jobs["sample.sgf"]["task"]
+        events = [call.args[0] for call in review_env.broadcast.await_args_list]
+        data = (await main.record_detail("sample.sgf"))["analysis"]
+        assert data["pick_version"] == 2
+        assert [event["position"] for event in events[:-1]] == data["positions"]
+        assert [pos["best"] for pos in data["positions"]] == [pick, passing, None, None, None]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", [None, "force", "budget", "model", "record", "legacy", "pick"])
 def test_review_reuses_sufficient_cache_and_upgrades_old_results(review_env, tmp_path, change):
     async def run(force=False):
         await main.review_analyze(main.ReviewReq(file="sample.sgf", force=force))
@@ -276,6 +390,8 @@ def test_review_reuses_sufficient_cache_and_upgrades_old_results(review_env, tmp
             data["record_mtime_ns"] -= 1
         elif change == "legacy":
             del data["model"]
+        elif change == "pick":
+            del data["pick_version"]
         path.write_text(json.dumps(data), encoding="utf-8")
         await run(force=change == "force")
         assert len(calls) == (5 if change is None else 10)

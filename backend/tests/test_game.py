@@ -199,3 +199,48 @@ def test_takeover_seed_and_undo():
     assert g.undo() == 1  # 再悔退入棋谱前缀
     assert len(g.moves) == 1
     assert g.to_play == WHITE
+
+
+@pytest.mark.parametrize("passes", [1, 2, 5])
+def test_takeover_undo_skips_only_trailing_passes_and_restores_capture(passes):
+    cfg = GameConfig(
+        takeover=True,
+        size=9,
+        time=settings.TimeSettings.presets()["free"],
+        initial_stones=((BLACK, 0), (WHITE, 1)),
+        initial_player=WHITE,
+    )
+    g = GameSession(cfg)
+    g.seed_moves([(WHITE, 40), (BLACK, None)])
+    before = g.snapshot()
+    g.play(WHITE, 9)
+    assert g.board.captures[WHITE] == 1
+    for _ in range(passes):
+        g.pass_move(g.to_play)
+    assert g.undo() == passes + 1
+    assert g.snapshot() == before
+    assert g.undo() == 2  # 再悔才越过前一次停一手
+    assert g.to_play == WHITE
+    assert g.board.grid == cfg.new_board().grid
+    assert g.undo() == 0
+
+
+def test_takeover_undo_only_passes_and_point_zero():
+    g = GameSession(GameConfig(takeover=True))
+    g.seed_moves([(BLACK, None), (WHITE, None), (BLACK, 0), (WHITE, None)])
+    assert g.undo() == 2
+    assert len(g.moves) == 2
+    assert g.board.grid[0] == 0
+    assert g.undo() == 2
+    assert not g.moves
+    assert g.board.consecutive_passes == 0
+    assert g.undo() == 0
+
+
+def test_normal_game_undo_still_counts_pass():
+    g = GameSession(GameConfig())
+    g.play(BLACK, 0)
+    g.pass_move(WHITE)
+    assert g.undo() == 1
+    assert g.board.grid[0] == BLACK
+    assert g.to_play == WHITE

@@ -404,6 +404,7 @@ def list_records(records_dir: Path) -> list[dict]:
                 "white": g.white_name,
                 "result": g.result,
                 "moves": len(g.moves),
+                "size": g.size,
                 "komi": g.komi,
             }
         )

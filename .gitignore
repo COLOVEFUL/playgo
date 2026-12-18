@@ -19,6 +19,11 @@ backend/engines/**/*.cfg
 backend/engines/opencltuning*
 backend/engines/**/KataGoData/
 backend/engines/choice.json
+backend/engines/upgrade-*/
+backend/engines/bundled/eigen-v*/
+backend/engines/downloaded/*-v*/
+backend/engines/**/*.part
+backend/engines/**/*.whl
 
 # 运行产物
 records/

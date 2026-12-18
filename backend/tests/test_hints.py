@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -16,12 +17,12 @@ from playgo.katago import Analysis, EngineError, EngineManager, KataGoEngine
 from playgo.rules import BLACK, WHITE
 
 
-def analysis(visits, point=40):
+def analysis(visits, point=40, *, size=9):
     return Analysis(
         WHITE,
         0.7,
         2.0,
-        [0.91234, -0.81234] + [0.0] * 79,
+        [0.91234, -0.81234] + [0.0] * (size**2 - 2),
         [{"point": point, "winrate_black": 0.7, "score_lead_black": 2.0, "order": 0}],
         visits=visits,
     )
@@ -31,18 +32,21 @@ class FakeEngine:
     def __init__(self, *, gpu=False):
         self.is_gpu = gpu
         self.calls = []
+        self.started = asyncio.Event()
         self.cancelled = False
         self.behavior = "normal"
 
     async def analyze(self, moves, **kwargs):
         self.calls.append((moves, kwargs))
+        self.started.set()
+        size = kwargs["size"]
         try:
             if self.behavior == "silent":
                 await asyncio.Event().wait()
-            kwargs["on_update"](analysis(80))
+            kwargs["on_update"](analysis(80, size=size))
             await asyncio.sleep(0.001)
-            kwargs["on_update"](analysis(40, 41))  # 旧/异常倒退报告不得覆盖
-            kwargs["on_update"](analysis(400, 42))
+            kwargs["on_update"](analysis(40, 41, size=size))  # 旧/异常倒退报告不得覆盖
+            kwargs["on_update"](analysis(400, 42, size=size))
             await asyncio.sleep(0.001)
             if self.behavior == "error":
                 raise EngineError(code="engine.exited")
@@ -50,16 +54,16 @@ class FakeEngine:
                 await asyncio.Event().wait()
             if self.behavior == "heartbeat":
                 while True:
-                    kwargs["on_update"](analysis(400, 42))
+                    kwargs["on_update"](analysis(400, 42, size=size))
                     await asyncio.sleep(0.001)
             if self.behavior == "healthy":
                 for visits in range(500, 508):
                     await asyncio.sleep(0.03)
-                    kwargs["on_update"](analysis(visits, 42))
+                    kwargs["on_update"](analysis(visits, 42, size=size))
         except asyncio.CancelledError:
             self.cancelled = True
             raise
-        return analysis(kwargs["max_visits"], 43)
+        return analysis(kwargs["max_visits"], 43, size=size)
 
 
 def manager(engine):
@@ -101,9 +105,116 @@ def test_stream_and_live_hint_offer_five_candidates_without_padding(monkeypatch,
         mgr.analyze = AsyncMock(return_value=ana)
         monkeypatch.setattr(main, "state", app_state)
         live = await main.hint()
+        assert live is not None
         expected = list(range(40, 40 + min(count, 5)))
         assert [move["point"] for move in result["moves"]] == expected
         assert [move["point"] for move in live["moves"]] == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("gpu", [True, False])
+@pytest.mark.parametrize("point", [0, None])
+def test_previous_hint_is_read_only_and_keeps_the_opening(monkeypatch, gpu, point):
+    async def scenario():
+        app_state = main.AppState()
+        monkeypatch.setattr(main, "state", app_state)
+        stones = ((BLACK, 2), (BLACK, 78))
+        g = GameSession(
+            GameConfig(size=9, komi=0.5, initial_stones=stones, initial_player=WHITE, takeover=True)
+        )
+        app_state.game = g
+        engine = FakeEngine(gpu=gpu)
+        ana = analysis(200)
+        ana.top_is_pass = True
+        ana.pass_winrate_black = 0.74
+        ana.pass_score_lead_black = -4.5
+        engine.analyze = AsyncMock(return_value=ana)
+        app_state.engine = manager(engine)
+        # 开局摆子不算上一手。
+        assert await main.hint(previous=True) is None
+        engine.analyze.assert_not_awaited()
+        if point is None:
+            g.pass_move(WHITE)
+        else:
+            g.play(WHITE, point)
+        snap = g.snapshot()
+        prior = await main.hint(previous=True)
+        assert prior is not None
+        assert prior["move_count"] == 0
+        assert prior["to_play"] == WHITE
+        assert prior["winrate_black"] == 0.7
+        assert prior["recommend_pass"]
+        assert prior["pass_winrate_black"] == 0.74
+        assert prior["pass_score_lead_black"] == -4.5
+        engine.analyze.assert_awaited_once_with(
+            [],
+            to_move=WHITE,
+            initial_stones=stones,
+            size=9,
+            komi=0.5,
+            max_visits=settings.HINT_VISITS if gpu else settings.HINT_VISITS_CPU,
+            timeout=settings.HINT_FIRST_RESULT_SECONDS,
+        )
+        assert g.snapshot() == snap
+        assert app_state._hint_cache is None
+        assert app_state._terr_cache is None
+        g.play(BLACK, 25)
+        second = await main.hint(previous=True)
+        assert second is not None
+        assert second["move_count"] == 1
+        assert second["to_play"] == BLACK
+        assert engine.analyze.await_args is not None
+        assert engine.analyze.await_args.args[0] == [(WHITE, point)]
+        result = (await collect((await main.hint_stream()).body_iterator))[-1]
+        assert result["pass_winrate_black"] == 0.74
+        assert result["pass_score_lead_black"] == -4.5
+        assert result["winrate_black"] == 0.7
+
+    asyncio.run(scenario())
+
+
+def test_previous_hint_drops_replayed_position_with_same_count(monkeypatch):
+    async def scenario():
+        app_state = main.AppState()
+        monkeypatch.setattr(main, "state", app_state)
+        g = GameSession(GameConfig(size=13, komi=6.5))
+        app_state.game = g
+        g.play(BLACK, 0)
+        g.play(WHITE, 1)
+
+        async def analyze(moves, **kwargs):
+            assert moves == [(BLACK, 0)]
+            assert kwargs["to_move"] == WHITE
+            assert kwargs["size"] == 13
+            g.undo()
+            g.play(WHITE, 2)
+            return analysis(80)
+
+        engine = FakeEngine()
+        engine.analyze = AsyncMock(side_effect=analyze)
+        app_state.engine = manager(engine)
+        assert await main.hint(previous=True) is None
+
+    asyncio.run(scenario())
+
+
+def test_move_cancels_previous_hint_before_ai_turn(monkeypatch):
+    async def scenario():
+        app_state = main.AppState()
+        monkeypatch.setattr(main, "state", app_state)
+        game = GameSession(GameConfig(size=9))
+        app_state.game = game
+        game.play(BLACK, 0)
+        engine = FakeEngine()
+        engine.behavior = "silent"
+        app_state.engine = manager(engine)
+        task = asyncio.create_task(main.hint(previous=True))
+        await asyncio.wait_for(engine.started.wait(), timeout=1)
+        await main.play_move(main.MoveReq(point=1))
+        assert engine.cancelled
+        assert await task is None
+        assert not app_state.hints._active
 
     asyncio.run(scenario())
 
@@ -167,23 +278,31 @@ def test_stalled_visits_or_engine_error_preserves_latest(monkeypatch, behavior, 
 
 
 @pytest.mark.parametrize("gpu", [True, False])
-def test_territory_finishes_while_hint_keeps_running(monkeypatch, gpu):
+@pytest.mark.parametrize("size", [9, 13, 19])
+def test_territory_finishes_while_hint_keeps_running(monkeypatch, gpu, size):
     async def scenario():
         engine = FakeEngine(gpu=gpu)
         engine.behavior = "hang"
         app_state = main.AppState()
-        app_state.game = GameSession(GameConfig(size=9, komi=6.5))
+        app_state.game = GameSession(GameConfig(size=size, komi=6.5))
         app_state.game.play(BLACK, 1)
         app_state.engine = manager(engine)
-        app_state.engine.analyze = AsyncMock(return_value=analysis(120))
+        app_state.engine.analyze = AsyncMock(return_value=analysis(120, size=size))
         monkeypatch.setattr(main, "state", app_state)
         stream = (await main.hint_stream()).body_iterator
-        first = json.loads(await anext(stream))
+        assert isinstance(stream, AsyncGenerator)
+        line = await anext(stream)
+        assert isinstance(line, str)
+        first = json.loads(line)
         assert first["thinking"]
+        assert len(first["ownership"]) == size**2
         assert first["ownership"][1] == -0.812
         territory = await asyncio.wait_for(main.territory(), timeout=1)
         assert territory["move_count"] == first["move_count"] == 1
         assert territory["ownership"][1] == -0.81234
+        assert len(territory["ownership"]) == size**2
+        assert app_state.engine.analyze.await_args is not None
+        assert app_state.engine.analyze.await_args.kwargs["size"] == size
         assert app_state.engine.analyze.await_args.kwargs["max_visits"] == (
             settings.TERRITORY_VISITS if gpu else settings.TERRITORY_VISITS_CPU
         )
@@ -451,13 +570,14 @@ def test_rejected_move_does_not_cancel_valid_hint(monkeypatch):
         with pytest.raises(HTTPException):
             await main.play_move(main.MoveReq(point=60))
         assert not engine.cancelled
+        assert isinstance(iterator, AsyncGenerator)
         await iterator.aclose()
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("cancel", [True, False])
-def test_engine_query_progress_cap_and_terminate(cancel):
+def test_engine_query_progress_cap_and_terminate(cancel, monkeypatch):
     async def scenario():
         engine = KataGoEngine(Path("x"), Path("y"), "eigen")
         engine.ready = True
@@ -476,7 +596,7 @@ def test_engine_query_progress_cap_and_terminate(cancel):
                 }
                 engine._handle_stdout_line(json.dumps(response))
 
-        engine.proc = SimpleNamespace(stdin=Stdin(), returncode=None)
+        monkeypatch.setattr(engine, "proc", SimpleNamespace(stdin=Stdin(), returncode=None))
         task = asyncio.create_task(
             engine.analyze(
                 [],
@@ -497,6 +617,7 @@ def test_engine_query_progress_cap_and_terminate(cancel):
         assert writes[0]["initialStones"] == [["B", "D16"], ["B", "Q4"]]
         assert writes[0]["initialPlayer"] == "W"
         assert writes[0]["moves"] == []
+        assert writes[0]["analysisPVLen"] == settings.VARIATION_REPLIES
         assert writes[0]["maxVisits"] == settings.ENGINE_MAX_VISITS - engine.num_threads
         assert writes[0]["overrideSettings"]["maxTime"] == 2
         assert writes[-1]["action"] == "terminate"
@@ -517,11 +638,12 @@ def test_cancelled_start_waiter_does_not_orphan_engine(monkeypatch):
             engine.ready = True
 
         monkeypatch.setattr(KataGoEngine, "start", start)
-        monkeypatch.setattr("playgo.katago._pkg_installed", lambda _pkg: True)
+        monkeypatch.setattr("playgo.katago.package_installed", lambda _pkg: True)
         mgr = EngineManager()
         first = asyncio.create_task(mgr.ensure_started())
         await started.wait()
         startup = mgr._starting
+        assert startup is not None
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first

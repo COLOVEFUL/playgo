@@ -21,17 +21,18 @@ for _d in (ENGINES_DIR, BUNDLED_DIR, DOWNLOADED_DIR, RECORDS_DIR, LOGS_DIR):
 HOST = "127.0.0.1"
 PORT = 8900
 
-BOARD_SIZE = 19
+BOARD_SIZES = (9, 13, 19)  # 新对局可选路数；导入棋谱和试下仍沿用原谱尺寸
+BOARD_SIZE = 19  # 旧客户端省略 size 时的默认值
 KOMI = 7.5
 
-# KataGo 官方发布与模型直链
-URL_EIGEN_ZIP = (
-    "https://github.com/lightvector/KataGo/releases/download/"
-    "v1.18.1/katago-v1.18.1-eigen-windows-x64.zip"
-)
-URL_OPENCL_ZIP = (
-    "https://github.com/lightvector/KataGo/releases/download/"
-    "v1.18.1/katago-v1.18.1-opencl-windows-x64.zip"
+# 新版独立安装，避免 Windows 正在使用的旧 exe 和 DLL 被覆盖。
+KATAGO_VERSION = "v1.19.0"
+KATAGO_RELEASE = f"https://github.com/lightvector/KataGo/releases/download/{KATAGO_VERSION}"
+TENSORRT_FOLDER = "tensorrt-libs-v10.16.1.11"
+CUDA_FOLDER = "cuda-runtime-v13.2.86"
+TRANSFORMER_MODEL_NAME = "kata1-tf3-b11c768-s12802M-d6703M.bin.gz"
+URL_TRANSFORMER_MODEL = (
+    f"https://media.katagotraining.org/uploaded/networks/models/kata1/{TRANSFORMER_MODEL_NAME}"
 )
 URL_STRONG_MODEL = (
     "https://media.katagotraining.org/uploaded/networks/models/kata1/"
@@ -43,43 +44,88 @@ URL_HUMAN_MODEL = (
     "https://github.com/lightvector/KataGo/releases/download/v1.15.0/b18c384nbt-humanv0.bin.gz"
 )
 
-# CPU 轻量网络：官方 Extra Networks 的 lionffen b6c64（约 2MB，19x19 专用，
-# 强度约等于历史 10 层网络）。保留 .txt.gz 真实扩展名——官方即旧格式。
+# CPU 轻量网络使用官方 g170 扩展训练版。旧版 lionffen 仅针对 19 路训练，
+# 在实测局面中归属全为零，不能用于小棋盘的形势判断和自动点目。
 URL_LITE_MODEL = (
-    "https://media.katagotraining.org/uploaded/networks/models_extra/lionffen_b6c64_3x3_v10.txt.gz"
+    "https://katagoarchive.org/g170/neuralnets/g170e-b10c128-s1141046784-d204142634.bin.gz"
 )
-LITE_MODEL_NAME = "lionffen_b6c64.txt.gz"
+LITE_MODEL_NAME = "g170e-b10c128.bin.gz"
+LEGACY_LITE_MODEL_NAME = "lionffen_b6c64.txt.gz"
+
+
+def engine_dir(backend: str) -> Path:
+    base = BUNDLED_DIR if backend == "eigen" else DOWNLOADED_DIR
+    return base / f"{backend}-{KATAGO_VERSION}"
+
+
+def nvidia_dirs() -> tuple[Path, Path]:
+    """仅供 TensorRT 子进程加载的本地 DLL 目录。"""
+    return (
+        DOWNLOADED_DIR / TENSORRT_FOLDER / "tensorrt_libs",
+        DOWNLOADED_DIR / CUDA_FOLDER / "nvidia/cu13/bin/x86_64",
+    )
 
 
 @dataclass(frozen=True)
 class EnginePackage:
     """一个可选择的引擎包：后端 exe + 配套网络 + 所需下载项 id。"""
 
-    id: str  # "cpu" | "gpu"
-    backend: str  # "eigen" | "opencl"
+    id: str
+    backend: str  # eigen / opencl / tensorrt
     exe: Path
     model: Path
     items: tuple[str, ...]  # downloader._items() 的 id
 
+    @property
+    def runtime_exe(self) -> Path:
+        """原来的两个包允许旧安装离线启动，新包必须使用配套版本。"""
+        if self.id in {"cpu", "gpu"} and not self.exe.is_file():
+            legacy = self.exe.parent.parent / self.backend / "katago.exe"
+            if legacy.is_file():
+                return legacy
+        return self.exe
 
-# 引擎分包：CPU 包默认（Eigen + 轻量网络，下载约 8MB，无显卡也流畅）；
-# GPU 包按需（OpenCL + 强网络，下载约 100MB，需独立显卡）。
-PACKAGES: dict[str, EnginePackage] = {
-    "cpu": EnginePackage(
-        "cpu",
-        "eigen",
-        BUNDLED_DIR / "eigen" / "katago.exe",
-        DOWNLOADED_DIR / LITE_MODEL_NAME,
-        ("eigen-exe", "lite-model"),
-    ),
-    "gpu": EnginePackage(
-        "gpu",
-        "opencl",
-        DOWNLOADED_DIR / "opencl" / "katago.exe",
-        DOWNLOADED_DIR / STRONG_MODEL_NAME,
-        ("opencl-exe", "strong-model"),
-    ),
-}
+    @property
+    def runtime_model(self) -> Path:
+        """旧版离线安装仍能启动；补齐新版模型后下次启动直接使用新版。"""
+        if self.id == "cpu" and not self.model.exists():
+            legacy = self.model.with_name(LEGACY_LITE_MODEL_NAME)
+            if legacy.exists():
+                return legacy
+        return self.model
+
+
+def engine_packages() -> dict[str, EnginePackage]:
+    """保留旧包 ID。两套 OpenCL 共用程序，两个 Transformer 包共用同一份权重。"""
+    eigen = engine_dir("eigen") / "katago.exe"
+    opencl = engine_dir("opencl") / "katago.exe"
+    transformer = DOWNLOADED_DIR / TRANSFORMER_MODEL_NAME
+    return {
+        "cpu": EnginePackage(
+            "cpu", "eigen", eigen, DOWNLOADED_DIR / LITE_MODEL_NAME, ("eigen-exe", "lite-model")
+        ),
+        "gpu": EnginePackage(
+            "gpu",
+            "opencl",
+            opencl,
+            DOWNLOADED_DIR / STRONG_MODEL_NAME,
+            ("opencl-exe", "strong-model"),
+        ),
+        "transformer": EnginePackage(
+            "transformer", "opencl", opencl, transformer, ("opencl-exe", "transformer-model")
+        ),
+        "tensorrt": EnginePackage(
+            "tensorrt",
+            "tensorrt",
+            engine_dir("tensorrt") / "katago.exe",
+            transformer,
+            ("tensorrt-exe", "transformer-model", "cuda-runtime", "tensorrt-libs"),
+        ),
+    }
+
+
+PACKAGES = engine_packages()
+ENGINE_PRIORITY = ("tensorrt", "transformer", "gpu", "cpu")
 
 
 @dataclass(frozen=True)
@@ -123,6 +169,7 @@ def normalize_difficulty(value: str) -> str:
 HINT_VISITS = 200
 HINT_VISITS_CPU = 80
 HINT_MOVE_COUNT = 5  # 推荐落点数量；合法候选不足时返回实际数量，不凑数
+VARIATION_REPLIES = 20  # 变化图最多显示候选之后的 20 手
 # 引擎配置的硬上限统一管理；推荐不修改模型，也不无限追加搜索。
 ENGINE_MAX_VISITS = 100_000
 HINT_FIRST_RESULT_SECONDS = 30.0  # 首批结果等待上限，含引擎启动/排队

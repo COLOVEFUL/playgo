@@ -21,13 +21,14 @@ def request_for(*chunks):
     return Request({"type": "http", "method": "POST", "path": "/api/records/import"}, receive)
 
 
-def test_import_preserves_comments_first_mainline_and_current_game(tmp_path, monkeypatch):
+@pytest.mark.parametrize("size", [9, 11, 13, 19])
+def test_import_preserves_comments_first_mainline_and_current_game(tmp_path, monkeypatch, size):
     monkeypatch.setattr(settings, "RECORDS_DIR", tmp_path)
     app_state = main.AppState()
     app_state.game = GameSession(GameConfig())
     monkeypatch.setattr(main, "state", app_state)
     raw = (
-        r"(;GM[1]SZ[9]KM[6.5]PB[黑\]方]PW[白方]C[评论 ;B[hh\] (不应落子)]"
+        rf"(;GM[1]SZ[{size}]KM[6.5]PB[黑\]方]PW[白方]C[评论 ;B[hh\] (不应落子)]"
         r" ;B[aa](;W[bb];B[])(;W[cc]))"
     ).encode()
 
@@ -42,11 +43,11 @@ def test_import_preserves_comments_first_mainline_and_current_game(tmp_path, mon
         assert ";W[cc]" in saved
         game = parse_sgf(saved)
         assert game.black_name == "黑]方"
-        assert game.moves == [(BLACK, 0), (WHITE, 10), (BLACK, None)]
+        assert game.moves == [(BLACK, 0), (WHITE, size + 1), (BLACK, None)]
         detail = await main.record_detail(first["file"])
-        assert detail["size"] == 9
+        assert detail["size"] == size
         assert detail["komi"] == 6.5
-        assert len(await main.records()) == 2
+        assert [record["size"] for record in await main.records()] == [size, size]
         assert app_state.game is current
         assert not app_state.review_jobs  # 打开复盘后才自动分析，导入不改对局或调度引擎
 
@@ -118,6 +119,7 @@ def test_import_size_limit_is_enforced_across_chunks(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(main.import_record(request_for(b"1234567890", b"1234567890"), "test.sgf"))
     assert exc.value.status_code == 413
+    assert isinstance(exc.value.detail, dict)
     assert exc.value.detail["code"] == "record.too_large"
     assert not list(tmp_path.rglob("*"))
 
@@ -126,7 +128,7 @@ def test_import_rejects_wrong_extension(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "RECORDS_DIR", tmp_path)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(main.import_record(request_for(b"(;B[aa])"), "test.txt"))
-    assert exc.value.detail["code"] == "record.bad_extension"
+    assert exc.value.detail == {"code": "record.bad_extension", "args": {}}
     assert not list(tmp_path.rglob("*"))
 
 
