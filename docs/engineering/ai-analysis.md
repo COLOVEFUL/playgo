@@ -1,0 +1,101 @@
+# AI 分析开发与排错
+
+从根目录 `AGENTS.md` 的任务索引进入。改行为先读对应规格，查协议、竞态和渲染时再按下表定位。下文的规格及前端源码链接适用于源码仓库，离线发行包只带构建后的前端。
+
+| 问题 | 行为规格 | 本文入口 |
+| --- | --- | --- |
+| 搜索卡住、重复请求或换手后收到旧报告 | [AI 推荐](../../openspec/specs/ai-hints/spec.md) | [请求与预算](#请求与预算) · [搜索生命周期](#搜索生命周期) · [缓存边界](#缓存边界) |
+| 评级、实战行、上一手、侧栏数字不一致 | [着手评级](../../openspec/specs/move-grading/spec.md) | [视角与时点](#视角与时点) · [前后局面](#前后局面) · [候选与实战](#候选与实战) |
+| 变化图中的颜色、提子或步数异常 | [变化图](../../openspec/specs/variations/spec.md) | [只读推演](#只读推演) |
+| 推荐与形势双开、疑似死子显示 | [形势判断](../../openspec/specs/territory-estimation/spec.md) | [归属与点目](#归属与点目) |
+
+## 请求与预算
+
+后端入口见 [main.py](../../backend/src/playgo/main.py)，预算集中在 [settings.py](../../backend/src/playgo/settings.py)。以下 N 为已落子手数，含停一手。
+
+| 请求 | 局面与返回 |
+| --- | --- |
+| `GET /api/game/hint/stream` | 当前对局或试下，NDJSON 渐进推荐 |
+| `GET /api/review/hint/stream?file=…&moves=N` | 棋谱前 N 手，NDJSON 渐进推荐 |
+| `GET /api/game/hint`、`GET /api/review/hint?file=…&moves=N` | 单次 JSON 快搜，GPU 200、CPU 80 visits，复盘 N 限定在 0 至谱尾 |
+| `GET /api/game/hint?previous=true` | 只读补算落子前的局面，返回 N−1 手，空盘或局面失效时返回 null |
+| `GET /api/game/territory` | 独立 JSON 形势，GPU 120、CPU 60 visits |
+| `POST /api/hint/variation` | NDJSON 只读推演，已有主线不足才续算 |
+
+推荐流的 `Content-Type` 为 `application/x-ndjson`。每行独立携带完整报告，按换行拆包，不能假定网络分块与行对齐。WebSocket 用于对局、引擎和整谱进度等事件。协议变动时对照 [types.ts](../../frontend/src/types.ts) 与 [api.ts](../../frontend/src/api.ts)。
+
+- JSON 与推荐流都有 `move_count`、`to_play`、`winrate_black`、`score_lead_black`、`moves`、`recommend_pass` 及停着自身的 `pass_winrate_black`、`pass_score_lead_black`。候选包含 `point`、`order`、两项估计和 `pv`。
+- 推荐流另带 `ownership`、`visits`、`budget_visits`、`ai_visits`、`thinking` 与 `stop_reason`。深化期间原因为 null，正常收尾为 `visits`，无进展为 `idle`，出错为 `error`。后两者保留最近结果。没有结果时发 `{"error":{"code":…,"args":…}}`。
+- `budget_visits` 是应用给 CPU、GPU 设置的同一上限 `ENGINE_MAX_VISITS=100000`。启动和查询共用上限。查询的 `maxVisits` 最多取上限减 `num_threads`，为并行收尾留空间。判断超过最强对局档看实际 `visits > ai_visits`，不以标称预算或最大胜率判定。
+
+## 搜索生命周期
+
+[HintService](../../backend/src/playgo/hints.py) 对同一搜索直接调用 [KataGoEngine.analyze](../../backend/src/playgo/katago.py)。`reportDuringSearchEvery=0.25` 在同一棵树上连续报告，`timeout=None` 取消 Python 总时限，`maxTime=1e20` 避免配置文件截断搜索。此路径不走重启自愈。设计参考本机 Just Go 日志中的连续 `kata-analyze`，实现使用 [KataGo Analysis Engine 协议](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md)，未复制 Just Go 代码。
+
+| 层级 | 首批等待 | 首批以后 | 关键条件 |
+| --- | --- | --- | --- |
+| 服务端 | 30 秒，含引擎启动与排队 | 15 秒 | 仅正向增长续期。零值、相同及回退报告不续期，回退报告丢弃 |
+| 浏览器 | 32 秒 | 17 秒 | `streamHint` 用 `AbortController` 做网络兜底，只有 visits 增长才续期，主动取消不报超时 |
+
+1. **前端。** [play.ts](../../frontend/src/screens/play.ts) 按完整局面去重，确认仍在对局页、轮到玩家且手数相符。[review.ts](../../frontend/src/screens/review.ts) 同时核对请求序号、文件、游标、`move_count` 和取消信号。关闭推荐、离屏或导航时停止原订阅。开关用 `aria-pressed`，推荐区用 `aria-busy`，等待回合、空候选、错误和切语言时应有对应反馈。
+2. **共享。** `_running` 按完整键持有一项 `_HintSearch`。新订阅者先取已有进度，独立容量 1 队列只保留最新报告，慢订阅者不阻塞别人。最后一个订阅者退出才停止有效搜索。等待时每隔至多 0.25 秒校验局面与引擎实例。
+3. **变更。** 成功落子（含 AI）、停一手、悔棋、新局、接管、点目、认输或超时之后，服务端先 `await cancel_stale()`，通过查询清理写出 KataGo `terminate`，再广播或调度。不等引擎确认，不依赖浏览器断开。拒绝的落子不应取消仍有效的推荐。
+4. **切换。** 显式切换、成功下载后的重启和退出走 `cancel_all()`。引擎启动的创建者和等待者都以 `asyncio.shield` 等待，启动真正结束才清理 `_starting`，避免取消一次等待就留下半启动进程。收到 `engine_restarted` 清掉实时结果。引擎就绪晚于首报期限时，只为当前仍开启、无结果且无在途请求的局面补发推荐。
+
+## 缓存边界
+
+| 用途 | 身份及失效条件 |
+| --- | --- |
+| 推荐流 | 引擎实例、来源（对局 UUID 或棋谱文件与修改时间）、完整着法、行棋方、尺寸、贴目、开局摆子。最多 64 项 LRU，正常收尾才复用。取消、无进展和异常不写入 |
+| 单次对局快搜与形势 | `_hint_cache` 与 `_terr_cache` 分开，按完整着法区分。等待前捕获会话、手数与轮次，完成后核对会话和着法，旧回复不写入新对局缓存 |
+| 单次复盘快搜 | `_review_hint_cache` 以 `(file, N)` 复用，依赖棋谱不可变假设。显式切换或下载后重启清空三种单次缓存。不要把流式缓存的文件版本保障推及此处 |
+| 上一手估计 | 前端只留最近 32 个已接纳的局面。对局 ID 或棋谱版本、先手和摆子，再加尺寸、贴目、完整颜色与落点前缀。普通同源重连保留较深报告，切换模型、后端或显式重启时清空。切换语言时用正在显示的同一份报告重绘。 |
+
+## 视角与时点
+
+官方配置自 v1.13 起使用 `reportAnalysisWinratesAs=BLACK`，启动参数显式固定它。`_normalize` 只映射 `rootInfo`、`moveInfos` 和归属。即使轮白，`winrate`、`scoreLead` 与 `ownership` 仍以黑方为准。`currentPlayer` 只核对轮次。重复翻转曾导致复盘曲线在 50% 附近锯齿振荡、白回合死活反转。冒烟测试选棋子本点验证归属，角部 2-2 点可能因预期点三三入侵被判给对方。
+
+- [move-grade.ts](../../frontend/src/move-grade.ts) 的 `topPick` 与 `assessMove` 负责一选、评级和损失。首选停着用 null 区别于点 0。只有比较其他着手时才计算两项损失。先按落子方算，消除浮点边界误差，再按规格分档。损目导致更差评级时显示损目。等级仅供 PlayGo 参考。
+- [hint-style.ts](../../frontend/src/hint-style.ts) 的 `sideWinrate` 和 `winrateChange` 处理展示。候选与实战下一手以 N 后根胜率为起点，上一手以 N−1 后为起点，先做差再保留一位小数。停着数值只取自身 `moveInfos`。相对一选的损失另用于评级和色阶。
+- 整谱进度与缓存中的 `best` 成对保留 `point/winrate_black/score_lead_black`。`best:null` 表示没有一选，`best.point:null` 表示首选停着。缓存需有 `perspective:"black"` 且开局相符才可展示。复用时检查 `pick_version:2`，缺失的一选字段随旧缓存重算，合格旧曲线可暂显。
+
+## 前后局面
+
+| 查看第 N 手后 | 取值顺序和保护条件 |
+| --- | --- |
+| 上一手 `moves[N-1]` | [hint-history.ts](../../frontend/src/hint-history.ts) 先找行棋方匹配的前缀报告，再取整谱 N−1 的完整一选。首报后仍缺才并行补一次。N=0 隐藏，失败时仍可显示落子后胜率 |
+| 对局补算 | `HintService.previous` 去掉末手，按末手颜色、原摆子、路数、贴目在同一引擎快搜。纳入两种取消，不重启或写入当前快搜缓存。旧服务忽略参数返回 N 时拒用 |
+| 复盘与试下 | 复盘用 `/api/review/hint` 补 N−1。接管成功后 `carryReviewHints` 核对文件、尺寸、贴目、接管点和全前缀，只关联接管点与前一局面已存在的报告 |
+| 实战下一手 `detail.moves[N]` | `playedMove` 优先用同色同点实时候选或成对的停着估计，随后用整谱 N+1，缺失才用本次导航唯一一次 N+1 快搜。沿用当前请求序号和取消信号，不覆盖 N 的推荐、归属或曲线 |
+
+[HintPanel.onDisplay](../../frontend/src/hint-panel.ts) 将可见报告交给 `renderMoveInfo`。预览冻结当前根胜率、候选与主线，只补等待中的前局面或实战胜率、目差及失败状态。开启推荐时左栏放推荐，右栏显示本手分析。关闭后同一份本手分析移回左栏，按整谱相邻局面解释。
+
+[key-moves.ts](../../frontend/src/key-moves.ts) 的 `keyMoveChange` 按落子方调用 `winrateChange`，基准为题面前一局面的根估计，目标为实战落子后、个人选择或一选。损目仍取相对一选的 `pointLoss`。禁止把非负的 `winLoss` 当成带符号的胜率变化。无估值时不填零。
+
+## 候选与实战
+
+`HINT_MOVE_COUNT=5` 对齐 `HINT_LETTERS="ABCDE"`。引擎按 `order` 排序，停着单独保留。展示先看 `recommend_pass`，否则最多显示五个坐标点。仅一选落点画双金环。绿色圆内的浅色字母居中并用松绿描边，`hintBackground` 取胜率和目差两种损失中较浅的透明度。棋盘与行悬停联动。
+
+复盘的 `PlayedMove` 有独立按钮，手数用次要文字。独立落点使用 55% 不透明松绿圆、中文「实」或英文 P。重合时只在候选字母下加点，单独实战行仍可启动变化预览。原谱停着只显示行，谱尾隐藏。实战行仍可在引擎首选停着时显示。
+
+## 只读推演
+
+- 推荐候选 `pv` 来自 `moveInfos.pv`，`pvVisits` 是访问次数。流式请求使用 `analysisPVLen=20`。按实际尺寸换算坐标，普通候选首项为该点，停着为 null。异常尾部截断，不能跳过一手导致黑白错位。
+- `POST /api/hint/variation` 传 `game_id` 或 `file` 二选一，以及 `moves=N`、`pv`、`limit`。上限是首手之后的 10 或 20 手，默认 10，偏好键 `playgo.replies`。实战另传 `played:true`，只有该模式允许首手为 null。校验原谱下一手并取真实颜色，后续由客户端提交的候选主线或 AI 续算提供。
+- 入流前检查对局 ID、状态、手数或棋谱范围，过期报 `variation.stale`。对局流开始后再核对会话和完整着法。请求不携带原局面的完整前缀或文件版本，不能据此推断服务端能识别所有同手数替换。
+- [variations.py](../../backend/src/playgo/variations.py) 用独立棋盘重放开局和历史，以原劫历史校验。已有主线足够时零查询，否则同一引擎从末端续算，GPU 200／CPU 80 visits，每次查询超时 15 秒。每行 `{moves:[{color,point,captured}],done}` 给出含首手的完整前缀，流内错误为 `{error:{code,args}}`。
+- [board.ts](../../frontend/src/board.ts) 用副本绘制。首手是字母或「实」／P，实战首手沿用普通末手圈。后续从 1 编号，停着计步，提子清标号。选中行、Esc、切换路线或页面等操作由 `HintPanel` 管理，切换语言时关闭旧面板。预览拦截 Ctrl+Z，箭头和滑块只改变预览。
+
+## 归属与点目
+
+同一进程 CPU、GPU 均用 `numAnalysisThreads=2`，使长推荐期间仍可查询形势。所有分析与行棋显式传实际 `size` 和 `komi`，取自 `g.board.size/g.cfg.komi` 或 `sgf.size/sgf.komi`。遗漏时默认 19 路、7.5 目，小棋盘的归属长度也会不符。
+
+两个推荐流都把 `ownership` 保留三位小数，独立形势接口返回原精度。对局按完整局面复用，独立请求晚到时不能覆盖先到的流式归属。悔棋由 WS 新状态刷新。复盘优先用整谱当前手归属，尚未算到才取实时值。换手、换谱和引擎重启时丢弃旧实时值。
+
+空点绝对值小于 0.12 时隐藏，推荐和实战点不叠色。对方方块画在预判死子上层，有落子编号时移至右下角。与 `AppState.auto_scoring` 同用严格阈值，黑子低于 −0.25、白子高于 +0.25。阈值相同，流式显示与点目输入的精度和搜索预算可能不同。预览不改 `dead_stones`，点目继续使用叉号和手动改判。
+
+## 回归检查
+
+- 在 `backend/` 运行 `uv run pytest tests/test_hints.py tests/test_katago.py tests/test_variations.py tests/test_review.py`，覆盖共享、取消、预算、黑方视角、白先提子、实战停着、过期来源和缓存升级。
+- 在 `frontend/` 运行 `npm test`，核对两色评级、目差边界、负零、旧服务与复盘接管。渲染回归另用隔离实例检查延迟首报、失败、双开、悬停、换线、切换语言及连续开关。
+- 本节记录调试入口。跨模块的 Windows 单进程和 KataGo 读取上限见根文件「关键约定」。

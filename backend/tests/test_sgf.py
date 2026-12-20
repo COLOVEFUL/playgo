@@ -20,6 +20,13 @@ def test_save_record_neutral_filename(tmp_path):
     assert p.parent.name.startswith("20")  # YYYY-MM-DD
 
 
+def test_player_color_only_in_playgo_records():
+    for color in (BLACK, WHITE, None):
+        game = SgfGame(player_color=color)
+        assert parse_sgf(game.to_sgf()).player_color == color
+    assert parse_sgf(b"(;SZ[9]PGHC[W])").player_color is None
+
+
 def test_roundtrip():
     g = SgfGame(black_name="黑方", white_name="White", result="B+3.5")
     g.moves = [(BLACK, 3 * 19 + 3), (WHITE, 15 * 19 + 15)]

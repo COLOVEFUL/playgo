@@ -102,6 +102,7 @@ def test_ko_immediate_recapture_illegal():
     r = b.play(BLACK, pt(b, 2, 1))  # 黑提白(1,1)
     assert r.captured == [pt(b, 1, 1)]
 
+    assert pt(b, 1, 1) not in b.legal_moves(WHITE)
     with pytest.raises(IllegalMove) as ei:
         b.play(WHITE, pt(b, 1, 1))  # 立即回提 → 重现局面 → 非法
     assert ei.value.code == "move.superko"
@@ -210,3 +211,22 @@ def test_legal_moves_excludes_suicide_and_ko():
     moves = b.legal_moves(WHITE)
     assert pt(b, 0, 0) not in moves  # 自杀点
     assert pt(b, 5, 5) in moves
+
+
+@pytest.mark.parametrize("size", [9, 13, 19])
+def test_legality_probes_leave_board_and_history_untouched(size):
+    b = Board(size)
+    grid = b.grid
+    assert b.legal_moves(BLACK) == list(range(size**2))
+    assert not any(grid)
+    b.play(WHITE, 0)
+    b.play(BLACK, 1)
+    b.play(WHITE, None)
+    before = (bytes(grid), b.captures.copy(), b._pos_keys.copy())
+    assert b.legal(BLACK, size)  # 试下会提左上角白子
+    assert size in b.legal_moves(BLACK)
+    assert (bytes(b.grid), b.captures, b._pos_keys) == before
+    assert b.grid is grid
+    assert (b.last_point, b.move_count, b.consecutive_passes) == (None, 3, 1)
+    assert b.play(BLACK, size).captured == [0]
+    assert b.captures[BLACK] == 1

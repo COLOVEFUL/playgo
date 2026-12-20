@@ -1,6 +1,7 @@
 """复盘接管、推荐及跨对局异步分析的回归测试（不启动真实引擎）。"""
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,8 @@ from fastapi import HTTPException
 from playgo import main, settings
 from playgo.game import GameConfig, GameSession
 from playgo.katago import Analysis, EngineError
+from playgo.practice import PracticeBasis, PracticeReq
+from playgo.review_cache import _line, _parse
 from playgo.rules import BLACK, WHITE
 from playgo.sgf import SgfGame
 
@@ -33,16 +36,25 @@ def review_env(tmp_path, monkeypatch):
     return app_state
 
 
+def _takeover(file: str, moves: int, point: int | None = None) -> main.TakeoverReq:
+    version = hashlib.sha256((settings.RECORDS_DIR / file).read_bytes()).hexdigest()
+    return main.TakeoverReq(file=file, moves=moves, point=point, record_version=version)
+
+
 @pytest.mark.parametrize("moves", [0, 1, 3, 4])
 def test_takeover_any_position_and_return_source(review_env, moves):
-    snap = asyncio.run(main.review_takeover(main.TakeoverReq(file="sample.sgf", moves=moves)))
+    snap = asyncio.run(main.review_takeover(_takeover("sample.sgf", moves)))
     assert snap["mode"] == "pvp"
     assert snap["status"] == "playing"
     assert snap["ai_color"] is None
     assert snap["size"] == 9
     assert snap["komi"] == 6.5
     assert snap["names"] == {"black": "黑方", "white": "白方"}
-    assert snap["review_source"] == {"file": "sample.sgf", "moves": moves}
+    assert snap["review_source"] == {
+        "file": "sample.sgf",
+        "moves": moves,
+        "version": _takeover("sample.sgf", moves).record_version,
+    }
     assert len(snap["moves"]) == moves
     assert snap["clocks"]["1"]["display"] == -1
     assert snap["clocks"]["2"]["display"] == -1
@@ -65,9 +77,13 @@ def test_takeover_any_position_and_return_source(review_env, moves):
     [(0, 0, BLACK, []), (1, 40, WHITE, []), (2, 9, BLACK, [0]), (4, 80, BLACK, [])],
 )
 def test_takeover_plays_clicked_move_once(review_env, moves, point, color, captured):
-    req = main.TakeoverReq(file="sample.sgf", moves=moves, point=point)
+    req = _takeover("sample.sgf", moves, point)
     snap = asyncio.run(main.review_takeover(req))
-    assert snap["review_source"] == {"file": req.file, "moves": moves}
+    assert snap["review_source"] == {
+        "file": req.file,
+        "moves": moves,
+        "version": req.record_version,
+    }
     assert len(snap["moves"]) == moves + 1
     assert snap["last_move"] == point
     assert snap["board"][point] == color
@@ -105,7 +121,7 @@ def test_invalid_takeover_keeps_current_game_and_ai(
     (tmp_path / "invalid.sgf").write_text(invalid.to_sgf(), encoding="utf-8")
     (tmp_path / "ko.sgf").write_bytes(b"(;SZ[9]AB[ab][ba][bc]AW[bb][db][ca][cc]PL[B];B[cb])")
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.review_takeover(main.TakeoverReq(file=file, moves=moves, point=point)))
+        asyncio.run(main.review_takeover(_takeover(file, moves, point)))
     assert exc.value.status_code == 400
     assert isinstance(exc.value.detail, dict)
     assert exc.value.detail["code"] == code
@@ -117,7 +133,7 @@ def test_invalid_takeover_keeps_current_game_and_ai(
 @pytest.mark.parametrize(("moves", "point"), [(1, 40), (4, None)])
 def test_takeover_passes_allow_play_until_manual_scoring(review_env, moves, point):
     async def scenario():
-        await main.review_takeover(main.TakeoverReq(file="sample.sgf", moves=moves, point=point))
+        await main.review_takeover(_takeover("sample.sgf", moves, point))
         game = review_env.game
         review_env.auto_scoring = AsyncMock()
         color = game.to_play
@@ -146,6 +162,174 @@ def test_takeover_passes_allow_play_until_manual_scoring(review_env, moves, poin
         review_env.auto_scoring.assert_awaited_once()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("rewritten", [False, True])
+def test_concurrent_replacements_use_one_job(review_env, tmp_path, rewritten):
+    async def run():
+        _, calls = setup_review_engine(review_env)
+        file = "sample.sgf"
+        await main.review_analyze(main.ReviewReq(file=file))
+        await main.review_analyze(main.ReviewReq(file=file, action="pause"))
+        assert not calls
+        if rewritten:
+            (tmp_path / file).write_bytes(b"(;SZ[9];B[aa];W[bb])")
+        first, second = await asyncio.gather(
+            *[main.review_analyze(main.ReviewReq(file=file, force=not rewritten)) for _ in range(2)]
+        )
+        assert first.get("already_running") is None
+        assert second["already_running"]
+        await review_env.review_jobs[file]["task"]
+        assert len(calls) == (3 if rewritten else 5)
+        events = [item.args[0]["type"] for item in review_env.broadcast.await_args_list]
+        assert events.count("review_done") == 1
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_alias_controls_do_not_create_another_job(review_env):
+    async def run():
+        _, calls = setup_review_engine(review_env)
+        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
+        await main.review_analyze(main.ReviewReq(file="./sample.sgf", action="pause"))
+        result = await main.review_analyze(main.ReviewReq(file=".\\sample.sgf"))
+        assert result["status"] == "paused"
+        assert result["already_running"]
+        assert list(review_env.review_jobs) == ["sample.sgf"]
+        await main.review_analyze(main.ReviewReq(file="./sample.sgf", action="resume"))
+        await review_env.review_jobs["sample.sgf"]["task"]
+        assert len(calls) == 5
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+@pytest.mark.parametrize("invalid", ["ownership", "win", "best", "nan", "high", "low", "bool"])
+def test_invalid_engine_position_never_replaces_good_cache(review_env, tmp_path, invalid):
+    async def run():
+        engine, _ = setup_review_engine(review_env)
+        req = main.ReviewReq(file="sample.sgf", force=True)
+        await main.review_analyze(req)
+        await review_env.review_jobs[req.file]["task"]
+        cache = tmp_path / "sample.analysis.json"
+        before = cache.read_bytes()
+        original = engine.analyze
+
+        async def broken(moves, **kwargs):
+            a = await original(moves, **kwargs)
+            if len(moves) == 1:
+                if invalid == "ownership":
+                    a.ownership.pop()
+                elif invalid in ("high", "low", "bool"):
+                    a.ownership[0] = {"high": 1.0004, "low": -1.0003, "bool": True}[invalid]
+                elif invalid == "win":
+                    a.winrate_black = 1.2
+                elif invalid == "best":
+                    a.best_moves = [
+                        {"order": 0, "point": 81, "winrate_black": 0.65, "score_lead_black": 1}
+                    ]
+                else:
+                    a.score_lead_black = float("nan")
+            return a
+
+        engine.analyze = broken
+        await main.review_analyze(req)
+        job = review_env.review_jobs[req.file]
+        await job["task"]
+        assert job["status"] == "error"
+        assert job["progress"] == 1
+        assert review_env.broadcast.await_args.args[0]["error"]["code"] == "review.invalid_result"
+        assert cache.read_bytes() == before
+        assert len((tmp_path / "sample.analysis.partial.ndjson").read_bytes().splitlines()) == 2
+
+    asyncio.run(run())
+
+
+def test_review_pause_releases_queue_and_resumes_one_prefix(review_env, tmp_path):
+    async def run():
+        (tmp_path / "other.sgf").write_bytes(b"(;SZ[9];B[ee])")
+        engine, calls = setup_review_engine(review_env)
+        query = engine.analyze
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def block_first(moves, **kwargs):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+            return await query(moves, **kwargs)
+
+        engine.analyze = block_first
+        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
+        await started.wait()
+        other = await main.review_analyze(main.ReviewReq(file="other.sgf"))
+        assert other["status"] == "queued"
+        await main.review_analyze(main.ReviewReq(file="sample.sgf", action="current"))
+        release.set()
+        await review_env.review_jobs["other.sgf"]["task"]
+        job = review_env.review_jobs["sample.sgf"]
+        assert job["progress"] == 1
+        assert job["status"] == "paused"
+        assert len(calls) == 3
+        assert not (tmp_path / "sample.analysis.json").exists()
+        await main.review_analyze(main.ReviewReq(file="sample.sgf", action="resume"))
+        await job["task"]
+        assert len(calls) == 7
+        assert job["progress"] == 5
+        assert job["eta"] == 0
+        assert all(options["priority"] < 0 for _, options in calls)
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+@pytest.mark.parametrize(
+    "change", ["none", "damage", "model", "backend", "budget", "record", "rating"]
+)
+def test_review_restart_checks_prefix_metadata(review_env, tmp_path, monkeypatch, change):
+    async def run():
+        engine, _ = setup_review_engine(review_env)
+        args = main.ReviewReq(file="sample.sgf")
+        await main.review_analyze(args)
+        await review_env.review_jobs[args.file]["task"]
+        complete = tmp_path / "sample.analysis.json"
+        before = complete.read_bytes()
+        analyze = engine.analyze
+
+        async def interrupt(moves, **kwargs):
+            if len(moves) == 2:
+                raise EngineError(code="engine.exited")
+            return await analyze(moves, **kwargs)
+
+        engine.analyze = interrupt
+        await main.review_analyze(main.ReviewReq(file=args.file, force=True))
+        await review_env.review_jobs[args.file]["task"]
+        assert complete.read_bytes() == before
+        partial = tmp_path / "sample.analysis.partial.ndjson"
+        assert len(partial.read_bytes().splitlines()) == 3
+        restarted = main.AppState()
+        monkeypatch.setattr(main, "state", restarted)
+        next_engine, calls = setup_review_engine(restarted)
+        if change == "damage":
+            partial.write_bytes(b"truncated")
+        elif change == "model":
+            next_engine.model = Path("other")
+        elif change == "backend":
+            next_engine.backend = "new"
+        elif change == "budget":
+            monkeypatch.setattr(settings, "review_visits", lambda **_: 300)
+        elif change == "record":
+            (tmp_path / args.file).write_bytes(b"(;SZ[9];B[aa];W[dd])")
+        elif change == "rating":
+            lines = partial.read_bytes().splitlines(keepends=True)
+            partial.write_bytes(_line(_parse(lines[0]) | {"pick_version": 1}) + b"".join(lines[1:]))
+        await main.review_analyze(args)
+        await restarted.review_jobs[args.file]["task"]
+        if change in {"damage", "rating"}:
+            assert not calls
+            assert complete.read_bytes() == before
+        else:
+            assert len(calls[0][0]) == (2 if change == "none" else 0)
+            assert restarted.review_jobs[args.file]["done"]
+
+    asyncio.run(run())
 
 
 def test_review_hint_uses_prefix_size_komi_and_cache(review_env):
@@ -228,7 +412,9 @@ def setup_review_engine(app_state, *, gpu=False):
 
     async def analyze(moves, **kwargs):
         calls.append((list(moves), kwargs))
-        return Analysis(kwargs["to_move"], 0.6 + len(moves) * 0.01, 2.0, [0.0] * 81)
+        return Analysis(
+            kwargs["to_move"], 0.6 + len(moves) * 0.01, 2.0, [0.0] * kwargs["size"] ** 2
+        )
 
     engine = Mock(
         is_gpu=gpu,
@@ -267,9 +453,13 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, move
         assert [opts["to_move"] for _, opts in calls] == [WHITE, BLACK]
         assert (await main.review_hint("setup.sgf", 0))["to_play"] == WHITE
         await check_white_to_play(await main.review_hint_stream("setup.sgf", 0))
-        req = main.TakeoverReq(file="setup.sgf", moves=moves, point=point)
+        req = _takeover("setup.sgf", moves, point)
         snap = await main.review_takeover(req)
-        assert snap["review_source"] == {"file": req.file, "moves": moves}
+        assert snap["review_source"] == {
+            "file": req.file,
+            "moves": moves,
+            "version": req.record_version,
+        }
         assert snap["board"][:2] == [0, WHITE]
         assert snap["captures"]["white"] == 1
         assert snap["to_play"] == BLACK
@@ -289,6 +479,82 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, move
         assert all(opts["initial_stones"] == stones for _, opts in calls)
 
     asyncio.run(scenario())
+
+
+def test_practice_estimate_isolated_and_versioned(review_env, tmp_path):
+    async def run():
+        engine, calls = setup_review_engine(review_env)
+        game = review_env.game = GameSession(GameConfig())
+        raw = (tmp_path / "sample.sgf").read_bytes()
+        detail = await main.record_detail("sample.sgf")
+        file = detail["file"]
+        req = PracticeReq(
+            basis=PracticeBasis(point=None, before=(0.2, -5), best=(0.6, 1.5), after=(0.2, -5)),
+            file=file,
+            record_version=detail["record_version"],
+            n=3,
+            point=0,
+            visits=160,
+            model=engine.model.name,
+            backend=engine.backend,
+        )
+        positions = [
+            {
+                "n": i,
+                "best": {"point": None, "winrate_black": 0.6, "score_lead_black": 1.5},
+                "winrate_black": 0.2,
+                "score_lead_black": -5,
+            }
+            for i in range(5)
+        ]
+        data = {
+            "record_version": req.record_version,
+            "visits": req.visits,
+            "model": req.model,
+            "backend": req.backend,
+            "positions": positions,
+            "pick_version": 2,
+            "perspective": "black",
+        }
+        review_env.review_jobs[file] = {"analysis": data}
+        with pytest.raises(HTTPException, match="occupied"):
+            await main.practice(req)
+        req.point = None
+        assert (await main.practice(req))["estimate"]["winrate_black"] == 0.6
+        req.point = 9
+        assert (await main.practice(req))["move"]["captured"] == [0]
+        assert not calls
+        req.point = 15
+        assert (await main.practice(req))["estimate"]["score_lead_black"] == 2
+        assert calls[-1][0] == [(BLACK, 1), (WHITE, 0), (BLACK, 15)]
+        assert calls[-1][1]["max_visits"] == 160
+        # 打开的旧题即使遇到同一原谱、模型和预算，也不能沿用新的答案或估值。
+        req.line = "top"
+        req.point = None
+        positions[2]["best"]["point"] = 15
+        with pytest.raises(HTTPException, match="unavailable"):
+            await main.practice(req)
+        req.line = None
+        positions[2]["best"]["point"] = None
+        positions[3]["winrate_black"] = 0.23
+        with pytest.raises(HTTPException, match="unavailable"):
+            await main.practice(req)
+        positions[3]["winrate_black"] = 0.2
+        del positions[2]["best"]["point"]
+        with pytest.raises(HTTPException, match="unavailable"):
+            await main.practice(req)
+        positions[2]["best"]["point"] = None
+        req.point = 15
+        review_env.engine.engine = None
+        assert (await main.practice(req))["estimate"] is None
+        req.record_version = "different"
+        with pytest.raises(HTTPException, match="stale"):
+            await main.practice(req)
+        assert review_env.game is game
+        assert not game.moves
+        assert (tmp_path / "sample.sgf").read_bytes() == raw
+
+    asyncio.run(run())
 
 
 def test_fox_review_does_not_reuse_old_komi(review_env, tmp_path):
@@ -322,6 +588,8 @@ def test_review_budget_prefixes_and_progressive_curve(review_env, tmp_path, gpu)
             assert kwargs == {
                 "to_move": WHITE if n % 2 else BLACK,
                 "max_visits": budget,
+                "priority": -100,
+                "strict_review": True,
                 "size": 9,
                 "komi": 6.5,
                 "initial_stones": (),

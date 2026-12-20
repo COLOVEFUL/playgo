@@ -498,9 +498,11 @@ def test_game_mutation_terminates_hint_before_handler_returns(monkeypatch, actio
             GameConfig(
                 mode="ai" if action == "ai" else "pvp",
                 takeover=True,
+                review_source=("test.sgf", 0),
                 time=settings.TimeSettings.presets()["free"],
             )
         )
+        game.review_version = "a" * 64
         game.play(BLACK, 60)
         app_state.game = game
         app_state.emit_state = Mock()
@@ -532,11 +534,18 @@ def test_game_mutation_terminates_hint_before_handler_returns(monkeypatch, actio
             case "undo":
                 await main.undo()
             case "new":
-                await main.new_game(main.NewGameReq(mode="pvp", time_preset="free"))
+                await main.new_game(
+                    main.NewGameReq(
+                        mode="pvp",
+                        time_preset="free",
+                        revision=app_state.revision,
+                        decision="discard",
+                    )
+                )
             case "score":
                 await main.request_score()
             case "resign":
-                await main.resign(main.ResignReq(color=WHITE))
+                await main.resign(main.ResignReq(color=WHITE, revision=app_state.revision))
             case "ai":
                 await app_state._ai_move()
         assert engine.cancelled

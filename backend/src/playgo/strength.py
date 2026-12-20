@@ -1,40 +1,39 @@
-"""快速等级：适配 KaTrain 的 Calibrated Rank 策略，仅标估计棋力。
-
-公式与关键着保护参考 sanderland/katrain/core/ai.py 的 RankStrategy（MIT），
-其校准不直接转移到 PlayGo 的不同模型；许可见 docs/licenses/KATRAIN-LICENSE.txt。
-"""
+"""快速练习按主模型分别调整策略概率。人类棋风使用独立的 Human SL 策略。"""
 
 import math
 import random
 
+from playgo import settings
 
-def candidate_count(kyu: int, legal_count: int, area: int = 361) -> int:
-    fraction = legal_count / area
-    original = 0.063015 + 0.7624 * area / 10 ** (-0.05737 * kyu + 1.9482)
-    exponent = 3.002 * fraction**2 - fraction - 0.034889 * kyu - 0.5097
-    adjusted = (0.3931 + 0.6559 * fraction * math.exp(-(exponent**2)) - 0.01093 * kyu) * original
-    return min(legal_count, max(1, round(legal_count / (1.31165 * (adjusted + 1) - 0.082653))))
+# 各列依次为 15K、10K、5K、1K、1D、3D。以 19 路 Human SL 的同局面概率为参照。
+# 指数越小，分布越平缓。TF3 低级位另用换色对弈检查，避免战斗时连续锁定一选。
+_EXPONENTS = {
+    settings.TRANSFORMER_MODEL_NAME: (0.55, 0.60, 0.66, 0.71, 0.73, 0.76),
+    settings.STRONG_MODEL_NAME: (0.64, 0.65, 0.69, 0.75, 0.77, 0.82),
+    settings.LITE_MODEL_NAME: (0.76, 0.77, 0.84, 0.94, 0.98, 1.06),
+}
 
 
-def quick_move(policy: list[float], legal: set[int], kyu: int) -> int | None:
-    """均匀无放回抽候选后取最大策略概率；关键着/收官保护避免明显随手棋。"""
-    ranked = sorted(
-        ((p, w) for p, w in enumerate(policy[:-1]) if p in legal and math.isfinite(w) and w > 0),
-        key=lambda x: x[1],
-        reverse=True,
-    )
-    if not ranked:
+def quick_weights(
+    policy: list[float], legal: set[int], rank: str, *, model: str
+) -> dict[int, float]:
+    """停一手为首选时返回空表。其余合法点全量参加抽样，不按前两名概率强制落子。"""
+    # 原有离线轻量网沿用 CPU 系数。
+    exponents = _EXPONENTS.get(model, _EXPONENTS[settings.LITE_MODEL_NAME])
+    exponent = exponents[settings.QUICK_RANKS.index(rank)]
+    weights = {
+        point: w
+        for point, w in enumerate(policy[:-1])
+        if point in legal and math.isfinite(w) and w > 0
+    }
+    if not weights or policy[-1] >= max(weights.values()):
+        return {}
+    return {point: w**exponent for point, w in weights.items()}
+
+
+def quick_move(policy: list[float], legal: set[int], rank: str, *, model: str) -> int | None:
+    weights = quick_weights(policy, legal, rank, model=model)
+    if not weights:
         return None
-    pass_weight = max(0.0, policy[-1])
-    top, probability = ranked[0]
-    if pass_weight >= probability:
-        return None
-    fraction = len(ranked) / (len(policy) - 1)
-    override = 0.8 * (1 - 0.5 * (1 - fraction))
-    top_two = sum(weight for _, weight in ranked[:2])
-    pass_in_top_five = sum(weight > pass_weight for _, weight in ranked) < 5
-    if pass_in_top_five or probability > override or top_two > 0.85 + max(0, 0.02 * (kyu - 8)):
-        return top
-    count = candidate_count(kyu, len(ranked), len(policy) - 1)
-    point, weight = max(random.sample(ranked, count), key=lambda x: x[1])
-    return top if weight < pass_weight else point
+    # 围棋选点允许固定种子复测。
+    return random.choices(list(weights), weights=list(weights.values()), k=1)[0]  # noqa: S311

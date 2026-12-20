@@ -146,7 +146,7 @@ class TimeSettings:
         }
 
 
-# ── AI 段级位（Human SL / KaTrain 快速估计，均未经本项目实战校准） ─────────────
+# ── AI 段级位（Human SL 作为等级参照，离线快速练习提供近似档位） ─────────────
 # rank_* 是人类棋风目标，非中国考段认证；高段原始策略可能达不到目标棋力。
 # 64 visits 仅让主网络判断何时停一手；落点始终按完整 humanPolicy 原概率采样，
 # 不截取搜索候选、不改变温度、不混入主网络最优点，避免无依据改变等级。
@@ -156,13 +156,18 @@ DIFFICULTY_PRESETS: dict[str, dict] = {
     for rank in ("20k", "15k", "10k", "5k", "1k", "1d", "3d", "5d", "7d", "9d")
 }
 DIFFICULTY_PRESETS["max"] = {"pick": "best", "visits": 800, "cpu_visits": 160}
-QUICK_RANKS = {"15k": 15, "10k": 10, "5k": 5, "1k": 1, "1d": 0, "3d": -2}
+QUICK_RANKS = ("15k", "10k", "5k", "1k", "1d", "3d")
 # 兼容旧 API 调用；旧档位没有可靠等级，统一迁移到明确的新策略。
 DIFFICULTY_ALIASES = {"easy": "15k", "medium": "1d", "hard": "max"}
 
 
 def normalize_difficulty(value: str) -> str:
     return DIFFICULTY_ALIASES.get(value, value)
+
+
+def default_ai_style(*, human_installed: bool) -> str:
+    """装有人类模型时优先用对应段级位的棋谱策略，显式选择仍由用户决定。"""
+    return "human" if human_installed else "rank"
 
 
 # AI 推荐 / 形势判断所用计算量（始终用当前可用最强引擎）

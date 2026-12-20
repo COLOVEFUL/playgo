@@ -110,7 +110,7 @@ class Board:
 
     def legal(self, color: int, point: int) -> bool:
         try:
-            self._try_play(color, point)
+            self._try_play(color, point, commit=False)
         except IllegalMove:
             return False
         return True
@@ -135,23 +135,21 @@ class Board:
             msg = f"该点已有棋子: {point}"
             raise IllegalMove(msg, code="move.occupied", params={"point": point})
 
-        snapshot = bytes(self.grid)
-        captured = self._try_play(color, point, snapshot)
+        captured = self._try_play(color, point, commit=True)
 
         self.last_point = point
         self.consecutive_passes = 0
         self.move_count += 1
         return PlayResult(color, point, captured)
 
-    def _try_play(self, color: int, point: int, snapshot: bytes | None = None) -> list[int]:
-        """试下一手：成功则落定并返回提子列表；失败抛异常且不改变状态。"""
+    def _try_play(self, color: int, point: int, *, commit: bool) -> list[int]:
+        """试下一手。只有正式落子才保留棋子、提子数和劫历史。"""
         if point is PASS:
             return []
         if not 0 <= point < self.size * self.size or self.grid[point] != EMPTY:
             msg = "非法落点"
             raise IllegalMove(msg, code="move.illegal")
-        if snapshot is None:
-            snapshot = bytes(self.grid)
+        snapshot = bytes(self.grid)
 
         self.grid[point] = color
         captured: list[int] = []
@@ -168,18 +166,21 @@ class Board:
 
         _, my_libs = self.group_and_liberties(point)
         if not my_libs:
-            self.grid = bytearray(snapshot)  # 自杀，还原
+            self.grid[:] = snapshot  # 自杀，还原
             msg = "禁着点：自杀"
             raise IllegalMove(msg, code="move.suicide")
 
         key = (bytes(self.grid), opponent(color))
         if self.superko and key in self._pos_keys:
-            self.grid = bytearray(snapshot)  # 打劫（重现历史局面），还原
+            self.grid[:] = snapshot  # 打劫（重现历史局面），还原
             msg = "打劫：不可立即重现先前局面"
             raise IllegalMove(msg, code="move.superko")
 
-        self.captures[color] += len(captured)
-        self._pos_keys.add(key)
+        if commit:
+            self.captures[color] += len(captured)
+            self._pos_keys.add(key)
+        else:
+            self.grid[:] = snapshot
         return captured
 
     # ── 终局点目（中国规则数子法） ────────────────────────

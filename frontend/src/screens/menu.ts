@@ -3,11 +3,14 @@
 import { api, onWs } from "../api";
 import { errPayloadText, errText, t } from "../i18n";
 import type { MsgKey } from "../i18n";
-import { difficultyDetails, difficultyLabel } from "../difficulty";
+import { defaultAiStyle, difficultyDetails, difficultyLabel } from "../difficulty";
+import { modelLabel } from "../model-label";
 import { bindRecordImport } from "../record-import";
 import { currentGame, syncMenuGame } from "./play";
-import { currentReview } from "./review";
-import type { EnginePackageInfo, EngineStatus, GameState, RecordItem } from "../types";
+import { currentReview, hasReviewSource } from "./review";
+import { coverBoard, icon } from "../icons";
+import type { EnginePackageInfo, EngineStatus, GameReply, GameState, RecordItem, SessionView } from "../types";
+import { acceptGame, gameClocks, protect, refreshSaveNotice, restoreGame, restoreTrial, savedInfo, session, trialInfo } from "../session";
 import { closeDialog, escapeHtml, setEngineStatus, showDialog, showScreen, toast } from "../main";
 
 // 选项表携带字面量键，渲染期再 t()（语言切换后可重渲染）
@@ -18,16 +21,30 @@ const TIMES: { id: string; label: string; noteKey: MsgKey }[] = [
   { id: "free", label: "", noteKey: "time.free_note" },
 ];
 
-interface MenuState {
-  game: GameState | null;
+interface MenuState extends SessionView {
   engine: EngineStatus;
   downloading: boolean;
   board_sizes?: number[]; // 旧服务会静默忽略新对局的 size 字段
 }
 
-const sel = { size: 19, diff: "10k", style: "rank", color: 1, time: "standard" };
+const sel = { size: 19, diff: "10k", color: 1, time: "standard" };
+let chosenStyle: GameState["ai_style"] | null = null;
 let panelMode: "engine" | "records" = "engine";
 let menuRequest = 0;
+let engineExpanded: boolean | null = null;
+type Preset = typeof sel & { komi: number; style: GameState["ai_style"]; black: string; white: string };
+const previousSettings = new Map<string, Preset>();
+
+function savedPreset(mode: string): Preset | undefined {
+  const saved = previousSettings.get(mode);
+  if (saved) return saved;
+  try {
+    const preset = JSON.parse(localStorage.getItem("playgo.start." + mode) ?? "null");
+    if (preset && [9, 13, 19].includes(preset.size) && [7.5, 6.5, 0.5].includes(preset.komi)
+      && TIMES.some(x => x.id === preset.time) && [1, 2].includes(preset.color)
+      && ["rank", "human"].includes(preset.style) && typeof preset.diff === "string") return preset;
+  } catch { /* 禁用本地存储时只保留当前页面的设置。 */ }
+}
 
 // 引擎包卡片：包内下载项 → 标签键（渲染期 t()，语言切换可重建）
 const ITEM_LABEL: Record<string, MsgKey> = {
@@ -47,36 +64,51 @@ export function initMenu(): void {
   const root = document.getElementById("screen-menu")!;
   root.innerHTML = `
   <div class="menu-main">
-    <div class="menu-hero">
-      <div class="big">弈</div>
-      <div class="slogan">${t("menu.slogan")}</div>
-    </div>
     <div id="resume-slot" hidden>
+      <button id="card-paused" hidden>
+        <span class="pause-icon" aria-hidden="true"></span>
+        <span class="save-label"><strong></strong><small></small></span>
+        <span class="save-cta"></span>
+      </button>
       <button class="resume-link" id="card-resume" hidden>
-        <span aria-hidden="true">▶</span><span><strong></strong><small></small></span>
+        <span>${icon("play")}</span><span><strong></strong><small></small><span class="resume-time"></span></span>
+      </button>
+      <button class="resume-link" id="card-current-trial" hidden>
+        <span>${icon("board")}</span><span><strong>${t("trial.current")}</strong><small></small></span>
+      </button>
+      <button class="resume-link" id="card-previous-trial" hidden>
+        <span>${icon("swap")}</span><span><strong>${t("trial.previous")}</strong><small></small></span>
       </button>
       <button class="resume-link" id="card-resume-review" hidden>
-        <span aria-hidden="true">↺</span><span><strong>${t("menu.resume_review")}</strong><small></small></span>
+        <span>${icon("records")}</span><span><strong>${t("menu.resume_review")}</strong><small></small></span>
       </button>
     </div>
-    <div class="menu-cards">
-      <div class="mcard" id="card-new">
-        <div class="ico">⚫</div><h2>${t("menu.card_ai")}</h2>
-        <p>${t("menu.card_ai_desc")}</p>
+    <section class="home-stage">
+      <div class="cover">${coverBoard()}</div>
+      <div class="home-copy">
+        <h1>${t("menu.slogan")}</h1>
+        <div class="home-start">
+          <button id="card-new">${icon("board")}<span>${t("menu.card_ai")}<small>${t("menu.card_ai_desc")}</small></span></button>
+          <button id="card-pvp">${icon("users")}<span>${t("menu.card_pvp")}<small>${t("menu.card_pvp_desc")}</small></span></button>
+        </div>
       </div>
-      <div class="mcard" id="card-pvp">
-        <div class="ico">⚪</div><h2>${t("menu.card_pvp")}</h2>
-        <p>${t("menu.card_pvp_desc")}</p>
+    </section>
+    <section class="home-library">
+      <div class="library-heading"><h2>${t("menu.recent")}</h2>
+        <button id="home-import" class="btn" data-record-import>${icon("import")}<span>${t("rec.import")}</span></button>
+        <input type="file" id="home-file" hidden>
+        <button id="card-records" class="btn">${icon("records")}${t("menu.card_review")}</button>
       </div>
-      <div class="mcard" id="card-records">
-        <div class="ico">📖</div><h2>${t("menu.card_review")}</h2>
-        <p>${t("menu.card_review_desc")}</p>
-      </div>
-    </div>
+      <div id="home-recent"></div>
+    </section>
     <div class="panel menu-panel" id="menu-panel"></div>
     <div style="height:12px"></div>
   </div>`;
 
+  const paused = document.getElementById("card-paused") as HTMLButtonElement;
+  bindRecordImport(document.getElementById("home-import") as HTMLButtonElement, document.getElementById("home-file") as HTMLInputElement);
+  paused.onclick = () => void restoreGame(paused);
+  refreshSaveNotice();
   document.getElementById("card-resume")!.addEventListener("click", () => {
     const game = currentGame();
     if (game && game.status !== "ended") showScreen("play");
@@ -84,8 +116,8 @@ export function initMenu(): void {
   document.getElementById("card-resume-review")!.addEventListener("click", () => {
     // 同页往返保留复盘开关和进度。刷新页面后也可通过试下快照恢复原谱。
     const source = currentReview() ?? currentGame()?.review_source;
-    if (!source) return;
-    window.dispatchEvent(new CustomEvent("open-review", { detail: source }));
+    if (!source || !hasReviewSource(source.file)) return;
+    window.dispatchEvent(new CustomEvent("open-review", { detail: { ...source, version: source.version ?? "" } }));
     showScreen("review");
   });
   document.getElementById("card-new")!.addEventListener("click", () => showNewGame("ai"));
@@ -123,7 +155,7 @@ function renderPkgCard(p: EnginePackageInfo, busy: boolean): string {
     </div>`;
 }
 
-/** 两个入口独立更新，后台落子时不重建引擎面板或棋谱列表。 */
+/** 各入口独立更新，后台落子时不重建引擎面板或棋谱列表。 */
 export function refreshResume(): void {
   if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
   const game = currentGame();
@@ -131,6 +163,15 @@ export function refreshResume(): void {
   const slot = document.getElementById("resume-slot")!;
   const playButton = document.getElementById("card-resume")!;
   const reviewButton = document.getElementById("card-resume-review")!;
+  const pausedButton = document.getElementById("card-paused")!;
+  const paused = session?.paused;
+  pausedButton.hidden = !paused;
+  if (paused) {
+    pausedButton.querySelector("strong")!.textContent =
+      t(session?.recovered ? "save.recovered" : "save.paused") + " · " + t("menu.vs", paused.names);
+    pausedButton.querySelector("small")!.textContent = savedInfo(paused);
+    pausedButton.querySelector(".save-cta")!.textContent = t(paused.status === "scoring" ? "save.score" : "save.play");
+  }
   playButton.hidden = !game || game.status === "ended";
   if (game && !playButton.hidden) {
     const mode = game.mode === "ai" ? t("menu.resume_ai", {
@@ -138,12 +179,32 @@ export function refreshResume(): void {
       color: t(game.human_color === 1 ? "common.black_stone" : "common.white_stone"),
     }) : t(game.takeover ? "play.chip_takeover" : "menu.resume_pvp");
     playButton.querySelector("strong")!.textContent = t(game.takeover ? "menu.resume_trial" : "menu.resume");
+    playButton.querySelector(".resume-time")!.textContent = gameClocks(game);
     playButton.querySelector("small")!.textContent = [
       t("board.lines", { n: game.size }), mode, t("menu.move_n", { n: game.moves.length + 1 }), t("menu.vs", game.names),
     ].join(" · ");
   }
+  const trials = session?.trials ?? [];
+  const trialButtons = ["card-current-trial", "card-previous-trial"].map((id, i) => {
+    const button = document.getElementById(id) as HTMLButtonElement;
+    const trial = trials[i];
+    // 已终局的试下没有“回到对局”入口，摘要仍应使用当前内存中的结果。
+    const current = game && game.id === trial?.id ? game : undefined;
+    const usePlayButton = !!current && !playButton.hidden;
+    button.hidden = !trial || usePlayButton;
+    button.onclick = null;
+    if (trial) {
+      const info = trialInfo(trial, current);
+      const card = usePlayButton ? playButton : button;
+      card.querySelector("small")!.textContent = info;
+      card.title = trial.file + " · " + info;
+      if (!usePlayButton) button.onclick = () => void restoreTrial(trial, button);
+    }
+    return button;
+  });
+  if (!game?.takeover) playButton.removeAttribute("title");
   const source = review ?? game?.review_source;
-  reviewButton.hidden = !source;
+  reviewButton.hidden = !source || !hasReviewSource(source.file);
   const names = review ?? game?.names;
   if (source && names) {
     const progress = review ? `${review.moves} / ${review.total}` : t("menu.move_n", { n: source.moves });
@@ -152,7 +213,19 @@ export function refreshResume(): void {
       size && t("board.lines", { n: size }), progress, t("menu.vs", { black: names.black, white: names.white }),
     ].filter(Boolean).join(" · ");
   }
-  slot.hidden = playButton.hidden && reviewButton.hidden;
+  slot.hidden = playButton.hidden && reviewButton.hidden && !paused && trialButtons.every(b => b.hidden);
+  const lastFile = game?.saved_file;
+  const latest = document.getElementById("home-recent")!;
+  if (!latest.dataset.indexed && latest.dataset.file !== (lastFile ?? "-")) {
+    latest.dataset.file = lastFile ?? "-";
+    latest.textContent = "";
+    if (lastFile && game) {
+      const open = document.createElement("button");
+      open.textContent = t("menu.vs", game.names) + " · " + t("practice.review");
+      open.onclick = () => { window.dispatchEvent(new CustomEvent("open-review", { detail: lastFile })); showScreen("review"); };
+      latest.append(open);
+    } else latest.textContent = t("menu.blank");
+  }
 }
 
 export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
@@ -160,14 +233,25 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
   if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
   const request = ++menuRequest;
   const previous = currentGame();
+  const previousClocks = previous?.clocks;
+  const previousSession = session;
+  if (panelMode === "engine") libraryPage = 0;
   refreshResume();
   try {
     const st = await api<MenuState>("/api/state");
     if (request !== menuRequest || !document.getElementById("screen-menu")?.classList.contains("active")) return;
     // 等待 HTTP 期间若已收到新 WS 快照，不能把新局面退回旧手数。
-    if (currentGame() === previous) syncMenuGame(st.game);
+    if (currentGame() === previous && session === previousSession) {
+      // clocks 消息更新对象内的钟面，不会替换整个对局。保留等待时收到的新余时。
+      if (previous && st.game && previous.clocks !== previousClocks
+        && st.game.id === previous.id && st.session?.revision === previousSession?.revision) {
+        st.game.clocks = previous.clocks;
+      }
+      syncMenuGame(st.game, st.session);
+    }
     refreshResume();
     if (panelMode === "records") return showRecords();
+    if (st.session) void listLibrary(request, true);
     const panel = document.getElementById("menu-panel")!;
     // 状态行显示实际运行的版本、后端和权重；回落时同时提示用户选择。
     const es = st.engine;
@@ -176,7 +260,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
       ? t("menu.engine_ready", {
           version: eng.version ? ` ${escapeHtml(eng.version)}` : "",
           backend: t(`engine.${eng.backend}`),
-          model: escapeHtml(eng.model),
+          model: modelLabel(eng.model).replace(/^KataGo /, ""),
         })
       : es.starting
         ? t("menu.engine_starting", { pkg: t(`pkg.${es.selected}_title`) })
@@ -192,6 +276,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
         : "";
     const pkgs = es?.packages ?? [];
     const busy = st.downloading || !!es.starting || switching !== null;
+    const expanded = engineExpanded ?? (!!fallback || (!es.available && !es.starting) || st.downloading);
     panel.innerHTML = `
       <div class="sec">
         <div class="eng-line">
@@ -199,7 +284,9 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
           ${fallback}
           <div style="flex:1"></div>
           <button class="btn" id="btn-recheck" style="padding:7px 16px;font-size:12px">${t("menu.refresh")}</button>
+          <button class="btn" id="engine-toggle" aria-expanded="${expanded}">${t("menu.manage")}${icon("more")}</button>
         </div>
+        <div id="engine-options" ${expanded ? "" : "hidden"}>
         <div class="pkg-cards">${pkgs.map((p) => renderPkgCard(p, busy)).join("")}</div>
         <div class="pkg-card human-card">
           <div class="pkg-head"><b>${t("diff.human_title")}</b>
@@ -208,7 +295,15 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
           <p class="pkg-desc">${t("diff.human_intro")}</p>
           ${es?.human_sl.installed ? "" : `<div class="dl-row" data-id="human-model"><div class="label"><span>Human SL · b18c384nbt</span><span class="pct-label"></span></div><div class="progress"><i></i></div></div>`}
         </div>
+        </div>
       </div>`;
+    const toggle = panel.querySelector<HTMLButtonElement>("#engine-toggle")!;
+    toggle.onclick = () => {
+      const options = panel.querySelector<HTMLElement>("#engine-options")!;
+      engineExpanded = options.hidden;
+      options.hidden = !engineExpanded;
+      toggle.setAttribute("aria-expanded", String(engineExpanded));
+    };
     panel.querySelector("#btn-human-download")?.addEventListener("click", () => void downloadHuman());
     panel.querySelectorAll<HTMLButtonElement>("[data-switch]").forEach((b) =>
       b.addEventListener("click", async () => {
@@ -275,10 +370,16 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
   if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
   const es = { ...setup.engine, downloading: setup.downloading };
   setEngineStatus(es);
+  let style = chosenStyle ?? defaultAiStyle(es);
   const sizes = setup.board_sizes ?? [19];
+  const previous = savedPreset(mode);
   if (!sizes.includes(sel.size)) sel.size = 19;
   const d = showDialog(`
     <h2>${t(mode === "ai" ? "ng.ai_title" : "ng.pvp_title")}</h2>
+    <div class="start-presets">
+      <button class="btn" id="preset-small" ${sizes.includes(9) ? "" : "disabled"}>${t("ng.preset")}</button>
+      <button class="btn" id="preset-last" ${previous && sizes.includes(previous.size) ? "" : "disabled"}>${t("ng.repeat")}</button>
+    </div>
     <div class="body">
       <div class="form-grid">
         <div class="form-item${mode === "pvp" ? " form-wide" : ""}">
@@ -298,14 +399,16 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
         </div>
         <div class="form-item form-wide"><label for="in-difficulty">${t("ng.difficulty")}</label>
           <div class="seg" id="seg-style">
-            <button data-v="rank" class="${sel.style === "rank" ? "on" : ""}">${t("diff.quick")}</button>
-            <button data-v="human" class="${sel.style === "human" ? "on" : ""}">${t("diff.human")}</button>
+            <button data-v="human" class="${style === "human" ? "on" : ""}">${es.human_sl.installed ? t("diff.human") : t("ng.human_missing", { n: es.human_sl.size_mb })}</button>
+            <button data-v="rank" class="${style === "rank" ? "on" : ""}">${t("diff.quick")}</button>
           </div>
           <select id="in-difficulty" class="strength-select">${es.difficulties.map(
-            (x) => `<option value="${x.id}" ${x.id === sel.diff ? "selected" : ""}>${difficultyLabel(x.id, sel.style)}</option>`,
+            (x) => `<option value="${x.id}" ${x.id === sel.diff ? "selected" : ""}>${difficultyLabel(x.id, style)}</option>`,
           ).join("")}</select>
-          <p class="strength-note" id="difficulty-note"></p>
-          <p class="strength-note" id="difficulty-details"></p>
+          <details class="model-details"><summary>${t("ng.details")}</summary>
+            <p class="strength-note" id="difficulty-note"></p>
+            <p class="strength-note" id="difficulty-details"></p>
+          </details>
           <p class="strength-note" id="difficulty-high"></p>
           <div id="human-required" class="strength-note" ${es.human_sl.installed ? "hidden" : ""}>
             ${t("diff.download_required")}
@@ -359,19 +462,19 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
   if (mode === "ai") {
     const updateDifficulty = () => {
       d.querySelectorAll<HTMLOptionElement>("#in-difficulty option").forEach((option) => {
-        const available = sel.style === "human" || es.difficulties.find((x) => x.id === option.value)!.quick;
+        const available = style === "human" || es.difficulties.find((x) => x.id === option.value)!.quick;
         option.disabled = !available;
-        option.textContent = difficultyLabel(option.value, available ? sel.style : "human") + (available ? "" : ` · ${t("diff.human_only")}`);
+        option.textContent = difficultyLabel(option.value, available ? style : "human") + (available ? "" : ` · ${t("diff.human_only")}`);
       });
-      const unsupported = sel.style === "rank" && !es.difficulties.find((x) => x.id === sel.diff)!.quick;
-      d.querySelector("#difficulty-details")!.textContent = unsupported ? t("diff.quick_range") : difficultyDetails(sel.diff, es, sel.style);
+      const unsupported = style === "rank" && !es.difficulties.find((x) => x.id === sel.diff)!.quick;
+      d.querySelector("#difficulty-details")!.textContent = unsupported ? t("diff.quick_range") : difficultyDetails(sel.diff, es, style);
       d.querySelector("#difficulty-high")!.textContent = /^[5-9]d$/.test(sel.diff) ? t("diff.high_dan_note") : "";
-      const missing = sel.style === "human" && sel.diff !== "max" && !es.human_sl.installed;
+      const missing = style === "human" && sel.diff !== "max" && !es.human_sl.installed;
       (d.querySelector("#human-required") as HTMLElement).hidden = !missing;
       (d.querySelector("#dlg-start") as HTMLButtonElement).disabled = missing || unsupported;
     };
     bindSeg("seg-style", (value) => {
-      sel.style = value;
+      chosenStyle = style = value === "human" ? "human" : "rank";
       updateDifficulty();
     });
     d.querySelector("#in-difficulty")!.addEventListener("change", (event) => {
@@ -385,72 +488,206 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
   bindSeg("seg-time", (v) => (sel.time = v));
   let komi = 7.5;
   bindSeg("seg-komi", (v) => (komi = Number(v)));
+  const press = (group: string, value: string | number) => {
+    d.querySelector<HTMLButtonElement>(`#seg-${group} [data-v="${value}"]`)?.click();
+  };
+  d.querySelector("#preset-small")!.addEventListener("click", () => {
+    press("size", 9);
+    press("time", "free");
+  });
+  d.querySelector("#preset-last")!.addEventListener("click", () => {
+    if (!previous) return;
+    press("size", previous.size);
+    press("time", previous.time);
+    press("komi", previous.komi);
+    if (mode === "ai") {
+      press("color", previous.color);
+      press("style", previous.style);
+      const select = d.querySelector<HTMLSelectElement>("#in-difficulty")!;
+      if (es.difficulties.some(option => option.id === previous.diff)) {
+        select.value = previous.diff;
+        select.dispatchEvent(new Event("change"));
+      }
+    } else {
+      d.querySelector<HTMLInputElement>("#in-black")!.value = previous.black;
+      d.querySelector<HTMLInputElement>("#in-white")!.value = previous.white;
+    }
+  });
 
   d.querySelector("#dlg-cancel")!.addEventListener("click", closeDialog);
-  d.querySelector("#dlg-start")!.addEventListener("click", async () => {
+  const start = d.querySelector<HTMLButtonElement>("#dlg-start")!;
+  start.addEventListener("click", async () => {
+    if (start.disabled) return;
+    start.disabled = true;
     try {
       const ib = d.querySelector("#in-black") as HTMLInputElement | null;
       const iw = d.querySelector("#in-white") as HTMLInputElement | null;
-      const previous = currentGame();
-      const game = await api<GameState>("/api/game/new", {
+      if (!setup.session?.revision) throw new Error(t("save.legacy"));
+      const decision = await protect("new");
+      if (!decision || !start.isConnected) return;
+      const game = await api<GameReply>("/api/session/new", {
+        ...decision,
         mode,
         size: sel.size,
         difficulty: sel.diff,
-        ai_style: sel.style,
+        ai_style: style,
         human_color: sel.color,
         time_preset: sel.time,
         komi,
         black_name: ib?.value || t("play.default_black"),
         white_name: iw?.value || t("play.default_white"),
       });
-      // 首帧直接使用新尺寸，若 WS 已经收到 AI 的首手则保留更新的局面。
-      if (currentGame() === previous) syncMenuGame(game);
+      acceptGame(game, decision);
+      const preset = { ...sel, komi, style, black: game.names.black, white: game.names.white };
+      previousSettings.set(mode, preset);
+      try { localStorage.setItem("playgo.start." + mode, JSON.stringify(preset)); } catch { /* 仅内存 */ }
       closeDialog();
       showScreen("play");
     } catch (e) {
       toast(errText(e), true);
+    } finally {
+      start.disabled = false;
+      // 原生保护窗关闭时，临时禁用的开始按钮无法接收焦点。
+      if (start.isConnected && d.closest(".overlay.show") && !d.contains(document.activeElement)
+        && !document.querySelector("dialog[open]")) {
+        d.querySelector<HTMLButtonElement>("#dlg-cancel")?.focus();
+      }
     }
   });
 }
 
 // ── 棋谱库 ──
-async function showRecords(): Promise<void> {
-  const request = ++menuRequest;
-  panelMode = "records";
-  const panel = document.getElementById("menu-panel")!;
-  panel.innerHTML = `<div class="sec"><h3>${t("rec.title")}</h3><div style="font-size:12px;color:var(--ink-dim)">${t("rec.loading")}</div></div>`;
-  let items: RecordItem[] = [];
-  try {
-    items = await api<RecordItem[]>("/api/records");
-  } catch (e) {
-    toast(errText(e), true);
+const PAGE = 30;
+let libraryPage = 0;
+let listTimer: ReturnType<typeof setTimeout> | undefined;
+interface Catalog {
+  items: RecordItem[];
+  total: number;
+  scanning: boolean;
+  scanned?: number;
+  found?: number;
+  invalid?: number;
+  error?: boolean;
+}
+
+function stateText(row: RecordItem): string {
+  const label = row.analysis_status;
+  return t(label === "done" ? "library.done" : label === "running" ? "library.running"
+    : label === "queued" ? "library.queued" : label === "paused" ? "queue.paused"
+    : label === "error" ? "library.failed" : "library.none");
+}
+
+function indexInfo(result: Catalog): string {
+  return [result.scanning ? t("library.build", { n: result.scanned ?? 0, total: result.found ?? 0 })
+    : t("library.count", { n: result.total }),
+    result.invalid ? t("library.bad", { n: result.invalid }) : "", result.error ? t("library.error") : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function openRow(r: RecordItem): void {
+  window.dispatchEvent(new CustomEvent("open-review", {
+    detail: { file: r.file, moves: r.cursor ?? 0, version: r.record_version },
+  }));
+  showScreen("review");
+}
+
+function fillRecent(target: HTMLElement, result: Catalog): void {
+  target.dataset.indexed = "1";
+  target.replaceChildren();
+  for (const row of result.items.slice(0, 3)) {
+    const btn = document.createElement("button");
+    btn.className = "recent-game";
+    btn.innerHTML = `<span class="stone-ico b"></span><span class="recent-names"></span>
+      <small></small><span class="recent-result"></span><span>${icon("next")}</span>`;
+    btn.querySelector(".recent-names")!.textContent = t("menu.vs", { black: row.black, white: row.white });
+    btn.querySelector("small")!.textContent = [row.size && t("board.lines", { n: row.size }),
+      t("rec.moves_n", {n:row.moves}), stateText(row),
+      row.cursor != null && t("library.at", { n: row.cursor })].filter(Boolean).join(" · ");
+    btn.querySelector(".recent-result")!.textContent = row.result;
+    btn.onclick = () => openRow(row);
+    target.append(btn);
   }
-  if (request !== menuRequest || !panel.isConnected) return;
-  const rows = items
-    .map(
-      (r) => `<tr>
-        <td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.black)}</td><td>${escapeHtml(r.white)}</td>
-        <td>${r.size ? t("board.lines", { n: r.size }) : "—"}</td>
-        <td class="result-tag">${escapeHtml(r.result || "?")}</td><td>${t("rec.moves_n", { n: r.moves })}</td>
-        <td><button class="btn primary" data-f="${escapeHtml(r.file)}">${t("rec.review")}</button></td>
-      </tr>`,
-    )
-    .join("");
-  panel.innerHTML = `
-    <div class="sec"><div class="records-header"><h3>${t("rec.title")}</h3>
+  if (result.scanning || result.invalid || result.error || !result.items.length) {
+    const note = document.createElement("p");
+    note.textContent = result.scanning || result.invalid || result.error ? indexInfo(result) : t("menu.blank");
+    target.append(note);
+  }
+}
+
+function fillLibrary(panel: HTMLElement, result: Catalog): void {
+  const pages = Math.max(1, Math.ceil(result.total / PAGE));
+  const rows = result.items.map((r, i) => `<tr>
+      <td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.black)}</td><td>${escapeHtml(r.white)}</td>
+      <td>${r.size ? t("board.lines", { n: r.size }) : "—"}</td>
+      <td class="result-tag">${escapeHtml(r.result || "?")}</td><td>${t("rec.moves_n", { n: r.moves })}</td>
+      <td>${stateText(r)}${r.cursor == null ? "" : `<small>${t("library.at", { n:r.cursor })}</small>`}</td>
+      <td><button class="btn primary" data-row="${i}" data-f="${escapeHtml(r.file)}">${t("rec.review")}</button></td>
+    </tr>`).join("");
+  panel.innerHTML = `<div class="sec"><div class="records-header"><h3>${t("rec.title")}</h3>
+      <button class="btn" id="lib-home">${t("menu.home")}</button>
+      <button class="btn" id="lib-rescan" ${result.scanning ? "disabled" : ""}>${t("library.rescan")}</button>
       <button class="btn" id="rec-import" data-record-import title="${t("rec.import_tip")}">${t("rec.import")}</button>
       <input id="rec-import-file" type="file" hidden></div>
-      ${items.length ? `<table class="records">
-        <tr><th>${t("rec.date")}</th><th>${t("rec.black")}</th><th>${t("rec.white")}</th><th>${t("board.size")}</th><th>${t("rec.result")}</th><th>${t("rec.moves")}</th><th></th></tr>
-        ${rows}</table>` : `<div style="font-size:12.5px;color:var(--ink-dim);padding:8px 0">${t("rec.empty")}</div>`}
-    </div>`;
+      <p class="index-status" role="status">${indexInfo(result)}</p>
+      ${rows ? `<table class="records">
+        <thead><tr><th>${t("rec.date")}</th><th>${t("rec.black")}</th><th>${t("rec.white")}</th><th>${t("board.size")}</th>
+          <th>${t("rec.result")}</th><th>${t("rec.moves")}</th><th>${t("library.status")}</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table>` : `<p>${t(result.scanning ? "rec.loading" : "rec.empty")}</p>`}
+      <div class="lib-pages">
+        <button class="btn" id="lib-prev" ${!libraryPage ? "disabled" : ""}>${t("library.prev")}</button>
+        <span>${libraryPage + 1} / ${pages}</span>
+        <button class="btn" id="lib-next" ${libraryPage + 1 >= pages ? "disabled" : ""}>${t("library.next")}</button>
+      </div></div>`;
   bindRecordImport(panel.querySelector("#rec-import")!, panel.querySelector("#rec-import-file")!);
-  panel.querySelectorAll<HTMLButtonElement>("button[data-f]").forEach((b) =>
-    b.addEventListener("click", () => {
-      window.dispatchEvent(new CustomEvent("open-review", { detail: b.dataset.f }));
-      showScreen("review");
-    }),
-  );
+  panel.querySelectorAll<HTMLButtonElement>("[data-row]").forEach(b => {
+    b.onclick = () => openRow(result.items[Number(b.dataset.row)]);
+  });
+  panel.querySelector<HTMLElement>("#lib-home")!.onclick = () => showScreen("menu", "engine");
+  panel.querySelector<HTMLElement>("#lib-rescan")!.onclick = () => void showRecords(0, true);
+  panel.querySelector<HTMLElement>("#lib-prev")!.onclick = () => void showRecords(libraryPage - 1);
+  panel.querySelector<HTMLElement>("#lib-next")!.onclick = () => void showRecords(libraryPage + 1);
+}
+
+async function listLibrary(request: number, recent: boolean, refresh = false): Promise<void> {
+  clearTimeout(listTimer);
+  const target = document.getElementById(recent ? "home-recent" : "menu-panel")!;
+  const current = () => request === menuRequest && target.isConnected
+    && document.getElementById("screen-menu")!.classList.contains("active");
+  const offset = recent ? 0 : libraryPage * PAGE;
+  try {
+    const data = await api<Catalog | RecordItem[]>(`/api/records?meta=true&offset=${offset}&limit=${recent ? 3 : PAGE}&refresh=${refresh}`);
+    if (!current()) return;
+    const result = Array.isArray(data) ? { total: data.length, scanning: false, items: data.slice(offset, offset + PAGE) } : data;
+    if (!recent && offset && offset >= result.total && !result.scanning) return showRecords(0);
+    const fingerprint = JSON.stringify([recent, offset, result]);
+    if (target.dataset.result !== fingerprint) {
+      const focused = target.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+      const focusId = focused?.id, focusFile = focused?.dataset.f;
+      if (recent) fillRecent(target, result);
+      else fillLibrary(target, result);
+      target.dataset.result = fingerprint;
+      if (focusId) document.getElementById(focusId)?.focus({preventScroll:true});
+      else if (focusFile) target.querySelector<HTMLElement>(`[data-f="${CSS.escape(focusFile)}"]`)?.focus({preventScroll:true});
+    }
+    if (!Array.isArray(data)) listTimer = setTimeout(() => {
+      if (current()) void listLibrary(request, recent);
+    }, result.scanning ? 160 : 4500);
+  } catch (e) {
+    if (current() && !recent) target.textContent = errText(e);
+  }
+}
+
+async function showRecords(page = libraryPage, refresh = false): Promise<void> {
+  const request = ++menuRequest;
+  libraryPage = Math.max(0, page);
+  panelMode = "records";
+  const panel = document.getElementById("menu-panel")!;
+  delete panel.dataset.result;
+  panel.innerHTML = `<div class="sec">${t("rec.loading")}</div>`;
+  await listLibrary(request, false, refresh);
+  if (request === menuRequest && document.getElementById("screen-menu")!.classList.contains("active")) {
+    panel.scrollIntoView({block:"start"});
+  }
 }
 
 // 两个包可能共用一个下载项，所有对应行都要更新，错误只提示一次。

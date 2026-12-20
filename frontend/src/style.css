@@ -132,7 +132,7 @@ main.play-main { flex: 1; display: flex; align-items: stretch; padding: 16px 18p
 #score-panel p b { color: var(--ink); }
 #score-panel strong { display: block; margin: 20px 0 10px; color: var(--gold-soft); font-size: 20px; }
 #score-panel .actions { display: grid; gap: 10px; padding: 14px; }
-.score-line { display: flex; gap: 6px; align-items: center; font-size: 14px; margin: 12px 0; }
+.score-line { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; gap: 6px; align-items: center; font-size: 14px; margin: 12px 0; }
 .score-line b { font-family: Consolas, monospace; font-size: 22px; }
 .movelist { flex: 1; overflow-y: auto; min-height: 100px; scrollbar-width: thin; scrollbar-color: rgba(201, 162, 39, 0.3) transparent; }
 .mv-row { display: flex; flex-wrap: wrap; gap: 7px 14px; font-size: 12px; font-family: Consolas, monospace; line-height: 1.5; }
@@ -165,6 +165,9 @@ main.play-main { flex: 1; display: flex; align-items: stretch; padding: 16px 18p
 .hint-panel:has(.hint-baseline[hidden]) .hint-heading span { display: none; }
 .hint-baseline, .previous-name { font-size: 12px; color: #c9c1ac; }
 .hint-baseline { padding: 2px 0 4px; font-variant-numeric: tabular-nums; }
+.trend-source, .hint-basis { display: block; font-size: 12px; color: var(--ink-dim); line-height: 1.5; }
+.hint-basis:not(:empty) { margin-bottom: 5px; }
+.trend-source { margin-top: 4px; }
 .previous-row:not([hidden]) + .hint-baseline {
   margin-top: 3px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.08);
 }
@@ -239,7 +242,6 @@ main.play-main { flex: 1; display: flex; align-items: stretch; padding: 16px 18p
   .hint-panel { padding-top: 8px; }
   .hint-heading { margin-bottom: 4px; }
   .hint-choice:not([hidden]) { padding-block: 4px; }
-  #screen-review .panel.left:has(.played-row:not([hidden])) { gap: 5px; padding: 9px 11px; }
   #screen-review .hint-choice:not([hidden]) { padding-block: 3px; }
   #screen-review .rules-note { line-height: 1.35; }
   .hint-status { line-height: 1.45; }
@@ -309,6 +311,66 @@ footer.controls {
 .resume-link small {
   display: block; margin-top: 4px; font-size: 12px; color: var(--ink-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.resume-time {
+  display: block; margin-top: 7px; font-size: 13px; line-height: 1.5;
+  color: #afd09e; font-variant-numeric: tabular-nums;
+}
+#card-paused:not([hidden]) {
+  display: flex; align-items: center; gap: 16px; width: 100%; min-width: 0;
+  padding: 16px 20px; border-radius: 12px; border: 1px solid #6c5630;
+  background: linear-gradient(105deg, #362a18, #211a11); cursor: pointer;
+  font: inherit; text-align: left; color: var(--ink);
+}
+#card-paused:hover, #card-paused:focus-visible { border-color: var(--gold-soft); }
+#card-paused:disabled { opacity: .7; cursor: wait; }
+.pause-icon {
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px;
+  color: var(--gold-soft); border: 1px solid #806134; border-radius: 50%;
+}
+.pause-icon::before { content: ""; width: 5px; height: 13px; border-inline: 3px solid currentColor; }
+.save-label { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.save-label strong { font: 600 16px var(--serif); }
+.save-label small { display: block; font-size: 13px; line-height: 1.65; color: #c9bfa9; margin-top: 5px; }
+.save-cta {
+  flex: none; padding: 9px 14px; border-radius: 8px; font-weight: 600;
+  background-color: var(--gold-soft); color: var(--bg-0); font-size: 14px;
+}
+#save-notice:not([hidden]) {
+  display: flex; align-items: center; justify-content: center; gap: 15px;
+  background-color: #44241a; color: #ffd3af; padding: 9px 18px; font-size: 14px;
+}
+#retry-save { flex: none; padding: 6px 10px; }
+.btn.pause-game { color: #dfd2a9; border-color: #6d5733; }
+dialog.guard {
+  margin: auto; color: var(--ink); box-shadow: 0 16px 70px #0009; width: min(550px, 94vw);
+}
+dialog.guard::backdrop { background: #090701bb; backdrop-filter: blur(5px); }
+.guard-games > div {
+  display: grid; gap: 6px 14px; grid-template-columns: 1fr auto; align-items: baseline;
+  margin-block: 10px; padding: 14px 16px; background: #18130c; border-left: 3px solid #99804a;
+}
+.guard-games strong { font: 600 16px var(--serif); min-width: 0; overflow-wrap: anywhere; }
+.guard-games span, .guard-games b { font-size: 13px; color: #d6c9ac; font-variant-numeric: tabular-nums; }
+.guard-games b { grid-column: 1 / -1; color: #c0d8a9; font-weight: 500; }
+.guard-copy { font-size: 14px; line-height: 1.8; color: #d7cbb3; margin-top: 15px; }
+.guard .actions { flex-wrap: wrap; }
+.guard button { padding-inline: 14px; letter-spacing: .5px; }
+.guard button:focus-visible, .pause-game:focus-visible, #card-paused:focus-visible {
+  outline: 2px solid var(--gold-soft); outline-offset: 3px;
+}
+.guard .danger { color: #e5a58d; }
+#guard-confirm { color: #ffe2cf; border-color: #af684c; background: #672f20; }
+@media (max-width: 1220px) {
+  footer.controls { gap: 8px; flex-wrap: wrap; flex: 0 0 auto; padding: 10px; min-height: 65px; }
+  footer.controls .btn { font-size: 13px; letter-spacing: 0; padding-inline: 10px; }
+}
+@media (max-width: 600px) {
+  .guard-games > div { grid-template-columns: 1fr; }
+  .guard .actions button { width: 100%; }
+  #card-paused:not([hidden]) { flex-wrap: wrap; }
+  .pause-icon { display: none; }
+  .save-label { flex-basis: 100%; }
 }
 .mcard {
   width: 320px; border: 1px solid var(--panel-edge); border-radius: 16px; padding: 22px;
@@ -421,11 +483,11 @@ table.records .btn { padding: 5px 12px; font-size: 11.5px; }
 .move-label { font-family: Consolas, monospace; font-size: 14px; min-width: 84px; text-align: center; }
 #wr-cv { width: 100%; height: 96px; display: block; border-radius: 8px; background: rgba(0, 0, 0, 0.22); cursor: crosshair; }
 .own-canvas-wrap { line-height: 0; }
-/* 曲线使用侧栏实际宽度，整谱横轴始终完整；短窗口仅滚动逐手说明。 */
+/* 曲线使用侧栏实际宽度，整谱横轴始终完整。 */
 .review-curve-sec { flex: 0 0 auto; min-width: 0; }
 #rv-curve { display: block; width: 100%; height: clamp(100px, 24vh, 190px); cursor: crosshair; }
 .curve-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font: 11px Consolas, monospace; color: var(--ink-dim); }
-.review-move-sec { flex: 1; min-height: 0; overflow-y: auto; }
+.review-move-sec { min-height: 0; }
 #rv-moveinfo .hint-grade { font-size: inherit; }
 .rv-loss { color: #c9c1ac; font-size: 12px; line-height: 1.55; margin-bottom: 4px; }
 #screen-review .wr-now { flex-wrap: wrap; gap: 4px 8px; font-size: 11px; }

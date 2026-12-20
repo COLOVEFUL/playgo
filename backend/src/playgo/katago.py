@@ -54,6 +54,33 @@ def from_kata_coords(s: str, size: int = 19) -> int:
     return y * size + x
 
 
+def _check_review_reply(data: dict, size: int) -> None:
+    """整谱持久化前，不允许以通用展示的默认值补齐缺失的根估计或归属。"""
+    root = data.get("rootInfo")
+    ownership = data.get("ownership")
+    moves = data.get("moveInfos", [])
+    if (
+        not isinstance(root, dict)
+        or "winrate" not in root
+        or "scoreLead" not in root
+        or not isinstance(ownership, list)
+        or len(ownership) != size * size
+        or not isinstance(moves, list)
+    ):
+        raise EngineError(code="review.invalid_result")
+    for info in moves:
+        if not isinstance(info, dict) or "winrate" not in info or "scoreLead" not in info:
+            raise EngineError(code="review.invalid_result")
+        move = info.get("move")
+        if not isinstance(move, str):
+            raise EngineError(code="review.invalid_result")
+        if move.lower() != "pass":
+            try:
+                from_kata_coords(move, size)
+            except (IndexError, ValueError) as exc:
+                raise EngineError(code="review.invalid_result") from exc
+
+
 def _principal_variation(info: dict, point: int, size: int) -> list[int | None]:
     """KataGo 的 pv 从候选本身开始。截断异常尾部，不能跳过一手导致黑白错位。"""
     line: list[int | None] = [point]
@@ -316,6 +343,8 @@ class KataGoEngine:
         human_profile: str | None = None,
         include_policy: bool = False,
         max_time: float | None = None,
+        priority: int = 0,
+        strict_review: bool = False,
         on_update: Callable[[Analysis], None] | None = None,
     ) -> Analysis:
         """分析当前局面。moves 为已落子的历史（不含即将走的一手）。
@@ -331,6 +360,7 @@ class KataGoEngine:
         rid = uuid.uuid4().hex[:12]
         payload: dict = {
             "id": rid,
+            "priority": priority,
             # 停一手必须以 "pass" 传给引擎：丢掉会破坏黑白轮转，分析出错误局面
             "moves": [
                 ["B" if c == BLACK else "W", to_kata_coords(p, size) if p is not None else "pass"]
@@ -387,7 +417,7 @@ class KataGoEngine:
         if "error" in data or data.get("noResults"):
             msg = "引擎无可用分析结果"
             raise EngineError(msg, code="engine.not_ready")
-        return self._normalize(data, to_move, size)
+        return self._normalize(data, to_move, size, strict_review=strict_review)
 
     def _terminate(self, rid: str) -> None:
         if self.proc and self.proc.returncode is None and self.proc.stdin:
@@ -395,7 +425,9 @@ class KataGoEngine:
             with contextlib.suppress(OSError, RuntimeError):
                 self.proc.stdin.write((json.dumps(payload) + "\n").encode())
 
-    def _normalize(self, data: dict, to_move: int, size: int) -> Analysis:
+    def _normalize(
+        self, data: dict, to_move: int, size: int, *, strict_review: bool = False
+    ) -> Analysis:
         """归一化引擎输出。启动已钉死 reportAnalysisWinratesAs=BLACK，
         winrate/scoreLead/ownership 本身即黑方视角（+黑 −白），直接透传。
 
@@ -403,6 +435,8 @@ class KataGoEngine:
         的局面胜率/归属被反向（复盘曲线在 50% 上下锯齿、白回合形势判断黑白颠倒）。
         可用 rootInfo.currentPlayer 核对行棋方，但视角本身不再依赖 to_move。
         """
+        if strict_review:
+            _check_review_reply(data, size)
         root = data.get("rootInfo", {})
         ownership = list(data.get("ownership") or [0.0] * (size * size))
         best: list[dict] = []
@@ -479,6 +513,7 @@ class KataGoEngine:
             size=size,
             komi=komi,
             human_profile=preset["profile"] if human else None,
+            priority=100,
             include_policy=quick,
         )
         legal = None
@@ -496,7 +531,7 @@ class KataGoEngine:
                 msg = "无有效策略"
                 raise EngineError(msg, code="engine.policy_missing")
             assert legal is not None
-            return quick_move(ana.policy, legal, settings.QUICK_RANKS[difficulty]), ana
+            return quick_move(ana.policy, legal, difficulty, model=self.model.name), ana
         point = self._choose(ana, preset, legal, size=size)
         return point, ana
 
@@ -614,15 +649,17 @@ class EngineManager:
         }
 
     def status(self) -> dict:
+        human_installed = installed("human-model")
         return {
             "available": self.engine.ready if self.engine else False,
             "starting": self._starting is not None and self.engine is None,
             "engine": self.engine.describe() if self.engine else None,
             "selected": self.selected_id,
+            "default_ai_style": settings.default_ai_style(human_installed=human_installed),
             "packages": [self._package_view(p) for p in settings.PACKAGES.values()],
             "human_sl": {
                 "model": settings.HUMAN_MODEL_NAME,
-                "installed": installed("human-model"),
+                "installed": human_installed,
                 "loaded": bool(self.engine and self.engine.ready and self.engine.human_model),
                 "size_mb": item_size("human-model"),
             },

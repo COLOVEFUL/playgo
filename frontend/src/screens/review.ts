@@ -5,16 +5,21 @@ import { carryReviewHints, streamPositionHints } from "../hint-history";
 import { HintPanel } from "../hint-panel";
 import { lossText, rateText, winrateChange } from "../hint-style";
 import { assessMove, topPick } from "../move-grade";
+import { curvePoints } from "../analysis-view";
 import { GoBoard } from "../board";
+import { Practice } from "../practice";
+import { analysisSource } from "../model-label";
+import { icon } from "../icons";
 import { errPayloadText, errText, t } from "../i18n";
-import type { GameState, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, WsEvent } from "../types";
+import type { GameReply, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, ReviewStatus, WsEvent } from "../types";
 import { beforeLastStone, coordName, escapeHtml, showScreen, toast } from "../main";
-import { onGameEvent } from "./play";
+import { acceptGame, protect } from "../session";
 import { bindRecordImport } from "../record-import";
 
 const BLACK = 1;
 
 let board: GoBoard;
+let practice: Practice;
 let panel: HintPanel;
 let detail: RecordDetail | null = null;
 let curIdx = 0; // 第 0 手为原谱的起始局面，可能已有摆子
@@ -27,76 +32,109 @@ let postMove: HintPosition | "failed" | null = null;
 let hintRequest = 0;
 let hintAbort: AbortController | null = null;
 let loadRequest = 0;
+let saveCursorTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingCursor: { file: string; record_version: string; moves: number } | null = null;
+
+function flushCursor(): void {
+  clearTimeout(saveCursorTimer);
+  if (!pendingCursor) return;
+  const cursor = pendingCursor;
+  pendingCursor = null;
+  // 离开页面时仍允许当前手数写回本机索引。旧服务缺字段时仅使用原有标签页记忆。
+  void fetch("/api/records/cursor", {
+    method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(cursor),
+  }).catch(() => {});
+}
+window.addEventListener("pagehide", flushCursor);
 let loading = false;
 let takeoverPending = false;
 let hintStatus: "loading" | "error" | null = null;
 let reviewRunning = false;
+let queueState: ReviewStatus["status"] = "done";
+let eta: number | null = null;
+let controlSerial = 0;
+let lastMessage = 0;
 let reviewProgress: { done: number; total: number; visits: number } | null = null;
 let reviewFailed = false;
 let curveResize: ResizeObserver | null = null;
 
-type ReviewCursor = Pick<RecordDetail, "file" | "black" | "white"> & { size?: number; moves: number; total: number };
+type ReviewCursor = Pick<RecordDetail, "file" | "black" | "white"> & { size?: number; moves: number; total: number; version?: string };
 const CURSOR_KEY = "playgo.review";
+const missingFiles = new Set<string>();
+
+export function hasReviewSource(file: string): boolean {
+  return !missingFiles.has(file);
+}
 
 /** 当前标签页的复盘进度独立于试下的接管位置，刷新后也能从菜单继续。 */
 export function currentReview(): ReviewCursor | null {
   if (detail) {
     const { file, black, white, size, moves } = detail;
-    return { file, black, white, size, moves: curIdx, total: moves.length };
+    return { file, black, white, size, moves: curIdx, total: moves.length, version: detail.record_version ?? "" };
   }
   try {
     const saved = JSON.parse(sessionStorage.getItem(CURSOR_KEY) ?? "null") as ReviewCursor | null;
     if (saved && typeof saved.file === "string" && typeof saved.black === "string"
       && typeof saved.white === "string" && Number.isInteger(saved.moves)
       && Number.isInteger(saved.total) && saved.moves >= 0 && saved.moves <= saved.total) {
-      return saved;
+      return saved.version ? saved : { ...saved, moves: 0, version: "" };
     }
   } catch { /* 存储不可用时仍可在当前页面往返 */ }
   return null;
 }
 
 export function initReview(): void {
+  practice?.close();
+  board?.dispose();
   panel?.close();
   const root = document.getElementById("screen-review")!;
   root.innerHTML = `
   <main class="play-main">
-    <aside class="panel left">
-      <div class="player-card">
-        <div class="row"><span class="stone-ico b"></span><div><div class="p-name" id="rv-black"></div></div></div>
+    <aside class="panel review-pane review-live">
+      <div class="review-players">
+        <span class="stone-ico b"></span><span class="p-name" id="rv-black"></span>
+        <span class="stone-ico w"></span><span class="p-name" id="rv-white"></span>
       </div>
-      <div class="player-card">
-        <div class="row"><span class="stone-ico w"></span><div><div class="p-name" id="rv-white"></div></div></div>
+      <div class="review-context">
+        <strong id="rv-turn"></strong>
+        <button class="btn" id="rv-import" aria-label="${t("rec.import")}" data-record-import title="${t("rec.import_tip")}">${icon("import")}<span>${t("rec.import")}</span></button>
+        <input id="rv-import-file" type="file" hidden>
       </div>
-      <button class="btn" id="rv-import" data-record-import title="${t("rec.import_tip")}">${t("rec.import")}</button>
-      <input id="rv-import-file" type="file" hidden>
       <div class="rules-note" id="rv-meta"></div>
     </aside>
     <section class="board-wrap"><div class="board-frame"><canvas id="rv-canvas"></canvas></div></section>
-    <aside class="panel right">
-      <div class="sec review-curve-sec">
-        <h3>${t("rv.curve_title")}</h3>
+    <aside class="panel review-pane review-side">
+      <div class="analysis-tools">
+        <div id="rv-analysis-status" role="status" aria-live="polite"></div>
+        <button class="btn" id="rv-analyze">${icon("refresh")}<span></span></button>
+        <div id="rv-analysis-source"></div>
+        <div id="rv-job-buttons" class="job-buttons" hidden>
+          <button class="btn" id="rv-pause"></button>
+          <button class="btn" id="rv-only">${t("queue.only")}</button>
+        </div>
+      </div>
+      <section class="sec review-curve-sec">
+        <div class="curve-heading"><h3>${t("rv.curve_title")}</h3><span id="rv-curve-hint">${t("rv.curve_tip")}</span></div>
         <div class="own-canvas-wrap"><canvas id="rv-curve" width="536" height="300"></canvas></div>
         <div class="curve-axis"><span>0</span><span id="rv-curve-position"></span><span id="rv-curve-total">0</span></div>
-        <div class="wr-now"><span>${t("rv.black_lead")}</span><span id="rv-curve-hint">${t("rv.curve_tip")}</span><span>${t("rv.white_lead")}</span></div>
-        <div id="rv-analysis-status" class="rules-note" role="status" aria-live="polite"></div>
-      </div>
-      <div class="sec review-move-sec">
-        <h3>${t("rv.analysis_title")}</h3>
-        <div id="rv-moveinfo" style="font-size:13px;line-height:2.1">—</div>
-      </div>
+      </section>
+      <section class="sec key-picks" id="rv-keys" hidden></section>
+      <section class="sec review-move-sec">
+        <div id="rv-moveinfo">—</div>
+      </section>
     </aside>
   </main>
   <footer class="review-bar">
-    <button class="nav-btn" id="rv-home" title="${t("rv.first")}">⏮</button>
-    <button class="nav-btn" id="rv-prev" title="${t("rv.prev")} · ${t("rv.undo_tip")}">◀</button>
+    <button class="nav-btn" id="rv-home" title="${t("rv.first")}">${icon("first")}</button>
+    <button class="nav-btn" id="rv-prev" title="${t("rv.prev")} · ${t("rv.undo_tip")}">${icon("back")}</button>
     <div class="move-label" id="rv-label">0 / 0</div>
-    <button class="nav-btn" id="rv-next" title="${t("rv.next")}">▶</button>
-    <button class="nav-btn" id="rv-end" title="${t("rv.last")}">⏭</button>
-    <input type="range" class="move-slider" id="rv-slider" min="0" max="0" value="0">
+    <button class="nav-btn" id="rv-next" title="${t("rv.next")}">${icon("next")}</button>
+    <button class="nav-btn" id="rv-end" title="${t("rv.last")}">${icon("last")}</button>
+    <input type="range" class="move-slider" id="rv-slider" aria-label="${t("play.moves")}" min="0" max="0" value="0">
     <div class="divider"></div>
-    <button class="btn toggle" id="rv-terr">${t("rv.terr")}</button>
-    <button class="btn toggle" id="rv-hint">${t("play.hint_toggle")}</button>
-    <button class="btn primary" id="rv-analyze">${t("rv.analyze")}</button>
+    <button class="btn toggle" id="rv-terr">${icon("territory")}${t("rv.terr")}</button>
+    <button class="btn toggle" id="rv-hint">${icon("hint")}${t("play.hint_toggle")}</button>
     <div class="divider"></div>
     <button class="btn" id="rv-takeover">${t("rv.takeover")}</button>
     <button class="btn" id="rv-back">${t("rv.menu")}</button>
@@ -111,6 +149,7 @@ export function initReview(): void {
   board.clickableColor = null;
 
   const $ = (id: string) => document.getElementById(id)!;
+  practice = new Practice($("rv-keys"), replay, goto);
   bindRecordImport($("rv-import") as HTMLButtonElement, $("rv-import-file") as HTMLInputElement);
   $("rv-home").addEventListener("click", () => goto(0));
   $("rv-prev").addEventListener("click", () => goto(curIdx - 1));
@@ -127,12 +166,21 @@ export function initReview(): void {
     terrBtn.setAttribute("aria-pressed", String(terrToggle));
     render();
   });
+  // 两栏只用一份本手分析，推荐关闭时让出更多空间给曲线和关键手。
+  const moveSection = root.querySelector<HTMLElement>(".review-move-sec")!;
+  const arrangeColumns = () => {
+    root.classList.toggle("with-hints", hintToggle);
+    if (hintToggle) root.querySelector(".review-side")!.append(moveSection);
+    else $("rv-meta").before(moveSection);
+  };
+  arrangeColumns();
   const hintBtn = $("rv-hint");
   hintBtn.classList.toggle("on", hintToggle);
   hintBtn.setAttribute("aria-pressed", String(hintToggle));
   hintBtn.addEventListener("click", () => {
     hintRequest++; // 关闭再开启时也不能接收上一次请求
     hintToggle = !hintToggle;
+    arrangeColumns();
     hintBtn.classList.toggle("on", hintToggle);
     hintBtn.setAttribute("aria-pressed", String(hintToggle));
     if (hintToggle) void fetchHint();
@@ -146,6 +194,12 @@ export function initReview(): void {
   });
   $("rv-takeover").addEventListener("click", () => void doTakeover());
   $("rv-analyze").addEventListener("click", () => void startAnalysis(true));
+  $("rv-pause").onclick = () => void startAnalysis(false, queueState === "paused" ? "resume" : "pause");
+  $("rv-only").onclick = () => {
+    if (reviewRunning) void startAnalysis(false, "current");
+    if (!hintToggle) hintBtn.click();
+    else if (!hintData) void fetchHint();
+  };
 
   const curve = $("rv-curve") as HTMLCanvasElement;
   curveResize?.disconnect();
@@ -164,6 +218,7 @@ export function initReview(): void {
 
 // document/window/bus 级监听只挂一次（initReview 可重复调用于语言切换重建）
 document.addEventListener("keydown", (e) => {
+  if (document.getElementById("session-guard")) return;
   if (!document.getElementById("screen-review")?.classList.contains("active")) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && detail && !loading) {
     // 原谱只移动游标，不操作后台对局。左右方向键仍逐手回放，包括停一手。
@@ -176,8 +231,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("open-review", (e) => {
-  const source = (e as CustomEvent<string | { file: string; moves: number }>).detail;
+  const source = (e as CustomEvent<string | { file: string; moves: number; version?: string }>).detail;
   if (typeof source === "string") void load(source);
+  else if ("version" in source) void load(source.file, source.moves, source.version ?? "");
   else if (detail?.file === source.file && !loading) goto(source.moves);
   else void load(source.file, source.moves);
 });
@@ -198,18 +254,34 @@ onWs((ev: WsEvent) => {
     if (ev.engine.available && hintToggle && !hintAbort && !hintData) void fetchHint();
     return;
   }
+  if ("record_version" in ev && ev.record_version && ev.record_version !== detail.record_version) return;
+  if ("file" in ev && ev.file === detail.file) lastMessage++;
+  if (ev.type === "review_status" && ev.file === detail.file) {
+    queueState = ev.status;
+    eta = ev.eta ?? null;
+    reviewRunning = true;
+    if (ev.analysis) {
+      analysis = ev.analysis;
+      reviewProgress = { done: ev.progress, total: ev.total, visits: analysis.visits };
+    }
+    render();
+  }
   if (ev.type === "review_progress" && ev.file === detail.file) {
+    queueState = ev.status ?? "running";
+    eta = ev.eta ?? null;
     const firstProgress = reviewProgress === null;
     reviewRunning = true;
     reviewFailed = false;
     reviewProgress = ev;
     if (!analysis || ev.done === 1 || firstProgress) {
-      analysis = { file: ev.file, visits: ev.visits, perspective: "black", positions: [] };
+      analysis = { file: ev.file, visits: ev.visits, model: ev.model, backend: ev.backend,
+        record_version: ev.record_version, pick_version: 2, perspective: "black", positions: [] };
     }
     analysis.positions[ev.position.n] = ev.position;
     render();
   }
   if (ev.type === "review_done" && ev.file === detail.file) {
+    queueState = "done";
     reviewRunning = false;
     reviewProgress = null;
     reviewFailed = false;
@@ -218,6 +290,7 @@ onWs((ev: WsEvent) => {
     void reloadAnalysis();
   }
   if (ev.type === "review_error" && ev.file === detail.file) {
+    queueState = "error";
     reviewRunning = false;
     reviewFailed = true;
     updateButtons();
@@ -237,6 +310,8 @@ export async function activateReview(): Promise<void> {
 }
 
 export function deactivateReview(): void {
+  flushCursor();
+  practice.close();
   panel.close();
   hintAbort?.abort();
   hintAbort = null;
@@ -249,48 +324,84 @@ export function reapplyReview(): void {
   if (!detail) return;
   if (board.size !== detail.size) board.setSize(detail.size);
   (document.getElementById("rv-slider") as HTMLInputElement).max = String(detail.moves.length);
-  document.getElementById("rv-black")!.textContent = detail.black;
-  document.getElementById("rv-white")!.textContent = detail.white;
-  document.getElementById("rv-meta")!.innerHTML =
-    `${[t("board.lines", { n: detail.size }), escapeHtml(detail.date)].filter(Boolean).join(" · ")}<br>`
-    + `${t("rv.komi", { komi: detail.komi, result: escapeHtml(detail.result || "?") })}<br>${t("rv.total_moves", { n: detail.moves.length })}`
-    + `<br><b>${t(detail.takeover_with_move ? "rv.try_move" : "rv.try_move_restart")}</b>`;
+  const black = document.getElementById("rv-black")!;
+  black.textContent = black.title = detail.black;
+  const white = document.getElementById("rv-white")!;
+  white.textContent = white.title = detail.white;
+  const meta = [
+    t("board.lines", { n: detail.size }),
+    t("rv.komi", { komi: detail.komi, result: escapeHtml(detail.result || "?") }),
+    detail.date ? escapeHtml(detail.date) : t("rv.total_moves", { n: detail.moves.length }),
+  ];
+  document.getElementById("rv-meta")!.innerHTML = meta.filter(Boolean).join(" · ")
+    + `<b>${t(detail.takeover_with_move && detail.record_version ? "rv.try_move" : "rv.try_move_restart")}</b>`;
   goto(curIdx);
 }
 
 function updateButtons(): void {
   const disabled = !detail || loading || takeoverPending;
   board.canvas.inert = disabled;
-  for (const id of ["rv-hint", "rv-terr", "rv-analyze", "rv-takeover"]) {
+  for (const id of ["rv-hint", "rv-terr", "rv-takeover"]) {
     (document.getElementById(id) as HTMLButtonElement).disabled = disabled;
   }
-  (document.getElementById("rv-analyze") as HTMLButtonElement).disabled ||= reviewRunning;
+  const paused = queueState === "paused";
+  const pause = document.getElementById("rv-pause") as HTMLButtonElement;
+  document.getElementById("rv-job-buttons")!.hidden = !reviewRunning;
+  pause.disabled = disabled;
+  pause.textContent = t(paused ? "queue.resume" : "queue.pause");
+  (document.getElementById("rv-only") as HTMLButtonElement).disabled = disabled;
+  const redo = document.getElementById("rv-analyze") as HTMLButtonElement;
+  redo.hidden = reviewRunning && !paused;
+  redo.disabled = disabled || redo.hidden;
+  redo.title = t(reviewFailed ? "queue.retry_full" : "queue.redo");
+  redo.setAttribute("aria-label", redo.title);
+  redo.querySelector("span")!.textContent = t(reviewFailed ? "queue.retry" : "queue.redo_short");
+  (document.getElementById("rv-takeover") as HTMLButtonElement).disabled ||= !detail?.record_version;
   const status = document.getElementById("rv-analysis-status")!;
-  status.setAttribute("aria-busy", String(reviewRunning));
+  status.setAttribute("aria-busy", String(reviewRunning && !paused));
+  status.dataset.state = reviewFailed ? "error" : reviewRunning ? queueState : "done";
+  document.getElementById("rv-analysis-source")!.textContent =
+    analysisSource(analysis?.model, analysis?.visits ?? reviewProgress?.visits);
+  const progress = reviewProgress ? t("rv.analysis_progress", {
+    done: Math.max(0, reviewProgress.done - 1), total: Math.max(0, reviewProgress.total - 1),
+  }) : "";
+  const timing = eta && eta > 0 ? t("queue.eta", { time: `${Math.floor(eta / 60)}:${String(eta % 60).padStart(2, "0")}` }) : "";
   status.textContent = reviewFailed ? t("rv.analysis_failed")
-    : reviewRunning ? reviewProgress
-      ? t("rv.analysis_progress", reviewProgress) : t("rv.analysis_starting")
-    : analysis ? t("rv.analysis_complete", { visits: analysis.visits }) : "";
+    : reviewRunning ? [paused ? t("queue.paused") : queueState === "queued" ? t("queue.queued") : "",
+      progress || (queueState === "running" ? t("rv.analysis_starting") : ""),
+      queueState === "running" ? timing : ""].filter(Boolean).join(" · ")
+    : analysis ? t("rv.analysis_complete") : "";
 }
 
 /** 自动进入只校验/升级缓存；显式点击可重新计算，同谱任务由后端去重。 */
-async function startAnalysis(force = false): Promise<void> {
-  if (!detail || loading || reviewRunning) return;
+async function startAnalysis(force = false, action = "auto"): Promise<void> {
+  if (!detail || loading || (reviewRunning && action === "auto" && (!force || queueState !== "paused"))) return;
   const file = detail.file;
   const request = loadRequest;
+  const serial = ++controlSerial;
+  const message = lastMessage;
+  if (!reviewRunning || force) { queueState = "running"; eta = null; reviewProgress = null; }
   reviewRunning = true;
   reviewFailed = false;
   updateButtons();
   try {
-    const result = await api<{ already_running?: boolean; analysis?: ReviewAnalysis }>(
-      "/api/review/analyze", { file, force },
+    const result = await api<ReviewStatus>(
+      "/api/review/analyze", { file, force, action, record_version: detail.record_version },
     );
-    if (request !== loadRequest || detail?.file !== file) return;
+    if (request !== loadRequest || detail?.file !== file || serial !== controlSerial) return;
+    if (message === lastMessage) {
+      queueState = result.status ?? "running";
+      eta = result.eta ?? null;
+      reviewRunning = queueState !== "done";
+      updateButtons();
+    }
     // 重返仍在分析的棋谱时恢复此前全部进展，后续继续接收逐局面事件。
     if (reviewRunning && result.analysis) {
       const positions = result.analysis.positions.slice();
       // HTTP 快照可能早于刚到达的 WS 进度：补全前缀，同时保留快照之后的新点。
-      if (reviewProgress && analysis && analysis.visits === result.analysis.visits) {
+      if (reviewProgress && analysis && analysis.visits === result.analysis.visits
+        && analysis.model === result.analysis.model && analysis.backend === result.analysis.backend
+        && analysis.record_version === result.analysis.record_version) {
         analysis.positions.forEach((position, n) => {
           if (n >= positions.length) positions[n] = position;
         });
@@ -300,7 +411,7 @@ async function startAnalysis(force = false): Promise<void> {
       render();
     }
   } catch (e) {
-    if (request !== loadRequest || detail?.file !== file) return;
+    if (request !== loadRequest || detail?.file !== file || serial !== controlSerial) return;
     reviewRunning = false;
     reviewFailed = true;
     updateButtons();
@@ -308,7 +419,11 @@ async function startAnalysis(force = false): Promise<void> {
   }
 }
 
-async function load(file: string, moves = 0): Promise<void> {
+async function load(file: string, moves = 0, version?: string): Promise<void> {
+  flushCursor();
+  practice.close();
+  queueState = "done";
+  eta = null;
   const request = ++loadRequest;
   loading = true;
   panel.update(null);
@@ -325,10 +440,11 @@ async function load(file: string, moves = 0): Promise<void> {
   try {
     const loaded = await api<RecordDetail>(`/api/records/${encodeURIComponent(file)}`);
     if (request !== loadRequest) return;
+    missingFiles.delete(file);
     detail = loaded;
     analysis = detail.analysis;
     liveOwnership = null;
-    curIdx = moves;
+    curIdx = version !== undefined && (!version || version !== loaded.record_version) ? 0 : moves;
     loading = false;
     reapplyReview();
     window.dispatchEvent(new Event("review-loaded"));
@@ -336,8 +452,14 @@ async function load(file: string, moves = 0): Promise<void> {
   } catch (e) {
     if (request !== loadRequest) return;
     toast(errText(e), true);
-    if (!detail && e instanceof ApiError && e.code === "record.not_found" && currentReview()?.file === file) {
-      try { sessionStorage.removeItem(CURSOR_KEY); } catch { /* 存储不可用 */ }
+    if (e instanceof ApiError && ["record.not_found", "record.invalid_sgf"].includes(e.code)) {
+      missingFiles.add(file);
+      if (currentReview()?.file === file) {
+        detail = null;
+        analysis = null;
+        curIdx = 0;
+        try { sessionStorage.removeItem(CURSOR_KEY); } catch { /* 存储不可用 */ }
+      }
       if (document.getElementById("screen-review")?.classList.contains("active")) showScreen("menu", "records");
     }
   } finally {
@@ -354,6 +476,10 @@ async function reloadAnalysis(): Promise<void> {
   try {
     const loaded = await api<RecordDetail>(`/api/records/${encodeURIComponent(current.file)}`);
     if (detail !== current || loading) return;
+    if (loaded.record_version !== current.record_version) {
+      toast(t("err.record_stale"), true);
+      return;
+    }
     detail = loaded;
     analysis = loaded.analysis;
     render();
@@ -371,6 +497,11 @@ function goto(n: number): void {
     liveOwnership = null;
   }
   curIdx = next;
+  if (detail.record_version) {
+    clearTimeout(saveCursorTimer);
+    pendingCursor = { file: detail.file, record_version: detail.record_version, moves: next };
+    saveCursorTimer = setTimeout(flushCursor, 350);
+  }
   try { sessionStorage.setItem(CURSOR_KEY, JSON.stringify(currentReview())); } catch { /* 仅保留内存进度 */ }
   (document.getElementById("rv-slider") as HTMLInputElement).value = String(curIdx);
   document.getElementById("rv-label")!.textContent = `${curIdx} / ${max}`;
@@ -433,7 +564,7 @@ async function fetchHint(): Promise<void> {
   try {
     await streamPositionHints({ ...detail, analysis }, moves, controller.signal, (h) => {
       // 响应到达时已导航离开该局面 → 丢弃
-      if (!isCurrent() || h.move_count !== moves) return;
+      if (!isCurrent() || h.move_count !== moves) return false;
       hintStatus = null;
       hintData = h;
       if (!pending && playedMove(h)?.winrate_black === null) pending = evaluateNext();
@@ -453,7 +584,8 @@ async function fetchHint(): Promise<void> {
 
 /** 导航后同步推荐覆盖层：命中缓存直接上，否则清掉并按需拉取。 */
 function syncHints(): void {
-  if (hintToggle && hintData && !hintData.thinking && hintData.move_count === curIdx) return;
+  // 语言重建及同手数刷新复用仍在进行的订阅，避免丢失已显示的候选。
+  if (hintToggle && hintData?.move_count === curIdx && (!hintData.thinking || hintAbort)) return;
   hintAbort?.abort();
   hintAbort = null;
   if (!hintToggle) return;
@@ -464,22 +596,28 @@ function syncHints(): void {
 
 /** 棋盘点击与按钮共用接管流程，前者在同一请求中落下第一手。 */
 async function doTakeover(point?: number): Promise<void> {
-  if (!detail || loading || takeoverPending) return;
+  if (!detail?.record_version || loading || takeoverPending) return;
+  const source = detail;
   const request = loadRequest;
   const moves = curIdx;
   takeoverPending = true;
   updateButtons();
   try {
-    const snap = await api<GameState>("/api/review/takeover", {
-      file: detail.file,
+    const decision = await protect("trial");
+    if (!decision || request !== loadRequest || moves !== curIdx
+      || !document.getElementById("screen-review")?.classList.contains("active")) return;
+    const snap = await api<GameReply>("/api/session/takeover", {
+      ...decision,
+      file: source.file,
+      record_version: source.record_version,
       moves,
       point,
     });
     if (request !== loadRequest || moves !== curIdx
       || !document.getElementById("screen-review")?.classList.contains("active")) return;
+    acceptGame(snap, decision);
     carryReviewHints(detail, snap);
-    toast(t("rv.takeover_toast"));
-    onGameEvent({ type: "state", game: snap }); // 直接套用对局页渲染，不等 WS
+    if (!snap.session?.trials) toast(t("rv.takeover_toast"));
     showScreen("play");
   } catch (e) {
     toast(errText(e), true);
@@ -491,6 +629,8 @@ async function doTakeover(point?: number): Promise<void> {
 
 function render(): void {
   if (!detail) return;
+  document.getElementById("rv-keys")!.hidden = false;
+  practice.update(detail, analysis);
   const N = detail.size;
   // 重放到 curIdx（SGF 为合法对局，重放需正确处理提子）
   const grid = new Int8Array(N * N);
@@ -498,7 +638,9 @@ function render(): void {
   const last = detail.moves[curIdx - 1];
   const first = detail.initial_player ?? detail.moves[0]?.color ?? BLACK;
   const toPlay = last ? 3 - last.color : first;
-  board.clickableColor = detail.takeover_with_move ? toPlay : null;
+  document.getElementById("rv-turn")!.textContent = curIdx === detail.moves.length
+    ? t("rv.position_end") : t("rv.turn", { color: t(toPlay === BLACK ? "stone.black" : "stone.white"), n: curIdx + 1 });
+  board.clickableColor = detail.takeover_with_move && detail.record_version ? toPlay : null;
   board.setHistory(detail.moves, curIdx);
   board.setPosition(grid, last?.point ?? null, toPlay);
 
@@ -507,7 +649,8 @@ function render(): void {
   const current = hintToggle && hintData?.move_count === curIdx
     ? { ...hintData, played: playedMove(hintData) } : null;
   const prior = analysis?.positions[curIdx - 1];
-  if (prior && current?.previous && typeof current.previous.before === "string") {
+  if (prior && current?.previous && typeof current.previous.before === "string"
+    && (curIdx < 2 || detail.moves[curIdx - 2].color !== current.previous.color)) {
     current.previous = { ...current.previous, before: prior };
   }
   board.setHints(current, terrToggle ? ownership : null, current?.played);
@@ -525,38 +668,41 @@ function renderMoveInfo(hint: PositionHints | null): void {
   const { size } = detail;
   const coord = (point: number | null) => point === null ? t("rv.pass_move") : coordName(point, size);
   const info = document.getElementById("rv-moveinfo")!;
+  const heading = `<h3>${t("rv.analysis_title")}</h3>`;
   info.dataset.grade = "";
   const after = hint ?? analysis?.positions[curIdx];
   const before = hint?.previous?.before ?? analysis?.positions[curIdx - 1];
   if (curIdx === 0 && after) {
     const best = topPick(after);
-    info.innerHTML = `${t("rv.initial", { p: (after.winrate_black * 100).toFixed(1) })}<br>`
+    info.innerHTML = `${heading}${t("rv.initial", { p: (after.winrate_black * 100).toFixed(1) })}<br>`
       + `${t("rv.ai_best")}<b>${best ? coord(best.point) : "—"}</b>`;
     return;
   }
   if (!before || typeof before === "string" || !after) {
     const key = before === "failed" ? "hint.previous_failed"
       : analysis || hint ? "rv.position_pending" : "rv.not_analyzed";
-    info.innerHTML = `<span style="color:var(--ink-dim)">${t(key)}</span>`;
+    info.innerHTML = `${heading}<span style="color:var(--ink-dim)">${t(key)}</span>`;
     return;
   }
   const { color, point } = detail.moves[curIdx - 1];
-  const result = assessMove(before, after, point, color);
-  const best = topPick(before);
+  const sameSide = curIdx > 1 && detail.moves[curIdx - 2].color === color;
+  const result = sameSide ? null : assessMove(before, after, point, color);
+  const best = sameSide ? null : topPick(before);
   const bestRate = best?.winrate_black == null ? "" : ` (${rateText(best.winrate_black, color)})`;
   info.dataset.grade = result?.grade ?? "";
+  const grade = result ? t(`hint.grade_${result.grade}`) : "—";
+  const change = winrateChange(before.winrate_black, after.winrate_black, color);
+  const lead = t("rv.lead", {
+    who: t(after.score_lead_black >= 0 ? "stone.black" : "stone.white"),
+    x: Math.abs(after.score_lead_black).toFixed(1),
+  });
   info.innerHTML = `
-    ${t("rv.move_n_color", { n: curIdx, color: t(color === BLACK ? "stone.black" : "stone.white") })} <b>${coord(point)}</b>
-    <br>${t("rv.grade")}<b class="hint-grade">${result ? t(`hint.grade_${result.grade}`) : "—"}</b>${t("rv.winrate_drop", {
-      p: winrateChange(before.winrate_black, after.winrate_black, color),
-    })}
-    ${result && result.grade !== "preferred" ? `<div class="rv-loss">${lossText(result)}</div>` : "<br>"}
-    ${t("rv.pos_winrate", { p: (after.winrate_black * 100).toFixed(1) })}
-    <br>${t("rv.lead", {
-      who: t(after.score_lead_black >= 0 ? "stone.black" : "stone.white"),
-      x: Math.abs(after.score_lead_black).toFixed(1),
-    })}
-    ${result?.grade !== "preferred" && best ? `<br>${t("rv.suggest")}<b style="color:#e8c860">${coord(best.point)}</b>${bestRate}` : ""}`;
+    <div class="rv-hand">${heading}<span>${t("rv.move_n_color", { n: curIdx, color: t(color === BLACK ? "stone.black" : "stone.white") })} <b>${coord(point)}</b></span>
+      <b class="hint-grade">${grade}</b></div>
+    <div class="rv-estimate"><span>${t("rv.pos_winrate", { p: (after.winrate_black * 100).toFixed(1) })}</span><span>${lead}</span></div>
+    <div class="rv-change">${t("rv.winrate_drop", { p: change })}</div>
+    ${result && result.grade !== "preferred" ? `<div class="rv-loss">${lossText(result)}</div>` : ""}
+    ${result?.grade !== "preferred" && best ? `<div class="rv-best">${t("rv.suggest")}<b>${coord(best.point)}</b>${bestRate}</div>` : ""}`;
 }
 
 /** 用完整规则重放到第 n 手（结果写入 grid；SGF 为合法对局）。 */
@@ -640,7 +786,10 @@ function drawCurve(): void {
   g.lineWidth = 2;
   g.lineJoin = "round";
   g.beginPath();
-  analysis.positions.forEach((p, i) => (i ? g.lineTo(px(p.n), py(p.winrate_black)) : g.moveTo(px(p.n), py(p.winrate_black))));
+  for (const p of curvePoints(analysis.positions.filter(Boolean).map(a => ({ n: a.n, wr: a.winrate_black })), total)) {
+    if (p.join) g.lineTo(px(p.n), py(p.wr));
+    else g.moveTo(px(p.n), py(p.wr));
+  }
   g.stroke();
 
   // 当前手：竖线 + 圆点

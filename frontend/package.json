@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "test": "node --test",
+    "test:recovery": "uv run --project ../backend --no-sync --with playwright==1.64.0 python tests/recovery_browser.py",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },

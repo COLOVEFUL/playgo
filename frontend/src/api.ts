@@ -24,6 +24,7 @@ export function onWs(listener: (ev: WsEvent) => void): () => void {
 }
 
 let ws: WebSocket | null = null;
+let analysisEngine: string | undefined;
 let wsTimer: ReturnType<typeof setInterval> | null = null;
 
 export function connectWs(): void {
@@ -31,7 +32,16 @@ export function connectWs(): void {
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onmessage = (e) => {
     try {
-      const data = JSON.parse(e.data) as WsEvent;
+      let data = JSON.parse(e.data) as WsEvent;
+      if (data.type === "engine" || data.type === "engine_restarted") {
+        // 断线期间可能换过引擎，重连只会补发普通 engine 事件。
+        const engine = data.engine.engine;
+        if (engine) {
+          const id = JSON.stringify([engine.backend, engine.model, engine.version, engine.exe]);
+          if (analysisEngine && analysisEngine !== id) data = { ...data, type: "engine_restarted" };
+          analysisEngine = id;
+        }
+      }
       bus.dispatchEvent(new CustomEvent("ws", { detail: data }));
     } catch {
       /* 忽略非 JSON */
@@ -62,6 +72,10 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
       if (j.detail) detail = j.detail;
     } catch {
       /* ignore */
+    }
+    // 旧服务不认识保护入口。切勿退回会静默替换原局的旧 POST。
+    if (path.startsWith("/api/session/") && [404, 405].includes(res.status) && typeof detail === "string") {
+      throw new Error(t("save.legacy"));
     }
     // 结构化错误（{code,args}）→ ApiError；422 校验错误是数组，其余为字符串
     if (typeof detail === "object" && !Array.isArray(detail)) {
@@ -135,6 +149,7 @@ export async function streamHint(
 }
 
 export function hintProgress(h: HintData): string {
+  if (h.retained) return t("hint.retained", { visits: h.visits });
   const key = h.thinking ? "hint.searching"
     : h.stop_reason === "error" ? "hint.interrupted"
     : h.stop_reason === "idle" ? "hint.stalled"

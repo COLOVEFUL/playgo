@@ -42,6 +42,7 @@ export interface GameResult {
 }
 
 export interface GameState {
+  saved_file?: string | null;
   id: string;
   mode: "pvp" | "ai";
   difficulty: string;
@@ -51,7 +52,7 @@ export interface GameState {
   komi: number;
   /** 复盘接管试下：黑白皆由玩家执，不限时，终局不存谱 */
   takeover?: boolean;
-  review_source?: { file: string; moves: number } | null;
+  review_source?: { file: string; moves: number; version?: string | null } | null;
   time: { main: number; byo: number; periods: number };
   names: { black: string; white: string };
   status: "playing" | "scoring" | "ended";
@@ -106,6 +107,7 @@ export interface HintPosition {
 }
 
 export interface HintData extends HintPosition {
+  retained?: boolean;
   visits: number;
   budget_visits: number;
   ai_visits: number;
@@ -125,6 +127,7 @@ export interface PositionHints extends HintData {
 
 export interface TerritoryData {
   move_count: number;
+  visits?: number;
   winrate_black: number;
   score_lead_black: number;
   ownership: number[];
@@ -132,6 +135,9 @@ export interface TerritoryData {
 
 export interface RecordItem {
   file: string;
+  cursor?: number | null;
+  record_version?: string;
+  analysis_status?: ReviewStatus["status"] | "none";
   size?: number; // 旧服务的棋谱列表未提供路数
   date: string;
   black: string;
@@ -150,6 +156,10 @@ export interface ReviewPosition {
 }
 
 export interface ReviewAnalysis {
+  model?: string;
+  backend?: string;
+  pick_version?: number;
+  record_version?: string;
   file: string;
   visits: number;
   /** 视角标记：后端只下发 "black" 标记过的新版数据（旧版按行棋方翻转，已作废） */
@@ -158,7 +168,9 @@ export interface ReviewAnalysis {
 }
 
 export interface RecordDetail {
+  player_color?: number | null;
   file: string;
+  record_version?: string;
   takeover_with_move?: boolean;
   size: number;
   komi: number;
@@ -194,6 +206,7 @@ export interface EnginePackageInfo {
 export interface EngineStatus {
   available: boolean;
   starting?: boolean;
+  default_ai_style?: GameState["ai_style"]; // 旧服务缺此字段
   engine: {
     exe: string;
     model: string;
@@ -211,10 +224,60 @@ export interface EngineStatus {
   installed?: Record<string, boolean>;
 }
 
+/** 服务重启后只恢复正式局的这一份摘要，用户继续后才激活棋局。 */
+export interface PausedGame {
+  id: string;
+  saved_at: string;
+  size: number;
+  move_count: number;
+  status: "playing" | "scoring";
+  mode: GameState["mode"];
+  names: GameState["names"];
+  to_play: number;
+}
+
+export interface TrialSummary {
+  id: string;
+  file: string;
+  source_move: number;
+  size: number;
+  names: GameState["names"];
+  move_count: number;
+  last_move: number | null;
+  status: GameState["status"];
+}
+
+export interface SessionInfo {
+  revision: string;
+  paused: PausedGame | null;
+  recovered: boolean;
+  finishing?: boolean;
+  error: string | null;
+  trials?: TrialSummary[]; // 缺少此字段的旧服务不会保存试下。
+  trial_error?: string | null;
+}
+
+export interface SessionView {
+  game: GameState | null;
+  session?: SessionInfo;
+}
+
+export type GameReply = GameState & { session?: SessionInfo };
+
+export interface ReviewStatus {
+  file: string;
+  record_version?: string;
+  status: "queued" | "running" | "paused" | "done" | "error";
+  progress: number;
+  total: number;
+  eta?: number | null;
+  analysis?: ReviewAnalysis;
+}
+
 /** WS 事件 */
 export type WsEvent =
-  | { type: "state"; game: GameState }
-  | { type: "clocks"; clocks: Record<string, ClockView>; to_play: number; status: string }
+  | ({ type: "state" } & SessionView)
+  | { type: "clocks"; revision?: string; clocks: Record<string, ClockView>; to_play: number; status: string }
   | { type: "engine"; engine: EngineStatus }
   | { type: "error"; error: ErrPayload }
   | { type: "saved"; path: string }
@@ -227,7 +290,8 @@ export type WsEvent =
       [k: string]: unknown;
     }
   | { type: "engine_restarted"; engine: EngineStatus }
-  | { type: "review_progress"; file: string; done: number; total: number; visits: number; position: ReviewPosition }
-  | { type: "review_done"; file: string; total: number }
-  | { type: "review_error"; file: string; error: ErrPayload }
+  | ({ type: "review_progress"; done: number; visits: number; position: ReviewPosition; model?: string; backend?: string } & ReviewStatus)
+  | ({ type: "review_status" } & ReviewStatus)
+  | { type: "review_done"; file: string; total: number; record_version?: string }
+  | { type: "review_error"; file: string; error: ErrPayload; record_version?: string }
   | { type: "pong"; t: number };

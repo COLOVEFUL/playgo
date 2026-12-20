@@ -19,12 +19,15 @@ on your own machine, no account, no network required after setup.
   finish your current game and restart the PlayGo server.
 - **Local two-player** — hot-seat play, black first, Chinese (area) scoring
 - **Play vs AI** — **20K/15K/10K/5K/1K/1D/3D/5D/7D/9D**, plus
-  **Maximum**. The default is Quick practice at 10K. Kyu counts down as strength increases; dan counts up.
+  **Maximum**. The default is 10K. PlayGo starts with **Human style** when the
+  Human SL model is installed and **Quick practice** otherwise. The page remembers
+  manual mode selections. Installing the model leaves ongoing games unchanged.
+  Kyu counts down as strength increases, then dan counts up.
 
   | Level | Model and method | Limits |
   |---|---|---|
-  | Quick practice: 15K/10K/5K/1K/1D/3D | Existing main model, KaTrain-style calibrated rank algorithm, 1 visit | Estimates only; calibration does not transfer unchanged across models |
-  | Human style: 20K–9D presets | Official Human SL `b18c384nbt-humanv0`, original-probability policy sampling | Human-style targets, not PlayGo match-calibrated ranks; high-dan strength may fall short |
+  | Human style, 20K–9D presets | Official Human SL `b18c384nbt-humanv0`, sampling legal moves at their original relative probabilities | Recommended for practicing against a rank. High-dan strength may fall short |
+  | Quick practice, 15K/10K/5K/1K/1D/3D | Existing main model, 1 visit, sampling adjusted by model and rank | Estimates may vary across networks |
   | Maximum, CPU | `g170e-b10c128`, best searched move, 160 visits | Model-dependent, no fixed dan claim |
   | Maximum, GPU | TF3 Transformer `b11c768` or classic CNN `b18c384nbt`, best searched move, 800 visits | Model-dependent, no fixed dan claim |
 
@@ -36,15 +39,15 @@ on your own machine, no account, no network required after setup.
   model uses 64 visits only to decide when to pass. Hints and review still use the
   main model at their own analysis budgets.
 
-  These labels follow [KataGo's Human SL profiles and recommended sampling recipe](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md#human-sl-analysis-guide),
-  also used by [KaTrain's human-like AI](https://github.com/sanderland/katrain#ais).
+  For example, at 10K, Human style uses [KataGo's `rank_10k` profile](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md#human-sl-analysis-guide) for either color.
+  Quick practice uses separate sampling settings for TF3, GPU Classic and CPU Lite.
+  See the [rank comparison and test procedure (Chinese)](docs/rank-calibration.md).
+  It no longer forces the main model's favorite move in sharp fights at low ranks.
+  Both modes check every candidate against the same unmodified board position.
   All three board sizes offer the same ranks. [Human SL has less training data for
   smaller boards](https://github.com/lightvector/KataGo/issues/1020), so playing strength
-  may differ from 19×19. Quick practice adapts KaTrain’s
-  calibrated-rank candidate-count formula, uniform sampling without replacement,
-  and key-move/endgame safeguards; it stays within the reference 15K–3D range.
-  PlayGo has not match-calibrated either mode. Neither mode gives equivalents of Chinese rank certificates
-  or any particular server's ranks; **9D is not professional 9 dan**. Raw high-dan
+  may differ from 19×19. Ranks can differ from Chinese rank certificates and
+  individual servers' ratings. **9D is an amateur target**. Raw high-dan
   policy can be weaker than its target, especially in complex fights. The dialog
   shows the actual main model, network scale (`b` = blocks, `c` = channels), backend
   and visit budget; the game sidebar follows the active engine, including fallback.
@@ -59,17 +62,59 @@ on your own machine, no account, no network required after setup.
   one move. Against the AI, undo returns to your previous turn. In a replay,
   Ctrl+Z moves the cursor back before the last stone. Arrow keys still step
   through every move, including passes.
-- **Resume from the menu** — **Resume game** or **Resume variation** reopens the
+- **Resume from the menu** — **Resume game** or **Resume trial** reopens the
   live game. **Resume review** restores the last record and move you viewed,
   even after a refresh in the same tab. Both shortcuts can appear together.
-  **Return to review** from a variation still goes back to the original takeover
-  position. Clocks and AI play continue while the menu is open.
-- **Recent moves** — choose 1, 2 or 5 in the left sidebar during play or review.
+  **Return to review** restores the takeover position if the original record
+  is unchanged. Clocks and AI play continue while the menu is open.
+- **Save & pause** freezes the clocks and AI and returns to the menu during play or scoring.
+  Simply returning to the menu keeps both clocks visible and play continues. A server keeps one
+  unfinished regular game. Choose **Save & explore** to pause it before starting a trial from
+  review. Returning to the regular game keeps your trial. Replacing an unfinished regular
+  game still requires separate confirmation.
+- **Recent trials** — start another trial from the review board or **Take over** without
+  a discard prompt. Use **Previous trial** to switch back and forth, or choose either
+  trial by its starting position and last move in the menu. All records share two slots. Starting a third trial successfully
+  removes the least recently used one. Both survive server restarts in `records/.trials.json`.
+  You can view the result of an ended trial. If saving fails, keep the position open,
+  check write access and retry. Update older servers and refresh to enable trial autosaves.
+- **Automatic recovery** updates `records/.unfinished.json` locally after key changes and about
+  every 10 seconds during main time or every second during byo-yomi. After a server restart,
+  the menu shows the last successful save time. Select **Continue game** or **Continue scoring**
+  to resume. Closing a tab leaves the server running. Use **Save & pause** to stop the clock.
+  If saving fails, check disk access and retry. A crash can only restore the last successful save.
+  The recovery file is cleared after the finished game is saved as SGF.
+  If the result is still pending, choose **Retry save** before exiting. New games and trials
+  stay blocked until saving finishes. PlayGo retries a pending result written to disk on restart
+  and keeps finished games out of the resume list. It preserves incomplete saves for inspection.
+  On a server without game protection, you can browse records and finish the current game.
+  Update the server and refresh before starting another game. Reopen externally edited records before takeover.
+- **Reading analysis** — Black's win-rate curve leaves gaps for moves without reports. Changes compare
+  the mover's win rate before and after play. Losses use the top pick when available. Scoring shows
+  board area, komi and the winning margin in points.
+- **Review this game** opens the saved record after a regular game. Select Black, White or both.
+  New local AI games default to the human side. As analysis progresses, PlayGo selects up to
+  three mistakes by severity. Both the shortlist and **All key moves** follow the original
+  move order. **Next move** opens the next key move in the list.
+- **Reading key moves** — win rate changes compare the mover's chances before and after the
+  move in percentage points (pp). Point loss is relative to the top pick. A move can raise
+  White's chances from 45% to 48% (+3.0 pp) and still lose 3 points against the top pick.
+  Reveal the comparison to see the change for each evaluated choice.
+- **Try again** from an independent position before the move. Play, pass or reveal the comparison,
+  inspect the two AI continuations, retry, move on or return to the record. A new choice is left
+  ungraded when the original model and budget are unavailable.
+  If a new analysis changes this exercise, the original comparison stays visible.
+  When it can no longer be matched, return to the record and reopen the exercise.
+- **Quick setup** — start a game or import a record on the home screen. Open **Engines** for
+  downloads and switching. Use **9×9 · No clock** or reuse the last successful settings for this
+  mode. Selecting 0.5 komi adds no handicap stones. Esc returns focus to the previous control.
+- **Recent moves** — choose 1, 2 or 5 in the analysis panel. At narrow widths the controls and
+  analysis move below the board.
   The default is 1. The board shows actual move numbers with a red ring around
   the last stone. A pass advances the number without using a stone label.
   Captured stones lose their labels. Both screens share the browser setting.
 - **AI hints** — up to five green markers, A–E, follow the engine ranking.
-  The left sidebar shows coordinates, grades and win rates for the side to move.
+  The hints panel shows coordinates, grades and win rates for the side to move.
   Hover over a row or point to locate its counterpart. The gold double ring
   marks the engine's top pick, which may have a lower win rate than another move.
   If Pass ranks first, the sidebar shows Pass and the board clears the A–E markers.
@@ -164,6 +209,13 @@ on your own machine, no account, no network required after setup.
     explicit starting player. SGFs with two or more handicap stones must give their
     coordinates. Review, takeover and undo share the starting position at move zero.
     Midgame setup edits and player overrides are unsupported.
+- **Recent games** — resume any of the last three records from home. The library shows 30 records
+  per page, ordered by recent viewing, import or save time. It shows analysis status, the last move
+  viewed and the number of unreadable files. Open records during indexing or use **Rescan** after
+  replacing a file externally. **Resume review** and **Return to review** start at move zero
+  if the record changed or the saved position has no version. If the file was deleted, PlayGo
+  hides the shortcut and keeps your variation. After a failed index write, restore write access and
+  rescan to retry saving. You can keep browsing in the meantime.
 - **AI review** — replay any saved game with a clickable win-rate curve,
   per-move grades, engine suggestions, and territory replay. With hints on,
   the review panel uses the same live estimates as the Last move row. Both
@@ -185,20 +237,28 @@ on your own machine, no account, no network required after setup.
   and reused for the same model and record version when their budget is sufficient.
   Old results missing the top pick's score, 64-visit results and results from
   other models are upgraded automatically.
-  The **AI review** button retries failures or manually recalculates; duplicate
-  requests share an existing job. Analysis can continue in the background and uses
+  Pause after the current position, resume, or use **Current move only** to focus on a recommendation.
+  One game runs at a time in the background. After three positions the sidebar estimates the
+  remaining time. Matching checkpoints survive restarts. Choose **Reanalyze** beside a paused or
+  completed review to start over, or **Retry** after a failure. The model label and visit budget
+  describe the displayed analysis. For example, KataGo TF3 is a Transformer model for evaluating
+  Go positions. The label stays with the result when you switch engines.
+  Duplicate requests share an existing job. Analysis uses
   one engine instance throughout; an engine switch interrupts it without replacing
   the previous complete result.
-- **Review hints** — at any replay position, request up to five live candidate moves
+- **Review hints** — on desktop the played move and candidates appear on the left. The curve,
+  key moves and move analysis are on the right. Turn hints off to move the analysis back to
+  the left. Narrow screens show the board and controls above the analysis.
+  At any replay position, request up to five live candidate moves
   with win rates and compare what you played against the engine's pick — no
   full-game analysis needed first. Uses the same continuous, visit-capped search;
   completed results are cached for up to 64 positions, isolated by engine,
   record version, board size and komi
 - **Try a move** — click an empty intersection in review, including an AI
   suggestion, to play the first move of a variation. An illegal move leaves the
-  current game intact. Starting a variation replaces the current game. You play
+  current game intact. If a game is in progress, save it before exploring. You play
   both sides without a clock, with the original board size and komi. Hints,
-  territory and undo remain available. Variations are never saved.
+  territory and undo remain available. Trials are saved separately and never added to Records.
 - **Scoring** — two consecutive passes start scoring in regular games. In a
   variation you can keep passing or playing, and use **Score** when ready.
   Red crosses mark dead stones. Click any stone to change its status and see the
@@ -262,7 +322,7 @@ Switching languages preserves the board size and position.
 ├── package.bat             Bundles frontend+backend+engines into dist-app/ (offline-ready)
 ├── backend/                Python package (uv-managed)
 │   ├── src/playgo/
-│   │   ├── rules.py        Go rules: legal moves, captures, positional superko,
+│   │   ├── rules.py        Go rules: legal moves, captures, superko (board and next player),
 │   │   │                   Chinese area scoring (数子法) — pure, fully unit-tested
 │   │   ├── game.py         Authoritative game state machine: turn order, per-player
 │   │   │                   clocks, byo-yomi periods, undo semantics, scoring flow
@@ -329,6 +389,20 @@ Switching languages preserves the board size and position.
 
 ### API surface
 
+`GET /api/state` and WS `state` events include `session` with the current revision, paused game
+summary, recovery indicator and save error. `session.trials` lists the most recent trial first.
+`session.trial_error` reports trial errors separately. Restore a trial via `POST /api/session/trial`
+with `id` and `revision`. Add `decision="suspend"` when pausing an active regular game.
+Send `revision` with `POST /api/game/suspend`,
+`/api/game/restore` or `/api/game/retry-save`. Conflicting new games, takeovers and restores
+return 409. Confirm with the original revision and an explicit decision. Resigning and confirming
+a score require the current `revision`. Takeover requires the `record_version` from the record
+detail and a valid move number. While `session.finishing` is true, the server prioritizes the
+pending result in `records/.pending-result`. The UI posts new games and takeovers to
+`/api/session/new` and `/api/session/takeover` with a mandatory revision. An older server
+cannot execute these requests. See the
+[recovery protocol](docs/engineering/game-state.md#恢复与并发).
+
 `GET /api/state` advertises `board_sizes`. Send an integer `size` of 9, 13 or 19
 to `POST /api/game/new`. Omitting it defaults to 19. Game snapshots, record lists
 and record details all include `size`.
@@ -341,7 +415,7 @@ after a pass, or `null` when unavailable. Each review position's `best` includes
 the pick's coordinates, win rate and lead. A pass has a `null` point.
 
 REST: `GET /api/state` · `POST /api/game/new|move|pass|resign|undo|dead-stones|confirm-score` ·
-`GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/review/analyze` ·
+`GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/records/cursor` · `POST /api/review/analyze` · `POST /api/review/practice` ·
 `GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves` (NDJSON) · `POST /api/hint/variation` (NDJSON) · `POST /api/review/takeover` ·
 `GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select`
 
@@ -374,9 +448,12 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
   takes the main model's best move. Missing human policies raise an explicit
   error, preserving the selected rank. Old API IDs `easy/medium/hard` migrate
   to `15k/1d/max` (a strategy migration, not a strength equivalence).
-  `ai_style=rank|human` selects Quick practice or Human style; default `rank`.
-  Quick practice requests the main network policy with 1 visit, with no Human SL
-  dependency. Unsupported combinations and missing policies fail explicitly.
+  Omitting `ai_style` or passing `auto` selects a mode based on the installed model.
+  Explicit `rank` selects Quick practice and `human` selects Human style.
+  Game snapshots and SGF names record the resolved mode.
+  With Human SL installed, run `uv run python scripts/check_ranks.py --rank 10k --pairs 6`
+  in `backend/` to compare both modes with colors reversed. The default comparison
+  measures the estimated score after 150 moves. It cannot establish final win rates or human ranks.
 - **Black-viewpoint contract**: the subprocess is started with
   `reportAnalysisWinratesAs=BLACK` (the same value the official config ships
   since v1.13), so every winrate, score lead and ownership value — for AI
@@ -495,12 +572,41 @@ cd backend && uv run pytest && uv run ruff check .
 cd frontend && npm test && npx tsc --noEmit
 ```
 
+### OpenSpec for contributors
+
+[OpenSpec](https://github.com/Fission-AI/OpenSpec) is optional for development. PlayGo runs independently of it.
+From the source repository root, run `openspec list` for active changes, `openspec list --specs` for documented
+capabilities, and `openspec validate --all --strict` to check both. In Codex, use `$openspec-explore` to investigate
+a requirement and `$openspec-propose` to draft a change. Before archiving, use `$openspec-verify-change <change-name>`
+to check the implementation and test coverage against the tasks, specs and design. Change documents use Simplified Chinese.
+
+Start with the task index in the source repository's `AGENTS.md` and read the relevant specifications in
+`openspec/specs/`. The engineering guides are in Chinese.
+
+- [Game state](docs/engineering/game-state.md) covers legal moves, clocks, scoring, undo and trial play.
+- [Records and review](docs/engineering/record-compatibility.md) covers imports, initial positions and review caches.
+- [AI analysis](docs/engineering/ai-analysis.md) covers hints, grading, variations and territory estimation.
+- [KataGo runtime](docs/engineering/katago-runtime.md) covers engine selection and fallback, package updates,
+  offline distribution and AI playing styles. See [rank calibration](docs/rank-calibration.md) for the comparison method.
+
+Check documentation on every change and update the affected files. Record behavior
+changes in the relevant specs, user-facing changes in both READMEs, and shared development rules or index
+changes in `AGENTS.md`. Keep implementation details in the relevant engineering guide.
+
 ## 📊 Project status
 
 All core flows are covered by automated tests (rules/ko/scoring/clocks) and
 were verified end-to-end in a real browser against the live engine:
 game → AI reply → hints → territory → undo → scoring → SGF save → review
 analysis. Each server instance holds one game at a time.
+
+**Upgrading.** Finish games held in memory by an older server before restarting it and refreshing
+the page. They cannot be converted automatically. Use a separate records directory per server.
+
+The [product assessment and proposals](docs/product/README.md) include
+[test results](docs/product/findings.md) and a [standalone review prototype](docs/product/review.html)
+in Chinese. Download the HTML file and open it locally to try the proposed exercises
+without affecting a live game.
 
 **UI languages**: Chinese and English — follows your browser language on first
 visit, switchable anytime from the header toggle (persisted).

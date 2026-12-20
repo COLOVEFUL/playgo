@@ -1,0 +1,807 @@
+"""在临时目录运行 PlayGo 真实前后端，验证未完局保护。用 npm run test:recovery 启动。"""
+
+# ruff: noqa: INP001
+
+import copy
+import hashlib
+import json
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import uvicorn
+from playwright.sync_api import expect, sync_playwright
+
+FRONTEND = Path(__file__).resolve().parents[1]
+
+
+@contextmanager
+def isolated_server(root):
+    # 设置模块按源码位置定位棋谱、日志、引擎和前端，复制源码即可让所有写入离开工作区。
+    package = root / "backend/src/playgo"
+    package.mkdir(parents=True)
+    for source in (FRONTEND.parent / "backend/src/playgo").glob("*.py"):
+        shutil.copyfile(source, package / source.name)
+    sys.path.insert(0, str(package.parent))
+    from playgo import settings  # noqa: PLC0415
+
+    assert settings.PROJECT_DIR.resolve() == root
+    subprocess.run(  # noqa: S603
+        [shutil.which("npm"), "run", "build", "--", "--outDir", str(settings.FRONTEND_DIST)],
+        cwd=FRONTEND,
+        check=True,
+    )
+    from playgo.main import app  # noqa: PLC0415
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
+        )
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started:
+                assert worker.is_alive()
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            yield url, settings.RECORDS_DIR
+        finally:
+            server.should_exit = True
+            worker.join(10)
+            assert not worker.is_alive()
+
+
+def menu(page, url):
+    page.set_default_timeout(6000)
+    page.goto(url, wait_until="networkidle")
+    expect(page.locator("#btn-recheck")).to_be_visible()
+
+
+def move_count(page, count):
+    expect(page.locator("#screen-play.active")).to_be_visible()
+    expect(page.locator("#movelist .n")).to_have_count(count)
+
+
+def dialog_navigation(a):
+    a.focus("#card-pvp")
+    a.keyboard.press("Enter")
+    a.wait_for_selector("#dlg-start")
+    assert a.evaluate("document.activeElement.closest('#dialog') !== null")
+    a.click("#preset-small")
+    expect(a.locator("#seg-size .on")).to_have_attribute("data-v", "9")
+    expect(a.locator("#seg-time .on")).to_have_attribute("data-v", "free")
+    a.keyboard.press("Escape")
+    expect(a.locator("#card-pvp")).to_be_focused()
+    for w, h in [(1093, 614), (390, 844)]:
+        a.set_viewport_size({"width": w, "height": h})
+        a.click("#card-new")
+        a.wait_for_selector("#dlg-start")
+        assert visible_dialog_focus(a)
+        a.keyboard.press("Escape")
+        expect(a.locator("#card-new")).to_be_focused()
+    a.set_viewport_size({"width": 1366, "height": 768})
+
+
+def two_tabs(ctx, url):
+    a, b = ctx.new_page(), ctx.new_page()
+    menu(a, url)
+    dialog_navigation(a)
+    a.click("#card-pvp")
+    a.click('#seg-size [data-v="9"]')
+    a.click('#seg-time [data-v="standard"]')
+    a.click("#dlg-start")
+    move_count(a, 0)
+    a.click("#play-canvas")
+    move_count(a, 1)
+    a.click("#btn-menu")
+    menu(b, url)
+    b.click("#card-resume")
+    move_count(b, 1)
+    original = ctx.request.get(url + "/api/state").json()["game"]
+    a.click("#card-pvp")
+    a.click('#seg-size [data-v="13"]')
+    a.click("#preset-last")
+    expect(a.locator("#seg-size .on")).to_have_attribute("data-v", "9")
+    a.click("#dlg-start")
+    expect(a.locator("#guard-return")).to_be_focused()
+    a.click("#guard-secondary")
+    expect(a.locator("#guard-cancel")).to_be_focused()
+    assert ctx.request.get(url + "/api/state").json()["game"]["id"] == original["id"]
+    b.click("#btn-pass")
+    move_count(b, 2)
+    a.click("#guard-confirm")
+    expect(a.locator("#toast")).to_contain_text("已变化")
+    expect(a.locator("#dlg-cancel")).to_be_focused()
+    now = ctx.request.get(url + "/api/state").json()["game"]
+    assert now["id"] == original["id"]
+    assert len(now["moves"]) == 2
+    a.click("#dlg-cancel")
+    a.click("#card-pvp")
+    a.click("#dlg-start")
+    expect(a.locator("#guard-return")).to_be_focused()
+    a.keyboard.press("Escape")
+    expect(a.locator("#dlg-cancel")).to_be_focused()
+    assert visible_dialog_focus(a)
+    a.click("#dlg-start")
+    a.dblclick("#guard-secondary")
+    assert ctx.request.get(url + "/api/state").json()["game"]["id"] == original["id"]
+    a.close()
+    print("通过：双标签冲突、默认焦点、二次确认与连点保护")
+    return b
+
+
+def visible_dialog_focus(page):
+    return page.evaluate("""() => {
+        const dialog = document.querySelector('#dialog');
+        const focus = document.activeElement;
+        const box = dialog.getBoundingClientRect();
+        const rect = focus.getBoundingClientRect();
+        return dialog.contains(focus) && rect.top >= box.top && rect.bottom <= box.bottom;
+    }""")
+
+
+def save_retry(page, folder):
+    save = folder / ".unfinished.json"
+    previous = save.read_bytes()
+    barrier = folder / ".unfinished.json.tmp"
+    barrier.mkdir()
+    try:
+        page.click("#btn-suspend")
+        expect(page.locator("#toast")).to_contain_text("未能保存")
+        page.click("#btn-undo")
+        move_count(page, 1)
+        expect(page.locator("#retry-save")).to_be_visible()
+        assert save.read_bytes() == previous
+    finally:
+        barrier.rmdir()
+    page.click("#retry-save")
+    expect(page.locator("#save-notice")).to_be_hidden()
+    assert len(json.loads(save.read_bytes())["moves"]) == 1
+    page.click("#btn-suspend")
+    page.click("#card-paused")
+    move_count(page, 1)
+    print("通过：写入故障、自动保存告警、重试与继续")
+
+
+def ordered_update(ctx, url, *, legacy):
+    state = ctx.request.get(url + "/api/state").json()
+    page = ctx.new_page()
+    sockets, held, sent = [], [], []
+    active = copy.deepcopy(state)
+    if legacy:
+        active.pop("session")
+
+    # Playwright 需要可设置属性的 Python 回调，不能直接使用 list.append。
+    def remember_socket(socket):
+        sockets.append(socket)
+
+    def hold_response(route):
+        held.append(route)
+
+    page.route_web_socket("**/ws", remember_socket)
+    page.route("**/api/state", lambda route: route.fulfill(json=active))
+    page.on(
+        "request",
+        lambda req: sent.append(req.url) if req.method == "POST" else None,
+    )
+    menu(page, url)
+    page.click("#card-resume")
+    page.route("**/api/state", hold_response, times=1)
+    with page.expect_request("**/api/state"):
+        page.click("#btn-menu")
+    page.wait_for_function("() => document.querySelector('#screen-menu.active') !== null")
+    assert len(held) == 1
+    # 等待旧查询确实渲染了引擎栏，避免在响应消费前断言钟面。
+    active["engine"]["engine"] = {"version": "delayed", "backend": "eigen", "model": "test"}
+    active["engine"]["available"] = True
+    if legacy:
+        # 新状态已通过 WS 发出，但之前的空盘查询尚未返回。
+        active["game"]["names"]["black"] = "Newer WS"
+        sockets[0].send(json.dumps({"type": "state", "game": active["game"]}))
+        expect(page.locator("#card-resume")).to_contain_text("Newer WS")
+        held[0].fulfill(json={**active, "game": None})
+        expect(page.locator(".eng-line")).to_contain_text("delayed")
+        # 即使额外的旧服务查询也返回空盘，仍不得发出开局请求。
+        active["game"] = None
+        page.click("#card-pvp")
+        page.click("#dlg-start")
+        expect(page.locator("#toast")).to_contain_text("旧版服务")
+        expect(page.locator("#card-resume")).to_be_visible()
+        assert not sent
+    else:
+        clocks = copy.deepcopy(active["game"]["clocks"])
+        clocks["2"]["display"] = 1617
+        sockets[0].send(
+            json.dumps(
+                {
+                    "type": "clocks",
+                    "clocks": clocks,
+                    "revision": active["session"]["revision"],
+                    "to_play": 2,
+                    "status": "playing",
+                }
+            )
+        )
+        expect(page.locator(".resume-time")).to_contain_text("26:57")
+        held[0].fulfill(json=active)
+        expect(page.locator(".eng-line")).to_contain_text("delayed")
+        expect(page.locator(".resume-time")).to_contain_text("26:57")
+    page.close()
+    print("通过：旧服务拦截" if legacy else "通过：菜单时钟乱序")
+
+
+def analysis_accuracy(ctx, url):
+    view = ctx.request.get(url + "/api/state").json()
+    page = ctx.new_page()
+    sockets = []
+
+    def connect(ws):
+        sockets.append(ws)
+
+    page.route_web_socket("**/ws", connect)
+    page.route("**/api/state", lambda route: route.fulfill(json=view))
+    page.route(
+        "**/api/game/territory",
+        lambda route: route.fulfill(
+            json={
+                "move_count": 1,
+                "visits": 120,
+                "winrate_black": 0.625,
+                "score_lead_black": 2,
+                "ownership": [0] * 81,
+            }
+        ),
+    )
+    menu(page, url)
+    page.click("#card-resume")
+    expect(page.locator("#wr-lead")).to_have_text("本手未分析")
+    expect(page.locator("#wr-b")).to_have_text("—")
+    page.click("#btn-terr")
+    expect(page.locator("#wr-b")).to_have_text("62.5%")
+    page.click("#btn-terr")
+    # 在后续分析尚未到达时切换语言，已显示的候选和上手应立即重绘。
+    page.evaluate(r"""() => {
+      const fetchOriginal = window.fetch;
+      window.fetch = (path, init) => {
+        if (path === '/api/game/hint/stream') {
+          const data = {move_count:1, to_play:2, visits:900, thinking:true, budget_visits:1000,
+            winrate_black:0.77, score_lead_black:3, recommend_pass:false, ai_visits:1,
+            moves:[{point:0, order:0, winrate_black:0.72, score_lead_black:2}]};
+          return Promise.resolve(new Response(new ReadableStream({start(c) {
+            c.enqueue(new TextEncoder().encode(JSON.stringify(data)+'\n'));
+            init.signal.addEventListener('abort', () => c.close());
+          }})));
+        }
+        if (path.includes('previous=true')) return Promise.resolve(Response.json(null));
+        return fetchOriginal(path, init);
+      }
+    }""")
+    page.click("#btn-hint")
+    expect(page.locator("#hint-sec .hint-row:visible")).to_have_count(1)
+    page.click("#nav-lang")
+    expect(page.locator("#hint-sec .hint-row:visible")).to_have_count(1)
+    expect(page.locator("#hint-sec .previous-row")).to_contain_text("Black")
+    page.click("#nav-lang")
+    page.click("#btn-hint")
+    game = view["game"]
+    game["moves"].append({"n": 2, "point": None, "color": 2, "captured": [], "clock_left": 90})
+    game.update(to_play=1, last_move=None)
+
+    def send():
+        sockets[0].send(json.dumps({"type": "state", **view}))
+
+    send()
+    expect(page.locator("#wr-b")).to_have_text("—")
+    expect(page.locator("#wr-lead")).to_have_text("本手未分析")
+    game.update(
+        status="scoring",
+        komi=7.5,
+        score_preview={
+            "black_area": 184,
+            "white_area": 184.5,
+            "margin": 0.5,
+            "winner": 2,
+            "ownership": [0] * 81,
+        },
+    )
+    send()
+    expect(page.locator("#score-panel")).to_contain_text("白胜 0.5 目")
+    expect(page.locator("#score-panel")).to_contain_text("177")
+    game.update(status="ended", result={"winner": 2, "margin": 0.5, "reason": "score"})
+    send()
+    expect(page.locator("#overlay")).to_contain_text("白胜 0.5 目")
+    expect(page.locator("#overlay")).to_contain_text("184.5")
+    page.close()
+    print("通过：未分析、换手清空、盘面贴目与半目终局")
+
+
+def practice_cache(record, total, picks, *, rates=None, model="test"):
+    version = hashlib.sha256(record.read_bytes()).hexdigest()
+    positions = [
+        {
+            "n": i,
+            "winrate_black": (rates or {}).get(i, 0.5),
+            "score_lead_black": 0,
+            "ownership": [0] * 81,
+            "best": picks.get(i + 1),
+        }
+        for i in range(total + 1)
+    ]
+    cache = record.with_suffix(".analysis.json")
+    cache.write_text(
+        json.dumps(
+            {
+                "file": record.name,
+                "record_version": version,
+                "opening": None,
+                "visits": 160,
+                "model": model,
+                "backend": "eigen",
+                "pick_version": 2,
+                "perspective": "black",
+                "positions": positions,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cache
+
+
+def practice_order(ctx, url, folder):
+    record = folder / "order.sgf"
+    record.write_bytes(b"(;SZ[9];B[dd];W[ee];B[ff];W[cc];B[gg];W[gc];B[db];W[ed];B[bd];W[be])")
+    # 损目排名为 9、2、10、1。精选仍取前三手，练习时按原谱顺序。
+    picks = {
+        n: {"point": i, "winrate_black": 0.5, "score_lead_black": lead}
+        for i, (n, lead) in enumerate([(1, 3), (2, -7), (9, 9), (10, -5)])
+    }
+    practice_cache(
+        record,
+        10,
+        picks,
+        rates={1: 0.55, 2: 0.52, 8: 0.58},
+        model="kata1-tf3-b11c768-s12802M-d6703M.bin.gz",
+    )
+    page = ctx.new_page()
+    menu(page, url)
+    page.click("#card-records")
+    page.click('[data-f="order.sgf"]')
+    rows = page.locator(".key-list [data-n]")
+    expect(rows).to_have_count(3)
+    assert rows.evaluate_all("rows => rows.map(row => +row.dataset.n)") == [2, 9, 10]
+    expect(rows.nth(0).locator(".key-delta")).to_have_text("+3.0")
+    expect(rows.nth(0).locator("b")).to_have_text("−7.0目")
+    expect(rows.nth(1).locator(".key-delta")).to_have_text("−8.0")
+    expect(page.locator("#rv-analysis-source")).to_contain_text("KataGo TF3")
+    expect(page.locator("#screen-review")).not_to_contain_text(".bin.gz")
+    page.click('.key-list [data-n="9"]')
+    page.click("#practice-reveal")
+    expect(page.locator(".compare-list .key-delta").first).to_contain_text("−8.0")
+    expect(page.locator(".practice-content")).not_to_contain_text(".bin.gz")
+    page.click("#practice-reset")
+    expect(page.locator("#practice-title")).to_contain_text("第 9 手")
+    page.click("#practice-reveal")
+    page.click("#practice-next")
+    expect(page.locator("#practice-title")).to_contain_text("第 10 手")
+    page.click("#practice-reveal")
+    expect(page.locator("#practice-next")).to_be_disabled()
+    page.click("#practice-back")
+    expect(page.locator("#rv-label")).to_have_text("10 / 10")
+    page.click("#key-all")
+    assert rows.evaluate_all("rows => rows.map(row => +row.dataset.n)") == [1, 2, 9, 10]
+    expect(rows.nth(1).locator(".key-delta")).to_have_text("+3.0")
+    page.click("#key-all")
+    review_panes(page)
+    page.close()
+    print("通过：精选和全部关键手按手数升序，下一题向后，重试及返回定位正确")
+
+
+def review_panes(page):
+    # 真实前后端，推荐流固定为五个候选，确保两栏在最长的常规状态下都能读全。
+    hint = {
+        "move_count": 9,
+        "to_play": 2,
+        "winrate_black": 0.5,
+        "score_lead_black": 0,
+        "visits": 800,
+        "budget_visits": 100000,
+        "ai_visits": 160,
+        "thinking": False,
+        "recommend_pass": False,
+        "ownership": [0] * 81,
+        "moves": [
+            {"point": i, "order": i, "winrate_black": 0.5 + i * 0.02, "score_lead_black": i}
+            for i in range(5)
+        ],
+    }
+    page.route(
+        "**/api/review/hint/stream*",
+        lambda r: r.fulfill(content_type="application/x-ndjson", body=json.dumps(hint) + "\n"),
+    )
+    page.click("#rv-prev")
+    expect(page.locator("#rv-label")).to_have_text("9 / 10")
+    board = page.locator("#rv-canvas")
+    before = board.bounding_box()
+    page.click("#rv-hint")
+    expect(page.locator("#rv-hint-sec .hint-row:visible")).to_have_count(5)
+    assert before == board.bounding_box()
+    for retry in ("重试整盘分析", "Retry full analysis"):
+        expect(page.locator(".review-live .played-row")).to_be_visible()
+        expect(page.locator(".review-side #rv-moveinfo")).to_be_visible()
+        assert page.locator(".review-pane").evaluate_all(
+            "panes => panes.length === 2 && panes.every(p => p.scrollHeight <= p.clientHeight + 1)"
+        )
+        expect(page.locator(".analysis-tools details")).to_have_count(0)
+        # 隔离服务无引擎，直接检查失败状态和携带原谱版本的强制重算。
+        redo = page.get_by_role("button", name=retry, exact=True)
+        expect(redo).to_be_visible()
+        with page.expect_request("**/api/review/analyze") as pending:
+            redo.press("Enter")
+        body = pending.value.post_data_json
+        assert body["force"] is True
+        assert body["file"] == "order.sgf"
+        assert body["record_version"]
+        expect(redo).to_be_visible()
+        page.click("#nav-lang")
+    print("通过：双栏、五个候选、落子方胜率变化、模型名称和双语重试")
+
+
+def practice_review(ctx, url, folder):
+    record = folder / "exercise.sgf"
+    record.write_bytes(b"(;SZ[9]KM[7.5]CP[PlayGo]PGHC[W];B[dd];W[ee])")
+    cache = practice_cache(
+        record, 2, {2: {"point": 0, "winrate_black": 0.3, "score_lead_black": -8}}
+    )
+    files = (record, cache, folder / ".unfinished.json")
+    before = [p.read_bytes() for p in files]
+    page = ctx.new_page()
+    menu(page, url)
+    page.click("#card-records")
+    page.click('[data-f="exercise.sgf"]')
+    expect(page.locator('#rv-keys [data-side="2"]')).to_have_attribute("aria-pressed", "true")
+    page.click('.key-list [data-n="2"]')
+    expect(page.locator(".compare-list")).to_have_count(0)
+    board = page.locator("#practice-canvas")
+    size = board.bounding_box()["width"]
+    board.click(position={"x": size / 10, "y": size / 10})
+    expect(page.locator(".compare-list")).to_contain_text("命中一选")
+    expect(page.locator(".compare-list .key-delta")).to_have_count(3)
+    # 同参数重算后不能把新一选作为旧题的第一手。
+    changed = json.loads(before[1])
+    changed["positions"][1]["best"]["point"] = 2
+    cache.write_text(json.dumps(changed), encoding="utf-8")
+    try:
+        page.click('[data-line="top"]')
+        expect(page.locator("#practice-note")).to_contain_text("请返回原谱重新选题")
+        expect(page.locator("#practice-steps")).to_be_hidden()
+        expect(page.locator(".compare-list")).to_contain_text("A9")
+    finally:
+        cache.write_bytes(before[1])
+    page.click("#practice-reset")
+    page.click("#practice-pass")
+    expect(page.locator("#practice-note")).to_contain_text("未评分")
+    expect(page.locator(".compare-list .key-delta")).to_have_count(2)
+    page.click("#practice-back")
+    expect(page.locator("#rv-label")).to_have_text("2 / 2")
+    assert [p.read_bytes() for p in files] == before
+    with page.expect_response("**/api/records/cursor") as cursor:
+        page.click("#rv-back")
+    assert cursor.value.json()["ok"]
+    page.click("#nav-home")
+    expect(page.locator(".recent-game").first).to_contain_text("上次看到第 2 手")
+    page.locator(".recent-game").first.click()
+    expect(page.locator("#rv-label")).to_have_text("2 / 2")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function(
+        """() => {
+            const box = document.querySelector('#rv-canvas').getBoundingClientRect();
+            const bar = document.querySelector('.review-bar').getBoundingClientRect();
+            return box.width > 300 && box.right <= innerWidth && box.bottom <= bar.top + 1;
+        }"""
+    )
+    resume_replaced_record(page, record)
+    page.close()
+    print("通过：按执色选题、重算、重试隔离、同名换谱、旧游标与删除源谱")
+
+
+def resume_replaced_record(page, record):
+    # 仅路径相同不能沿用旧位置，刷新标签页也要验证版本。
+    page.click("#rv-back")
+    record.write_bytes(b"(;SZ[9]PB[Changed];B[aa];W[cc])")
+    page.click("#card-resume-review")
+    expect(page.locator("#rv-black")).to_have_text("Changed")
+    expect(page.locator("#rv-label")).to_have_text("0 / 2")
+    page.click("#rv-next")
+    page.click("#rv-back")
+    record.write_bytes(b"(;SZ[9]PB[Updated];B[aa];W[cc])")
+    page.reload(wait_until="networkidle")
+    page.click("#card-resume-review")
+    expect(page.locator("#rv-black")).to_have_text("Updated")
+    expect(page.locator("#rv-label")).to_have_text("0 / 2")
+    page.click("#rv-next")
+    page.click("#rv-back")
+    page.evaluate("""() => {
+        const cursor = JSON.parse(sessionStorage.getItem('playgo.review'));
+        delete cursor.version;
+        sessionStorage.setItem('playgo.review', JSON.stringify(cursor));
+    }""")
+    page.reload(wait_until="networkidle")
+    page.click("#card-resume-review")
+    expect(page.locator("#rv-label")).to_have_text("0 / 2")
+    page.click("#rv-back")
+    record.unlink()
+    page.click("#card-resume-review")
+    expect(page.locator("#screen-menu.active")).to_be_visible()
+    expect(page.locator("#card-resume-review")).to_be_hidden()
+
+
+def terminal_retry(page, folder):
+    obstacle = folder / datetime.now().strftime("%Y-%m-%d")
+    obstacle.write_bytes(b"busy")
+    try:
+        page.click("#btn-resign")
+        page.click("#dlg-yes")
+        page.click("#dlg-menu2")
+        expect(page.locator("#save-notice")).to_contain_text("终局存档")
+        expect(page.locator("#dlg-review")).to_have_count(0)
+        page.click("#card-pvp")
+        page.click("#dlg-start")
+        expect(page.locator("#toast")).to_contain_text("终局存档")
+        page.click("#dlg-cancel")
+        assert (folder / ".pending-result").exists()
+        assert (folder / ".unfinished.json").exists()
+    finally:
+        obstacle.unlink()
+    page.click("#retry-save")
+    expect(page.locator("#save-notice")).to_be_hidden()
+    assert not (folder / ".pending-result").exists()
+    assert not (folder / ".unfinished.json").exists()
+    assert len(list(folder.glob("*/*.sgf"))) == 1
+    page.click("#card-pvp")
+    page.click("#dlg-start")
+    move_count(page, 0)
+    page.click("#btn-resign")
+    page.click("#dlg-yes")
+    page.click("#dlg-review")
+    expect(page.locator("#screen-review.active")).to_be_visible()
+    expect(page.locator("#rv-label")).to_have_text("0 / 0")
+    print("通过：终局失败阻止开局，重试只生成一份棋谱")
+
+
+def trial_source(ctx, url, folder):
+    # 新标签没有原标签的 sessionStorage，只能依靠试下快照核对来源。
+    record = folder / "trial.sgf"
+    record.write_bytes(b"(;SZ[9]PB[Original];B[aa];W[dd];B[bb])")
+    version = hashlib.sha256(record.read_bytes()).hexdigest()
+
+    def state():
+        return ctx.request.get(url + "/api/state").json()
+
+    def resume():
+        tab = ctx.new_page()
+        menu(tab, url)
+        assert tab.evaluate("sessionStorage.getItem('playgo.review')") is None
+        tab.click("#card-resume-review")
+        return tab
+
+    result = ctx.request.post(
+        url + "/api/session/takeover",
+        data={
+            "revision": state()["session"]["revision"],
+            "file": record.name,
+            "record_version": version,
+            "moves": 2,
+        },
+    )
+    assert result.ok
+    trial = state()["game"]
+    assert trial["review_source"]["version"] == version
+    tab = resume()
+    expect(tab.locator("#rv-label")).to_have_text("2 / 3")
+    tab.close()
+    record.write_bytes(b"(;SZ[9]PB[Replacement];B[cc];W[ee];B[ff])")
+    tab = resume()
+    expect(tab.locator("#rv-black")).to_have_text("Replacement")
+    expect(tab.locator("#rv-label")).to_have_text("0 / 3")
+    tab.close()
+    record.unlink()
+    tab = resume()
+    expect(tab.locator("#toast")).to_contain_text("棋谱不存在")
+    expect(tab.locator("#screen-menu.active")).to_be_visible()
+    expect(tab.locator("#card-resume-review")).to_be_hidden()
+    current = state()["game"]
+    assert current["id"] == trial["id"]
+    assert current["moves"] == trial["moves"]
+    tab.close()
+    print("通过：新标签页从试下返回原谱，换谱归零，删除不影响试下")
+
+
+def trial_start(page, current, folder):
+    # 上一组留下了一盘原谱已删除的试下。只有试下时开正式棋不再需要放弃确认。
+    first = current()["game"]["id"]
+    expect(page.locator("#card-previous-trial")).to_be_hidden()
+    page.click("#card-pvp")
+    page.click("#preset-small")
+    page.click("#dlg-start")
+    move_count(page, 0)
+    page.click("#btn-pass")
+    move_count(page, 1)
+    formal = current()["game"]["id"]
+    page.click("#btn-menu")
+    page.set_input_files(
+        "#home-file",
+        {
+            "name": "rotate.sgf",
+            "mimeType": "application/x-go-sgf",
+            "buffer": b"(;SZ[9]PB[Test]PW[Trial];B[ee];W[ff];B[dd])",
+        },
+    )
+    expect(page.locator("#rv-label")).to_have_text("0 / 3")
+    page.click("#rv-next")
+    page.click("#rv-takeover")
+    expect(page.locator("#guard-return")).to_be_focused()
+    page.click("#guard-secondary")
+    move_count(page, 1)
+    paused = (folder / ".unfinished.json").read_bytes()
+    second = current()["game"]["id"]
+    page.click("#btn-pass")
+    move_count(page, 2)
+    return first, formal, paused, second
+
+
+def trial_rotation(ctx, url, folder):
+    page = ctx.new_page()
+    menu(page, url)
+
+    def current():
+        return ctx.request.get(url + "/api/state").json()
+
+    first, formal, paused, second = trial_start(page, current, folder)
+    page.click("#btn-review")
+    expect(page.locator("#rv-label")).to_have_text("1 / 3")
+    page.click("#rv-next")
+    canvas = page.locator("#rv-canvas")
+    edge = canvas.bounding_box()["width"] / 10
+    canvas.click(position={"x": edge, "y": edge})
+    move_count(page, 3)
+    expect(page.locator("#session-guard")).to_have_count(0)
+    latest = current()["game"]
+    assert latest["moves"][-1]["point"] == 0
+    expect(page.locator("#btn-previous-trial")).to_have_attribute(
+        "title", re.compile("末手 停一手")
+    )
+    assert first not in (folder / ".trials.json").read_text(encoding="utf-8")
+    page.click("#btn-previous-trial")
+    move_count(page, 2)
+    expect(page.locator("#btn-previous-trial")).to_have_attribute("title", re.compile("末手 A9"))
+    assert current()["game"]["id"] == second
+    page.click("#btn-review")
+    expect(page.locator("#rv-label")).to_have_text("1 / 3")
+    # 同一原谱上再次用按钮接管，旧的第三盘也应淘汰。
+    page.click("#rv-takeover")
+    move_count(page, 1)
+    assert [t["id"] for t in current()["session"]["trials"]] == [current()["game"]["id"], second]
+    assert (folder / ".unfinished.json").read_bytes() == paused
+    trial_save_retry(page, folder)
+    trial_menu(page, current, formal, second)
+    trial_end_save_retry(page, folder)
+    page.close()
+
+
+def trial_menu(page, current, formal, second):
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#nav-lang")
+    expect(page.locator("#btn-previous-trial")).to_have_text("Previous trial")
+    page.click("#btn-menu")
+    for entry in ["card-paused", "card-resume", "card-previous-trial", "card-resume-review"]:
+        expect(page.locator("#" + entry)).to_be_visible()
+    expect(page.locator("#card-previous-trial")).to_contain_text("Test vs Trial")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.click("#card-previous-trial")
+    move_count(page, 2)
+    assert current()["game"]["id"] == second
+    page.click("#btn-menu")
+    page.click("#card-paused")
+    move_count(page, 1)
+    assert current()["game"]["id"] == formal
+    page.click("#btn-menu")
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#card-current-trial")).to_be_visible()
+    page.click("#card-previous-trial")
+    expect(page.locator("#guard-return")).to_be_focused()
+    page.keyboard.press("Escape")
+    assert current()["game"]["id"] == formal
+    print("通过：连续试下、按钮和落子接管、两盘轮换、窄窗双语入口、正式棋保护")
+
+
+def trial_end_save_retry(page, folder):
+    page.click("#nav-lang")
+    page.click("#card-previous-trial")
+    page.click("#guard-secondary")
+    move_count(page, 2)
+    barrier = folder / ".trials.json.tmp"
+    barrier.mkdir()
+    try:
+        page.click("#btn-pass")
+        move_count(page, 3)
+        expect(page.locator("#save-notice")).to_contain_text("试下保存失败")
+        page.click("#btn-resign")
+        page.click("#dlg-yes")
+        page.click("#dlg-close")
+        page.click("#btn-menu")
+        summary = page.locator("#card-current-trial")
+        expect(summary).to_contain_text("已下 3 手")
+        expect(summary).to_contain_text("末手 停一手")
+        expect(summary).to_contain_text("已结束")
+    finally:
+        barrier.rmdir()
+    page.click("#retry-save")
+    expect(page.locator("#save-notice")).to_be_hidden()
+    saved = json.loads((folder / ".trials.json").read_bytes())["games"][0]
+    assert saved["status"] == "ended"
+    assert len(saved["moves"]) == 3
+    print("通过：试下终局保存受阻时显示实际手数和结果，重试后持久化")
+
+
+def trial_save_retry(page, folder):
+    barrier = folder / ".trials.json.tmp"
+    saved = folder / ".trials.json"
+    previous = saved.read_bytes()
+    barrier.mkdir()
+    try:
+        page.click("#btn-pass")
+        expect(page.locator("#save-notice")).to_contain_text("试下保存失败")
+        page.click("#btn-previous-trial")
+        expect(page.locator("#toast")).to_contain_text("试下保存失败")
+        assert saved.read_bytes() == previous
+    finally:
+        barrier.rmdir()
+    page.click("#retry-save")
+    expect(page.locator("#save-notice")).to_be_hidden()
+    assert len(json.loads(saved.read_bytes())["games"][0]["moves"]) == 2
+    print("通过：试下写入失败保留两盘，允许原地重试")
+
+
+def main():
+    with (
+        TemporaryDirectory(prefix="playgo-ui-") as tmp,
+        isolated_server(Path(tmp).resolve()) as server,
+    ):
+        url, folder = server
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            errors = []
+            try:
+                ctx = browser.new_context(locale="zh-CN", viewport={"width": 1366, "height": 768})
+                ctx.on(
+                    "page", lambda page: page.on("pageerror", lambda err: errors.append(str(err)))
+                )
+                page = two_tabs(ctx, url)
+                save_retry(page, folder)
+                analysis_accuracy(ctx, url)
+                practice_review(ctx, url, folder)
+                practice_order(ctx, url, folder)
+                ordered_update(ctx, url, legacy=False)
+                ordered_update(ctx, url, legacy=True)
+                terminal_retry(page, folder)
+                trial_source(ctx, url, folder)
+                trial_rotation(ctx, url, folder)
+                ctx.close()
+                assert not errors, errors
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    main()

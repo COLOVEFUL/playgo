@@ -7,6 +7,12 @@
 段级位不可用时明确报错，不得静默替换为最强 AI。
 快速练习不可用等级：game.quick_rank_unavailable；主网策略异常：engine.policy_missing。
 变化图的来源对局或手数已失效时返回 variation.stale。
+未完局冲突 game.conflict、过期操作 game.stale。恢复记录错误 recovery.invalid / save_failed。
+待存终局阻止交接 recovery.result_pending，终局记录无效 recovery.result_invalid。
+试下记录错误 trial.invalid / trial.save_failed，与正式棋的写入错误分开处理。
+接管的棋谱版本或手数失效 record.stale。
+复盘练习的分析依据失效 practice.unavailable。
+复盘新结果未通过校验 review.invalid_result。
 下载长度、SHA-256 或解压内容异常返回 download.integrity，拒绝启用该文件。
 """
 

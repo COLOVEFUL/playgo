@@ -6,7 +6,7 @@ import {
 } from "./hint-style";
 import { errText, t } from "./i18n";
 import { coordName, toast } from "./main";
-import { assessMove, type Assessment } from "./move-grade";
+import { assessMove, topPick, type Assessment } from "./move-grade";
 import type { PlayedMove, PositionHints, VariationMove } from "./types";
 
 function readChoice(key: string, options: number[]): number {
@@ -25,7 +25,7 @@ let recent = readChoice("playgo.recent", [1, 2, 5]);
 let limit = readChoice("playgo.replies", [10, 20]);
 
 function choices(values: number[], key: string, label: string): string {
-  return `<div class="move-choices" role="group" aria-label="${label}">${values.map(n =>
+  return `<div class="move-choices" role="group" aria-label="${label}" title="${label}">${values.map(n =>
     `<button data-${key}="${n}">${t("board.count", { n })}</button>`).join("")}</div>`;
 }
 
@@ -87,6 +87,7 @@ export class HintPanel {
           <span class="hint-rate"></span><span class="hint-delta"></span>
         </div>
         <div class="hint-baseline" hidden></div>
+        <div class="hint-basis"></div>
         ${prefix ? `<button class="hint-item hint-choice played-row" hidden aria-pressed="false">
           <b>${t("played.mark")}</b><span class="hint-coordinate"></span><span class="hint-grade"></span>
           <span class="played-name"></span>
@@ -202,16 +203,29 @@ export class HintPanel {
     const move = hint?.played;
     row.hidden = !move;
     if (!hint || !move) return;
-    const overlap = hint.recommend_pass ? -1 : hint.moves.findIndex(m => m.point === move.point);
+    const overlap = hint.recommend_pass || move.color !== hint.to_play ? -1 : hint.moves.findIndex(m => m.point === move.point);
     displayGrade(row, assessMove(hint, move, move.point, move.color));
     const coord = move.point === null ? t("rv.pass_move") : coordName(move.point, this.board.size);
     row.querySelector(".hint-coordinate")!.textContent = coord;
-    row.querySelector(".played-name")!.textContent = t("played.name", { n: move.n })
+    row.querySelector(".played-name")!.textContent = t("played.name", { n: move.n, color: t(move.color === 1 ? "stone.black" : "stone.white") })
       + (overlap < 0 ? "" : ` · ${HINT_LETTERS[overlap]}`);
     row.querySelector(".hint-rate")!.textContent = playedRate(move);
     displayChange(row, hint.winrate_black, move.winrate_black, move.color);
     row.title = playedTitle(move, hint);
     if (row.matches(":hover")) this.emphasize("played");
+  }
+
+  private showBasis(hint: DisplayHints | null): void {
+    const basis = this.section.querySelector(".hint-basis")!;
+    if (!hint) { basis.textContent = ""; return; }
+    const before = hint.previous?.before;
+    const previous = before && typeof before !== "string" && hint.previous
+      ? assessMove(before, hint, hint.previous.point, hint.previous.color) : null;
+    const pick = topPick(hint);
+    const full = Number.isFinite(pick?.winrate_black) && Number.isFinite(pick?.score_lead_black);
+    basis.textContent = t(full ? "hint.basis" : "hint.basis_before")
+      + (previous && previous.againstPick !== full
+        ? " · " + t(previous.againstPick ? "hint.prior_pick" : "hint.fallback") : "");
   }
 
   update(hint: DisplayHints | null, message = "", busy = false): void {
@@ -229,6 +243,7 @@ export class HintPanel {
         this.snapshot.played = { ...played, winrate_black, score_lead_black, failed };
         this.showPlayed(this.snapshot);
       }
+      this.showBasis(this.snapshot);
       this.onDisplay?.(this.snapshot);
       return;
     }
@@ -237,7 +252,8 @@ export class HintPanel {
     this.section.setAttribute("aria-busy", String(hint?.thinking ?? busy));
     const color = t(hint?.to_play === 1 ? "stone.black" : "stone.white");
     this.side.hidden = !hint;
-    this.side.textContent = hint ? t("hint.rate", { color, rate: rateText(hint.winrate_black, hint.to_play) }) : "";
+    this.side.textContent = hint ? t("hint.rate", { color, n: hint.move_count + 1, rate: rateText(hint.winrate_black, hint.to_play) }) : "";
+    this.showBasis(hint);
     const moves = hint && !hint.recommend_pass ? hint.moves.slice(0, MAX_HINTS) : [];
     this.showPrevious(hint);
     this.showPlayed(hint);

@@ -1,6 +1,9 @@
 /** 入口：页面骨架、简单路由、共享 UI 工具、语言切换编排。 */
 
 import "./style.css";
+import "./practice.css";
+import "./layout.css";
+import { icon } from "./icons";
 import { api, connectWs, onWs } from "./api";
 import { initLang, lang, onLangChange, setLang, t } from "./i18n";
 import type { EngineStatus, WsEvent } from "./types";
@@ -15,16 +18,17 @@ initLang();
 const app = document.getElementById("app")!;
 app.innerHTML = `
   <header>
-    <div class="logo" id="nav-home"><span class="badge">弈</span><span class="name">PLAYGO</span><span class="sub">${t("app.tagline")}</span></div>
+    <button class="logo" id="nav-home"><span class="badge">弈</span><span class="name">PlayGo</span><span class="sub">${t("app.tagline")}</span></button>
     <div class="spacer"></div>
     <span class="mode-chip" id="top-chip" style="display:none"></span>
     <button class="icon-btn" id="nav-lang" title="${t("app.lang_tip")}">EN</button>
-    <button class="icon-btn" id="nav-records" title="${t("app.records_tip")}">📖</button>
+    <button class="icon-btn" id="nav-records" title="${t("app.records_tip")}">${icon("records")}</button>
   </header>
+  <div id="save-notice" role="alert" hidden><span></span><button class="btn" id="retry-save"></button></div>
   <section class="screen" id="screen-menu"></section>
   <section class="screen" id="screen-play"></section>
   <section class="screen" id="screen-review"></section>
-  <div class="overlay" id="overlay"><div class="dialog" id="dialog"></div></div>
+  <div class="overlay" id="overlay"><div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1"></div></div>
   <div id="toast"></div>
 `;
 
@@ -47,15 +51,45 @@ export function toast(msg: string, isError = false): void {
   toastTimer = window.setTimeout(() => (el.className = ""), isError ? 4200 : 2400);
 }
 
+let restoreFocus: HTMLElement | null = null;
 export function showDialog(html: string): HTMLElement {
+  if (!document.getElementById("overlay")!.classList.contains("show")) {
+    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   document.getElementById("overlay")!.classList.add("show");
   const d = document.getElementById("dialog")!;
   d.innerHTML = html;
+  const title = d.querySelector("h2");
+  if (title) title.id = "dialog-title";
+  d.scrollTop = 0;
+  // 长开局窗优先聚焦顶部的可用预设，旧服务无预设时聚焦标题。认输仍默认取消。
+  const preset = d.querySelector<HTMLButtonElement>("#preset-small");
+  if (title) title.tabIndex = -1;
+  const first = preset ? (preset.disabled ? title : preset)
+    : d.querySelector<HTMLElement>("#dlg-cancel, [autofocus], #dlg-review, #dlg-close");
+  (first ?? d).focus();
   return d;
 }
 export function closeDialog(): void {
   document.getElementById("overlay")!.classList.remove("show");
+  if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
+  restoreFocus = null;
 }
+
+document.addEventListener("keydown", event => {
+  const dialog = document.querySelector<HTMLElement>("#overlay.show #dialog");
+  if (!dialog || document.querySelector("dialog[open]")) return;
+  event.stopPropagation();
+  if (event.key === "Escape") { event.preventDefault(); closeDialog(); }
+  if (event.key !== "Tab") return;
+  const items = [...dialog.querySelectorAll<HTMLElement>("button, input, select, summary")]
+    .filter(e => !e.matches(":disabled") && e.getClientRects().length);
+  const i = items.indexOf(document.activeElement as HTMLElement);
+  if (i < 0 || (event.shiftKey ? i === 0 : i === items.length - 1)) {
+    event.preventDefault();
+    items[event.shiftKey ? items.length - 1 : 0]?.focus();
+  }
+}, true);
 
 /** 外部棋谱的姓名/结果只显示为文字，不能成为HTML标签或属性。 */
 export function escapeHtml(text: string): string {
@@ -136,7 +170,7 @@ onWs((ev: WsEvent) => {
       break;
   }
   onGameEvent(ev);
-  if (ev.type === "state") refreshResume();
+  if (ev.type === "state" || ev.type === "clocks") refreshResume();
 });
 
 // 初始拉取（成功后刷新菜单，启动早期没赶上预热广播时引擎面板也能渲染）

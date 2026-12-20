@@ -9,12 +9,126 @@ const vite = await createServer({
   optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
+const { trimTrend, acceptPoint, curvePoints, scoreParts } = await vite.ssrLoadModule("/src/analysis-view.ts");
+const { keyMoves, keyMoveChange } = await vite.ssrLoadModule("/src/key-moves.ts");
+const { bus } = await vite.ssrLoadModule("/src/api.ts");
+
+test("关键手按严重程度精选，精选和全部按手数升序，缺失数据不出题", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const html = await readFile(new URL("../../docs/product/review.html", import.meta.url), "utf8");
+  const sample = JSON.parse(html.match(/const sample = (\{.*\});/)[1]);
+  const record = { file: "sample.sgf", size: 19, record_version: "v",
+    moves: sample.moves.map((point, i) => ({ color: 1 + i % 2, point })) };
+  const data = { file: record.file, record_version: "v", perspective:"black", pick_version:2,
+    model:"test", backend:"eigen", visits:160, positions: [] };
+  for (const c of sample.cases) {
+    const sign = c.side === 1 ? 1 : -1;
+    const wr = percent => c.side === 1 ? percent/100 : 1-percent/100;
+    data.positions[c.n-1] = { n:c.n-1, ...estimate(.5,0),
+      best: { point:c.top[0][0], ...estimate(wr(c.best), sign*c.loss) } };
+    data.positions[c.n] = { n:c.n, ...estimate(wr(c.actual),0) };
+  }
+  const numbers = (side, all = false, analysis = data) => keyMoves(record, analysis, side, all).map(m => m.n);
+  assert.deepEqual(numbers(1), [9, 35, 59]);
+  assert.deepEqual(numbers(2), [14, 22, 44]);
+  assert.deepEqual(numbers(0), [14, 22, 35]);
+  assert.deepEqual(numbers(0, true), [9, 14, 22, 35, 44, 59]);
+  assert.deepEqual(numbers(0, false, { ...data, positions: data.positions.slice(0, 23) }), [9, 14, 22]);
+  assert.deepEqual(keyMoves(record,{...data,pick_version:1},1), []);
+  for (const field of ["model", "backend"]) {
+    for (const bad of [123, true, {}, "  ", null]) {
+      assert.deepEqual(keyMoves(record, { ...data, [field]: bad }, 0, true), []);
+    }
+  }
+  data.positions[34].best.point = data.positions[58].best.point;
+  assert.deepEqual(numbers(1), [9, 35]);
+  assert.deepEqual(numbers(1, true), [9, 35, 59]);
+  data.positions[34].best = null;
+  assert.equal(keyMoves(record,data,1,true).length,2);
+  data.positions[34].best = { ...estimate(.9, 9) };
+  assert.equal(keyMoves(record,data,1,true).length,2);
+  for (const point of [-1, 361, 1.5, "0", false]) {
+    data.positions[34].best.point = point;
+    assert.equal(keyMoves(record,data,1,true).length,2);
+  }
+  for (const point of [0, null]) {
+    data.positions[34].best.point = point;
+    assert.equal(keyMoves(record,data,1,true).length,3);
+  }
+});
+
+test("关键手胜率变化按落子前后计算，与一选损失分开，未知估值不伪造变化", () => {
+  const item = { before: estimate(.55, 1), after: estimate(.52, 3), color: 2 };
+  assert.equal(keyMoveChange(item), "+3.0");
+  assert.equal(keyMoveChange({ ...item, color: 1 }), "−3.0");
+  assert.equal(keyMoveChange(item, estimate(.40, -1)), "+15.0");
+  assert.equal(keyMoveChange(item, estimate(.5503, 1)), "0.0");
+  for (const choice of [null, estimate(null, 0), estimate(1.1, 1), estimate(.4, null)]) {
+    assert.equal(keyMoveChange(item, choice), null);
+  }
+});
+
+test("趋势只沿真实前缀保留，空缺不连线，同手数重下区分停着和零点", () => {
+  const state = (...points) => ({ id: "a", size: 9, komi: 7.5, to_play: points.length % 2 + 1,
+    moves: points.map((point, i) => ({ point, color: i % 2 + 1 })) });
+  const hist = [0, 2, 3].map(n => ({ n, wr: 0.3, lead: -1, visits: 400, source: "hint" }));
+  assert.deepEqual(curvePoints(hist, 4).map(p => [p.x, p.join]), [[0, false], [.5, false], [.75, true]]);
+  assert.deepEqual(trimTrend(hist, state(1,0,2), state(1,null,2)), [hist[0]]);
+  assert.deepEqual(trimTrend(hist, state(1,0,2), state(1,0)), hist.slice(0,2));
+  assert.deepEqual(trimTrend(hist, state(1,0,2), {...state(1,0,2), id: "b"}), []);
+  assert.equal(acceptPoint(hist, { ...hist[2], visits: 30, source: "territory" }), false);
+  assert.equal(acceptPoint(hist, { ...hist[2], visits: 500, lead: 2 }), true);
+  assert.equal(hist[2].lead, 2);
+});
+
+test("白方总分已含贴目，半目胜差保留原始目数", () => {
+  assert.deepEqual(scoreParts({ black_area:184, white_area:184.5, margin:0.5 }, 7.5),
+    { b:184, w:177, komi:7.5, total:184.5, margin:0.5 });
+});
 const { winrateChange, hintBackground } = await vite.ssrLoadModule("/src/hint-style.ts");
 const { assessMove, topPick } = await vite.ssrLoadModule("/src/move-grade.ts");
 const { carryReviewHints, streamPositionHints } = await vite.ssrLoadModule("/src/hint-history.ts");
-const { difficultyDetails, difficultySummary } = await vite.ssrLoadModule("/src/difficulty.ts");
+const { defaultAiStyle, difficultyDetails, difficultyLabel, difficultySummary } =
+  await vite.ssrLoadModule("/src/difficulty.ts");
 
-test("TensorRT 与 OpenCL 的 TF3 采用 GPU 预算，开局显示完整权重，侧栏保留网络名", () => {
+test("人类棋风默认按安装状态选择，兼容旧服务并区分两种 10K", () => {
+  const status = {
+    human_sl: { installed: true, model: "human.bin.gz" },
+    engine: { backend: "tensorrt", model: "tf3-b11c768", gpu: true },
+    difficulties: [{ id: "10k", visits: 64, cpu_visits: 64 }],
+  };
+  assert.equal(defaultAiStyle(status), "human");
+  assert.match(difficultyDetails("10k", status, "rank"), /旧版/);
+  status.default_ai_style = "human";
+  assert.match(difficultyDetails("10k", status, "human"), /Human SL.*10K.*64 visits/);
+  assert.match(difficultyDetails("10k", status, "rank"), /估计.*1 visit/);
+  assert.notEqual(difficultyLabel("10k", "human"), difficultyLabel("10k", "rank"));
+  assert.match(difficultySummary("10k", status, "human"), /10K/);
+  assert.equal(defaultAiStyle({ human_sl: { installed: false } }), "rank");
+  assert.equal(defaultAiStyle({ ...status, default_ai_style: "rank" }), "rank");
+});
+
+const { modelLabel, analysisSource } = await vite.ssrLoadModule("/src/model-label.ts");
+
+test("分析来源使用可读型号和真实预算，陌生权重不暴露原始文件或路径", () => {
+  for (const [file, id] of [
+    ["kata1-tf3-b11c768-s12802M-d6703M.bin.gz", "TF3"],
+    ["kata1-b18c384nbt.bin.gz", "B18"],
+    ["g170e-b10c128.bin.gz", "B10"],
+    ["lionffen_b6c64.txt.gz", "B6"],
+    ["b18c384nbt-humanv0.bin.gz", "Human SL"],
+  ]) {
+    assert.ok(modelLabel(file).includes(id));
+    assert.ok(!analysisSource(file, 800).includes(file));
+  }
+  assert.match(analysisSource("weights/g170e-b10c128.bin.gz", 160), /B10.*160/);
+  assert.equal(modelLabel("private/tf3-backup.bin.gz"), "其他模型");
+  assert.equal(modelLabel(123), "其他模型");
+  assert.equal(analysisSource("unknown", -1), "模型 · 其他模型");
+  assert.equal(analysisSource(undefined, 0), "");
+});
+
+test("TensorRT 与 OpenCL 显示 TF3 型号及 GPU 预算，模型文件名只用于内部", () => {
   const model = "kata1-tf3-b11c768-s12802M-d6703M.bin.gz";
   for (const backend of ["tensorrt", "opencl"]) {
     const status = {
@@ -23,10 +137,11 @@ test("TensorRT 与 OpenCL 的 TF3 采用 GPU 预算，开局显示完整权重�
     };
     const full = difficultyDetails("max", status);
     const short = difficultySummary("max", status);
-    assert.ok(full.includes(model));
-    assert.ok(short.includes("tf3-b11c768"));
-    assert.ok(!short.includes(".bin.gz"));
+    assert.ok(full.includes("tf3-b11c768"));
+    assert.equal(status.engine.model, model);
     for (const text of [full, short]) {
+      assert.ok(text.includes("KataGo TF3"));
+      assert.ok(!text.includes(".bin.gz"));
       assert.ok(text.includes(backend));
       assert.ok(text.includes("800"));
     }
@@ -129,6 +244,49 @@ function mockFetch(t, handler) {
   globalThis.fetch = handler;
   t.after(() => { globalThis.fetch = original; });
 }
+
+test("重开推荐不让浅报覆盖一选、当前估计和下一手评级的基准", async (t) => {
+  const game = { id: "repeat", size: 9, komi: 7.5, moves: [], to_play: 1 };
+  let current = { ...report(0, 1, .77, 38), visits: 900 };
+  mockFetch(t, async () => response(current));
+  const updates = [];
+  const run = () => streamPositionHints(game, game.moves.length,
+    new AbortController().signal, h => updates.push(h));
+  await run();
+  bus.dispatchEvent(Object.assign(new Event("ws"), { detail: { type: "engine" } }));
+  current = { ...report(0, 1, .30, 20), visits: 30 };
+  await run();
+  assert.equal(updates[1].winrate_black, .77);
+  assert.equal(updates[1].moves[0].point, 38);
+  game.moves.push({ color: 1, point: 38 });
+  game.to_play = 2;
+  current = report(1, 2, .76);
+  await run();
+  assert.equal(updates[2].previous.before.visits, 900);
+  assert.equal(assessMove(updates[2].previous.before, current, 38, 1).grade, "preferred");
+});
+
+test("被面板拒绝的报告不写历史，真正换引擎时同局旧报告失效", async t => {
+  const game = { id: "rejected", size: 9, komi: 7.5, moves: [], to_play: 1 };
+  let current = { ...report(0, 1, .77), visits: 900 };
+  let lookups = 0;
+  mockFetch(t, async path => {
+    if (path.includes("previous")) { lookups++; return response(report(0, 1, .69)); }
+    return response(current);
+  });
+  const run = fn => streamPositionHints(game, game.moves.length, new AbortController().signal, fn);
+  await run(() => true);
+  bus.dispatchEvent(Object.assign(new Event("ws"), { detail: { type: "engine_restarted" } }));
+  current = { ...report(0, 1, .20), visits: 30 };
+  await run(h => { assert.equal(h.visits, 30); return false; });
+  current = report(1, 2, .7);
+  game.moves = [{ color: 1, point: null }];
+  game.to_play = 2;
+  let last;
+  await run(h => { last = h; });
+  assert.equal(lookups, 1);
+  assert.equal(last.previous.before.winrate_black, .69);
+});
 
 test("复用同一前缀的最新推荐，改走后补算一次，旧服务返回当前局面时不误判", async (t) => {
   const game = { id: "test", size: 9, komi: 6.5, moves: [] };

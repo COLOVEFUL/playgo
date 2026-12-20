@@ -84,6 +84,7 @@ class GameSession:
     def __init__(self, cfg: GameConfig) -> None:
         self.id = uuid4().hex  # 同一秒内反复接管也必须视为新对局
         self.cfg = cfg
+        self.review_version: str | None = None  # 仅用于试下，不改变正式局存档格式。
         self.board = cfg.new_board()
         self.moves: list[MoveRecord] = []
         self.to_play = cfg.initial_player
@@ -111,7 +112,11 @@ class GameSession:
             "komi": self.cfg.komi,
             "takeover": self.cfg.takeover,
             "review_source": (
-                {"file": self.cfg.review_source[0], "moves": self.cfg.review_source[1]}
+                {
+                    "file": self.cfg.review_source[0],
+                    "moves": self.cfg.review_source[1],
+                    "version": self.review_version,
+                }
                 if self.cfg.review_source
                 else None
             ),
@@ -154,52 +159,21 @@ class GameSession:
             msg = "还没轮到这一方行棋"
             raise IllegalMove(msg, code="game.not_your_turn")
 
-    def _settle_clock(self, color: int) -> float:
-        """把本手耗时结算到行棋方时钟，返回剩余秒数（无限时为 -1）。
-
-        日本式读秒：本手在读秒内完成即作废当前周期，下次轮到本方重新满额；
-        只有周期在本回合内耗尽才扣读秒机会（同一回合可连扣多次）。
-        """
-        clock = self.clocks[color]
-        if clock.unlimited:
-            return -1.0
-        elapsed = time.monotonic() - self._turn_started
-        if not clock.in_byo:
-            clock.main -= elapsed
-            if clock.main < 0:
-                # 主时耗尽 → 进入读秒，剩余时间转记到读秒
-                clock.in_byo = True
-                clock.byo_left = self.cfg.time.byo_seconds + clock.main
-                clock.main = 0.0
-                if clock.byo_left <= 0:
-                    clock.byo_left = 0.0
-                    self._consume_period(color)
-        else:
-            clock.byo_left -= elapsed
-            if clock.byo_left < 0:
-                clock.byo_left = 0.0
-                self._consume_period(color)
-        if clock.in_byo and self.status != STATUS_ENDED:
-            # 读秒内落子 → 当前周期作废，下回合重新满额计时
-            clock.byo_left = float(self.cfg.time.byo_seconds)
-        remaining = clock.byo_left if clock.in_byo else clock.main
-        self._turn_started = time.monotonic()
-        return max(remaining, 0.0)
-
-    def _consume_period(self, color: int) -> bool:
-        """读秒周期耗尽：扣一次读秒机会。返回是否已判负。"""
-        clock = self.clocks[color]
-        if clock.periods_left > 0:
-            clock.periods_left -= 1
-        if clock.periods_left <= 0:
+    def _advance_clock(self, color: int, now: float) -> None:
+        current = self.clocks[color]
+        projected = self.clock_at_pause(color, now)
+        current.main = projected.main
+        current.in_byo = projected.in_byo
+        current.byo_left = projected.byo_left
+        current.periods_left = projected.periods_left
+        self._turn_started = now
+        if current.in_byo and current.byo_left <= 0:
+            current.periods_left = 0
             self._end(opponent(color), "timeout")
-            return True
-        clock.byo_left = float(self.cfg.time.byo_seconds)
-        return False
 
     def play(self, color: int, point: int) -> MoveRecord:
         self._check_turn(color)
-        self._settle_clock(color)
+        self._advance_clock(color, time.monotonic())
         if self.status == STATUS_ENDED:  # 落子瞬间恰好超时
             msg = "超时判负"
             raise IllegalMove(msg, code="game.ended_by_timeout")
@@ -208,7 +182,7 @@ class GameSession:
 
     def pass_move(self, color: int) -> MoveRecord:
         self._check_turn(color)
-        self._settle_clock(color)
+        self._advance_clock(color, time.monotonic())
         if self.status == STATUS_ENDED:
             msg = "超时判负"
             raise IllegalMove(msg, code="game.ended_by_timeout")
@@ -221,6 +195,9 @@ class GameSession:
 
     def _record(self, color: int, point: int | None, captured: list[int]) -> MoveRecord:
         clock = self.clocks[color]
+        # 只在合法着手或停着真正成立后重置，禁着仍在同一读秒周期。
+        if clock.in_byo:
+            clock.byo_left = float(self.cfg.time.byo_seconds)
         left = clock.byo_left if clock.in_byo else clock.main
         left_out = -1.0 if clock.unlimited else left
         rec = MoveRecord(len(self.moves) + 1, color, point, captured, left_out)
@@ -235,8 +212,9 @@ class GameSession:
     def resign(self, color: int) -> None:
         if self.status == STATUS_ENDED:
             return
-        self._settle_clock(color)
-        self._end(opponent(color), "resign")
+        self._advance_clock(self.to_play, time.monotonic())
+        if self.status != STATUS_ENDED:
+            self._end(opponent(color), "resign")
 
     # ── 悔棋 ─────────────────────────────────────────────
 
@@ -298,28 +276,30 @@ class GameSession:
         clock = self.clocks[self.to_play]
         if clock.unlimited:
             return False
-        elapsed = time.monotonic() - self._turn_started
-        if not clock.in_byo:
-            if clock.main - elapsed > 0:
-                return False
-            # 主时耗尽 → 进入读秒（本手内继续），溢出时间计入读秒
-            overage = max(elapsed - clock.main, 0.0)
-            clock.in_byo = True
-            clock.main = 0.0
-            clock.byo_left = self.cfg.time.byo_seconds - overage
-            self._turn_started = time.monotonic()
-            if clock.byo_left <= 0:
-                clock.byo_left = 0.0
-                if self._consume_period(self.to_play):
-                    return True
-            return True
-        if clock.byo_left - elapsed > 0:
+        now = time.monotonic()
+        if now - self._turn_started < (clock.byo_left if clock.in_byo else clock.main):
             return False
-        clock.byo_left = 0.0
-        self._turn_started = time.monotonic()
-        if self._consume_period(self.to_play):
-            return True
+        self._advance_clock(self.to_play, now)
         return True
+
+    def clock_at_pause(self, color: int, now: float) -> PlayerClock:
+        """按同一个时刻投影余时。即使下一次 tick 尚未执行，也结转跨周期用时。"""
+        clock = self.clocks[color]
+        if color != self.to_play or self.status != STATUS_PLAYING or clock.unlimited:
+            return clock
+        remaining = PlayerClock(self.cfg.time)
+        remaining.periods_left = clock.periods_left
+        elapsed = max(0.0, now - self._turn_started)
+        remaining.main = max(0.0, clock.main - elapsed)
+        if not remaining.main:
+            remaining.in_byo = True
+            remaining.byo_left = clock.byo_left - (elapsed - clock.main)
+            while remaining.byo_left <= 0 and remaining.periods_left > 1:
+                remaining.byo_left += self.cfg.time.byo_seconds
+                remaining.periods_left -= 1
+            # 最后一个周期恰好耗尽时不赠送新周期，恢复后由计时器结算超时。
+            remaining.byo_left = max(0.0, remaining.byo_left)
+        return remaining
 
     def clock_view(self) -> dict:
         """实时剩余时间（含未结算的本手耗时）。"""
@@ -349,6 +329,10 @@ class GameSession:
         返回是否发生状态转移（已在点目/已终局时为 False，幂等）。
         """
         if self.status != STATUS_PLAYING:
+            return False
+        # 主动点目没有落子，冻结本手已用时间，保留尚未用完的读秒。
+        self._advance_clock(self.to_play, time.monotonic())
+        if self.status == STATUS_ENDED:
             return False
         self.status = STATUS_SCORING
         self.dead_stones = set()
@@ -431,4 +415,5 @@ class GameSession:
             time_left=[m.clock_left for m in self.moves],
             initial_stones=cfg.initial_stones,
             initial_player=cfg.initial_player,
+            player_color=cfg.human_color if cfg.mode == MODE_AI else None,
         )

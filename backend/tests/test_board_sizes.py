@@ -98,7 +98,7 @@ def test_capture_undo_score_save_and_takeover(app_state, size, corner, sgf):
             initial_stones=(),
         )
         await main.set_dead_stones(main.DeadStonesReq(points=[]))
-        await main.confirm_score()
+        await main.confirm_score(main.GameAction(revision=app_state.revision))
         (record,) = await main.records()
         assert record["size"] == size
         assert record["komi"] == 6.5
@@ -108,7 +108,9 @@ def test_capture_undo_score_save_and_takeover(app_state, size, corner, sgf):
         detail = await main.record_detail(record["file"])
         assert detail["size"] == size
         assert detail["moves"][3]["point"] == last
-        trial = await main.review_takeover(main.TakeoverReq(file=record["file"], moves=4))
+        trial = await main.review_takeover(
+            main.TakeoverReq(file=record["file"], moves=4, record_version=detail["record_version"])
+        )
         assert trial["size"] == size
         assert trial["board"] == list(g.board.grid)
         assert trial["captures"]["black"] == 1
@@ -127,12 +129,24 @@ def test_ai_first_move_and_new_board_clear_cached_positions(app_state, size):
         )
         await main.new_game(main.NewGameReq())
         assert len((await main.territory())["ownership"]) == 361
-        await main.new_game(main.NewGameReq(size=size))
+        await main.new_game(
+            main.NewGameReq(size=size, decision="discard", revision=app_state.revision)
+        )
         assert len((await main.territory())["ownership"]) == size**2
         assert app_state.engine.analyze.await_count == 2
         pick = AsyncMock(return_value=(last, None))
         app_state.engine.pick_move = pick
-        await main.new_game(main.NewGameReq(mode="ai", size=size, komi=0.5, human_color=WHITE))
+        await main.new_game(
+            main.NewGameReq(
+                mode="ai",
+                size=size,
+                komi=0.5,
+                human_color=WHITE,
+                ai_style="rank",
+                decision="discard",
+                revision=app_state.revision,
+            )
+        )
         await app_state._ai_task
         pick.assert_awaited_once_with([], BLACK, "10k", size=size, komi=0.5, style="rank")
         assert app_state.game.board.grid[last] == BLACK

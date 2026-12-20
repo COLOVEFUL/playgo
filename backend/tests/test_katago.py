@@ -105,6 +105,25 @@ def test_top_pass_winrate_is_distinct_from_root():
     assert not ana.best_moves
 
 
+@pytest.mark.parametrize("case", ["empty", "missing", "bad_top", "missing_point"])
+def test_review_rejects_malformed_raw_response_before_normalizing(case):
+    engine = KataGoEngine(Path("x"), Path("y"), "eigen")
+    root = {"winrate": 0.6, "scoreLead": 1.0}
+    move = {**root, "move": "A2", "order": 0}
+    data = {"rootInfo": root, "ownership": [0.5] * 81, "moveInfos": [move]}
+    if case == "empty":
+        data["ownership"] = []
+    elif case == "missing":
+        del root["winrate"]
+    elif case == "bad_top":
+        move["move"] = "A55"
+    else:
+        del move["move"]
+    with pytest.raises(EngineError) as exc:
+        engine._normalize(data, WHITE, 9, strict_review=True)
+    assert exc.value.code == "review.invalid_result"
+
+
 def test_normalize_handles_missing_fields():
     eng = KataGoEngine(Path("x"), Path("y"), "eigen")
     ana = eng._normalize({}, to_move=WHITE, size=19)

@@ -1,0 +1,20 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Language: 简体中文
+  All artifacts must be written in 简体中文.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  遵循 PlayGo 根目录 AGENTS.md 的约定。修改前按任务索引阅读所有涉及的规格，跨模块时合并查阅。
+  涉及界面文案时同时考虑简体中文和英文。
+
+rules:
+  tasks:
+    - 每次交付检查文档一致性，只列出受影响的更新。业务行为变化同步对应规格，用户可见功能或用法变化同步 README.md 和 README.zh-CN.md。
+    - 架构、接口、协议、命令、全局约束或任务索引变化时更新 AGENTS.md 和相关专题。局部实现细节写入专题，修复既有规格的偏差时补回归验证。
+
+operations:
+  apply:
+    guidance:
+      - 代码注释使用中文。涉及文案时同步维护两份词典，涉及协议时同步更新前后端。
+      - 使用隔离实例和临时棋谱目录验证可能替换当前对局的操作。

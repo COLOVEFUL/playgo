@@ -93,6 +93,7 @@ def test_pick_uses_human_profile_and_filters_occupied_points(monkeypatch):
         size=19,
         komi=6.5,
         human_profile="rank_1d",
+        priority=100,
         include_policy=False,
     )
     choose.assert_called_once_with((3,), weights=(0.1,), k=1)
@@ -160,8 +161,36 @@ def test_new_game_alias_normalizes_snapshot_and_sgf(monkeypatch):
     snap = asyncio.run(main.new_game(main.NewGameReq(mode="ai", difficulty="easy")))
     assert snap["difficulty"] == "15k"
     assert app_state.game is not None
-    assert snap["ai_style"] == "rank"
-    assert app_state.game.to_sgf().white_name == "KataGo (15k, rank)"
+    assert snap["ai_style"] == "human"
+    assert app_state.game.to_sgf().white_name == "KataGo (15k, human)"
+
+
+@pytest.mark.parametrize(
+    ("installed", "requested", "actual"),
+    [
+        (True, "auto", "human"),
+        (False, "auto", "rank"),
+        (True, "rank", "rank"),
+        (True, "human", "human"),
+    ],
+)
+def test_rank_source_decided_once_at_game_start(monkeypatch, installed, requested, actual):
+    app_state = main.AppState()
+    app_state.emit_state = Mock()
+    app_state.schedule_ai = Mock()
+    monkeypatch.setattr(main, "state", app_state)
+    monkeypatch.setattr(katago, "installed", lambda _key: installed)
+    assert app_state.engine.status()["default_ai_style"] == ("human" if installed else "rank")
+    req = main.NewGameReq(mode="ai")
+    if requested != "auto":
+        req.ai_style = requested
+    snap = asyncio.run(main.new_game(req))
+    assert snap["difficulty"] == "10k"
+    assert snap["ai_style"] == actual
+    monkeypatch.setattr(katago, "installed", lambda _key: not installed)
+    assert app_state.game is not None
+    assert app_state.game.snapshot()["ai_style"] == actual
+    assert app_state.game.to_sgf().white_name == f"KataGo (10k, {actual})"
 
 
 def test_download_progress_from_worker_thread(monkeypatch):
@@ -201,6 +230,21 @@ def test_quick_mode_requires_no_human_model_and_uses_one_visit(monkeypatch):
     assert eng.analyze.call_args.kwargs["max_visits"] == 1
     assert eng.analyze.call_args.kwargs["include_policy"] is True
     assert eng.analyze.call_args.kwargs["human_profile"] is None
+
+
+@pytest.mark.parametrize("key", [key for key in settings.DIFFICULTY_PRESETS if key != "max"])
+def test_human_rank_always_uses_requested_profile_and_ignores_strong_main_pick(key):
+    eng = engine()
+    eng.human_model = Path("human.bin.gz")
+    policy = [0.0] * 362
+    policy[360] = 1.0  # 空盘最后一点合法，旧版枚举会意外排除它
+    eng.analyze = AsyncMock(
+        return_value=analysis(human_policy=policy, best_moves=[{"point": 0}], policy=[1.0] * 362)
+    )
+    point, _ = asyncio.run(eng.pick_move([], BLACK, key, style="human", size=19, komi=7.5))
+    assert point == 360
+    assert eng.analyze.call_args.kwargs["human_profile"] == f"rank_{key}"
+    assert eng.analyze.call_args.kwargs["max_visits"] == 64
 
 
 @pytest.mark.parametrize("rank", ["20k", "5d", "7d", "9d"])

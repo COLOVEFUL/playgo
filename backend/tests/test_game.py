@@ -79,11 +79,11 @@ def test_byo_multi_periods_in_one_turn():
     clock.main = 0.0
     clock.byo_left = 2.0
     g._turn_started = time.monotonic() - 3.0  # 本手耗时 > 周期长
-    assert g.tick()  # 第 1 次超时：扣 1 周期，重置满额，本回合继续
+    assert g.tick()  # 第 1 次超时，已经在下一周期用去约 1 秒
     assert clock.periods_left == 2
-    assert clock.byo_left == 2.0
+    assert clock.byo_left == pytest.approx(1, abs=0.1)
     assert g.status == "playing"
-    g._turn_started = time.monotonic() - 3.0
+    g._turn_started = time.monotonic() - 2.0
     assert g.tick()  # 第 2 次
     assert clock.periods_left == 1
     assert g.status == "playing"

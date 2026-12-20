@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>弈 · PlayGo　关键手复盘原型</title>
+<style>
+  :root {
+    --pine: #103e34; --deep: #142823; --mint: #b4dfc5; --paper: #f2f4ee;
+    --ink: #162f28; --dim: #51645c; --rule: #cbd6cd; --gold: #edc076; --rust: #9c4229;
+    --type: "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    --head: "STZhongsong","Songti SC","SimSun",serif;
+    --board: min(calc(56vw - 65px),calc(100svh - 190px),800px);
+    color-scheme: light; font-family: var(--type); color:var(--ink); background:var(--paper);
+    font-size:15px; font-variant-numeric:tabular-nums;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  body,p,h1,h2,figure{margin:0}
+  button,input{font:inherit;color:inherit}
+  button{cursor:pointer;border:0;background:none;min-height:40px;padding:6px 12px;border-radius:6px}
+  button:disabled{opacity:.42;cursor:default}
+  :focus-visible{outline:3px solid #ce7526;outline-offset:3px}
+  button:not(:disabled):hover{filter:brightness(1.12);text-decoration:underline;text-underline-offset:4px}
+  header{height:58px;padding:0 clamp(16px,3vw,64px);display:flex;align-items:center;gap:14px;color:#efeee5;background:#11221f}
+  .logo{display:flex;gap:10px;align-items:center;font-size:18px;letter-spacing:1px}
+  .seal{font:32px/1 KaiTi,STKaiti,serif;color:var(--gold)}
+  .head-name{font-size:14px;color:#c9d7ce;border-left:1px solid #4e625a;padding-left:14px}
+  #info{margin-left:auto;display:flex;align-items:center;gap:8px;color:#d4e0d8;font-size:13px;padding-right:0}
+  #info i{font:italic bold 13px/18px Georgia,serif;width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #8ca59b inset}
+  main{display:grid;grid-template-columns:56% 44%;min-height:calc(100svh - 58px)}
+  .table{display:grid;place-items:center;align-content:center;gap:14px;color:#e8eee5;
+    background:radial-gradient(ellipse at 46% 40%,#284b41 0%,#172f29 68%,#132b25 100%);padding:18px 0 22px}
+  .table>*{width:max(390px,var(--board))}
+  .boardtop,.boardbottom,.headline,.row,.between,.switch,.tabs,.stepping,.actions{display:flex;align-items:center}
+  .boardtop,.boardbottom,.between,.headline{justify-content:space-between}
+  .boardtop{font-size:14px;color:#becec4;gap:8px}
+  #caption{font-size:17px;font-weight:600;color:#faf7e9;display:flex;gap:10px;align-items:center}
+  .stone{display:inline-block;width:16px;height:16px;border-radius:50%;box-shadow:0 1px 3px #0006;vertical-align:middle;flex-shrink:0}
+  .black{background:radial-gradient(circle at 33% 25%,#697476 0%,#212426 37%,#070907 85%)}
+  .white{background:radial-gradient(circle at 33% 25%,white 0%,#fffef4 35%,#d2d1bc 90%)}
+  #board{aspect-ratio:1;display:block;user-select:none;touch-action:manipulation;border-radius:7px;box-shadow:0 4px 0 #a86e38,0 18px 47px -13px #020d09bb}
+  #board.try{cursor:crosshair}
+  #board:focus-visible{outline-color:var(--gold);outline-offset:5px}
+  .boardbottom{font-size:13px;min-height:41px;gap:8px;color:#cfddd4}
+  .tabs{gap:4px;background:#0d211cab;border-radius:8px;padding:3px}
+  .tabs button{min-height:34px;padding:5px 14px;color:#d8e6dd}
+  .tabs button[aria-pressed=true]{background:#f3d399;color:#1c2e27;font-weight:600}
+  #position{white-space:nowrap}
+  .stepping{gap:6px;flex:1;min-width:0;justify-content:center}
+  .stepping button{min-height:36px;width:34px;background:#36554c;color:white;padding:0;font-size:21px}
+  .stepping input{flex:1;min-width:0;accent-color:var(--gold)}
+  .stepping output{width:108px;text-align:right}
+  @media(min-width:561px) and (max-width:1150px){
+    .tabs button{padding-inline:9px}
+    .stepping output{width:96px;font-size:12px}
+  }
+  .study{display:flex;align-items:center;padding:22px clamp(24px,4.3vw,94px)}
+  .sheet{width:100%;max-width:600px;margin-inline:auto}
+  h1{font:700 clamp(24px,2.1vw,33px)/1.3 var(--head);letter-spacing:1px}
+  .headline{gap:6px}
+  .switch{padding:3px;gap:2px;border-radius:8px;background:#dce5de}
+  .switch button{min-height:35px;font-size:14px;display:flex;align-items:center;gap:7px;padding-inline:12px}
+  .switch button[aria-pressed=true]{background:#fff;font-weight:600;box-shadow:0 1px 4px #243a2621}
+  .switch .stone{width:13px;height:13px}
+  .sub,.small{font-size:13px;color:var(--dim);line-height:1.65}
+  .sub{margin:9px 0 18px}
+  .row{border-radius:0;border-top:1px solid var(--rule);width:100%;gap:12px;min-height:55px;text-align:left;padding:5px 14px}
+  .row:last-child{border-bottom:1px solid var(--rule)}
+  .row[aria-pressed=true]{background:#dce9dd;box-shadow:inset 4px 0 var(--pine)}
+  .row:not(:disabled):hover{background:#e4ebe1;filter:none;text-decoration:none}
+  .row .n{font-weight:600;width:80px;flex-shrink:0}
+  .row .bar{height:6px;flex:1;background:#d1dbd1;border-radius:4px;overflow:hidden}
+  .row .bar i{display:block;height:100%;background:#7f9f8a;border-radius:4px}
+  .row[aria-pressed=true] .bar i{background:#1b6a4e}
+  .row strong{min-width:70px;text-align:right}
+  .row .check{color:#216649;width:21px;text-align:center;font-size:19px}
+  .row .check.wait{color:#60766a}
+  .section{margin-top:23px}
+  h2{font-size:18px;line-height:1.45;font-weight:650}
+  .small strong{color:var(--ink)}
+  #feedback{line-height:1.7;margin:8px 0 10px;font-size:14px;color:#365046}
+  .pair{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:7px 15px;font-size:14px;padding:10px 0;border-block:1px solid var(--rule)}
+  .tag{display:inline-grid;place-items:center;font-size:12px;font-weight:650;width:22px;height:22px;margin-right:8px;color:white}
+  .real{border-radius:4px;background:var(--rust)}
+  .pick{background:var(--pine);border-radius:50%}
+  .name{display:flex;align-items:center}
+  .rate{text-align:right;font-size:16px;font-weight:600}
+  .coord{min-width:46px;text-align:left;font-weight:650}
+  #reason{margin-top:10px;color:var(--dim);line-height:1.65;font-size:14px}
+  #reason b{color:var(--rust)}
+  .actions{gap:12px;margin-top:17px}
+  .actions button{min-height:46px;font-weight:600;flex:1}
+  .primary{background:var(--pine);color:white}
+  .secondary{border:1px solid #95ab9e}
+  .guide{padding:15px 18px;border-left:3px solid #588769;background:#e1eae2;color:#2c483e;line-height:1.8;font-size:14px}
+  #foot{margin-top:16px;display:flex;justify-content:space-between;font-size:12px;color:var(--dim);gap:8px}
+  dialog{border:0;color:var(--ink);background:var(--paper);padding:28px;width:min(480px,91vw);border-radius:12px;box-shadow:0 20px 80px #06161255}
+  dialog::backdrop{background:#071e18a8}
+  dialog p{font-size:14px;line-height:1.75;margin-block:12px}
+  dialog button{width:100%;margin-top:8px}
+  @media(min-width:961px) and (max-height:790px){
+    .row{min-height:46px}.section{margin-top:16px}.sub{margin:7px 0 11px}.study{padding-block:15px}
+    .actions{margin-top:13px}#foot{margin-top:10px}.table{gap:11px}
+  }
+  @media(max-width:1120px){.study{padding-inline:22px}.row{gap:9px}.row .n{width:70px}.switch button{padding-inline:9px}}
+  @media(max-width:960px){
+    :root{--board:min(88vw,62svh,650px)}
+    main{display:block}.table{gap:13px}.table>*{width:var(--board)}.sheet{max-width:650px}
+    .study{padding:22px max(18px,6vw) 32px}.row{min-height:46px}.sub{margin-bottom:12px}.section{margin-top:19px}
+  }
+  @media(max-width:560px){
+    :root{--board:calc(100vw - 28px)}
+    header{height:48px;gap:10px;padding:0 14px}.seal{font-size:27px}.logo{font-size:16px;gap:6px}
+    .head-name{font-size:12px;padding-left:10px}#info{padding-left:0;font-size:12px}
+    .table{gap:12px;padding:14px 0 10px}.boardtop,.boardbottom{font-size:12px}#caption{font-size:15px;gap:7px}
+    .tabs button{padding-inline:9px}.study{padding:19px 16px 30px}.actions{gap:8px}.switch button{min-height:32px;padding-inline:9px}
+    .row{padding-inline:10px;gap:10px}.row .n{width:65px}#foot{flex-wrap:wrap}
+    .boardbottom{flex-wrap:wrap}.stepping{flex-basis:100%}
+    .headline h1{font-size:22px}.pair{gap:7px 10px}.stepping{gap:6px}.stepping output{width:106px}
+  }
+  @media(max-width:360px){.switch .stone,.head-name{display:none}.tabs button{padding-inline:6px}.row{gap:3px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><span class="seal">弈</span><b>PlayGo</b></div>
+  <span class="head-name">本局复盘</span>
+  <button id="info"><i aria-hidden="true">i</i>离线原型说明</button>
+</header>
+<main>
+  <section class="table" aria-label="棋盘与变化图">
+    <div class="boardtop"><b id="caption"></b><span>19 路　贴 7.5 目</span></div>
+    <svg id="board" viewBox="0 0 640 640" tabindex="0" role="group" aria-label="棋盘" aria-describedby="guide">
+      <defs>
+        <linearGradient id="wood" x1=".2" y1="0" x2=".84" y2="1">
+          <stop stop-color="#f3ca88"/><stop offset=".48" stop-color="#e9b96f"/><stop offset="1" stop-color="#e0a959"/>
+        </linearGradient>
+        <pattern id="grain" width="47" height="640" patternUnits="userSpaceOnUse">
+          <path d="M7 0 Q4 140 7 330T7 640 M10 0 Q4 160 11 360T10 640 M27 0 Q24 300 26 500L27 640 M36 0 Q40 220 35 640" stroke="#915212" opacity=".07" fill="none"/>
+        </pattern>
+        <radialGradient id="s1" cx=".32" cy=".26" r=".8"><stop stop-color="#777e81"/><stop offset=".4" stop-color="#303337"/><stop offset="1" stop-color="#070808"/></radialGradient>
+        <radialGradient id="s2" cx=".32" cy=".26" r=".86"><stop stop-color="#fff"/><stop offset=".45" stop-color="#fffcf0"/><stop offset="1" stop-color="#c8c2ae"/></radialGradient>
+      </defs>
+      <rect width="640" height="640" rx="7" fill="url(#wood)"/>
+      <rect width="640" height="640" rx="7" fill="url(#grain)"/>
+      <g id="lines" fill="#5b3819" font-family="Segoe UI, sans-serif" font-size="12" font-weight="500" text-anchor="middle"></g>
+      <g id="marks"></g><g id="hover"></g>
+    </svg>
+    <div id="controls" class="boardbottom">
+      <div class="tabs" id="tabs" role="group" aria-label="选择变化">
+        <button data-line="both">对照</button><button data-line="played">实战线</button><button data-line="top">一选线</button>
+      </div>
+      <span id="prompt" hidden>点空处选点，再点一次确认</span>
+      <span id="position" role="status"></span>
+      <div class="stepping" id="nav" hidden>
+        <button id="back" aria-label="后退一步">‹</button>
+        <input id="step" type="range" min="0" max="10" aria-label="变化图手数">
+        <button id="forward" aria-label="前进一步">›</button>
+        <output for="step" id="count"></output>
+      </div>
+    </div>
+  </section>
+  <section class="study" aria-label="关键手与重下">
+    <div class="sheet">
+      <div class="headline">
+        <h1>本局关键手</h1>
+        <div class="switch" role="group" aria-label="选择复盘方">
+          <button data-side="1"><i class="stone black"></i>黑方</button>
+          <button data-side="2"><i class="stone white"></i>白方</button>
+        </div>
+      </div>
+      <p class="sub">60 手练习谱　按与一选相比的预计损目排序</p>
+      <div id="choices" role="group" aria-label="挑一手练习"></div>
+      <section class="section" aria-live="polite">
+        <div class="between"><h2 id="title"></h2><span class="small" id="basis"></span></div>
+        <p id="feedback"></p>
+        <div id="answers">
+          <div class="pair">
+            <span class="name"><i class="tag real">实</i>实战</span><span id="actualPt" class="coord"></span><span class="rate" id="actualRate"></span>
+            <span class="name"><i class="tag pick">荐</i>引擎一选</span><span id="bestPt" class="coord"></span><span class="rate" id="bestRate"></span>
+          </div>
+          <p id="reason"></p>
+        </div>
+        <div class="guide" id="guide">选择棋盘空点后，再点一次或按「确认落点」。也可以用方向键移动，按回车确认。练习不改变原谱。</div>
+      </section>
+      <div class="actions"><button class="secondary" id="secondary"></button><button class="primary" id="primary"></button></div>
+      <div id="foot"><span id="progress"></span><span>KataGo · CPU 轻量版 · 160 visits</span></div>
+    </div>
+  </section>
+</main>
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">这份复盘如何使用</h2>
+  <p>从一份自编的 60 手棋谱中，黑白各选 3 手。先选一方，点某一手独立尝试，或直接看对照。绿色圆标为一选，红棕方标为实战。选点时方向键移动，回车确认。变化图可用左右键逐步查看。</p>
+  <p>胜率按当前落子方显示。实战取该手落子后的估计，一选取落子前首选着法的估计。两者之差表示相对一选的损失，和局面前后的变化可能不同。</p>
+  <p>本样例使用本机 KataGo v1.19.0 与 g170e-b10c128。每个整谱局面 160 visits，两条变化均由指定首手开始，后续按 80 visits 续算的主线演示。估计随模型和搜索深度变化。</p>
+  <p>本页离线运行，只比较两条预先计算好的路线。其他合法选择不评分，刷新后练习记录清空。不会读取 PlayGo 的对局或棋谱库。</p>
+  <button id="close" class="primary">回到棋盘</button>
+</dialog>
+<script>
+// 离线样例仅含六个局面的合法点、数值及经过回放校验的两条分支。
+const sample = {"moves":[72,288,300,60,97,43,98,59,41,40,42,21,62,78,116,79,80,61,81,96,115,77,187,317,320,319,301,297,279,278,260,259,241,239,224,313,66,54,53,73,92,74,91,112,111,131,130,150,148,180,292,310,311,330,312,331,294,314,332,333],"cases":[{"n":35,"side":1,"loss":12.761,"delta":18.611,"best":97.678,"actual":79.067,"grid":"0000000000000000000002000000000000000000211200000000000000022210000000001000022211000000000000002110000000000000000110000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000020100000000000000000210000000000000000021000000002000000002001100000000000000020210000000000000000000000000000000000000000","legal":"1111111111111111111110111111111111111111000011111111111111100001111111110111100000111111111111110001111111111111111001111111111111111111111111111111111111111111111111111111111111111111111011111111111111111111111111111111111111111111111111101011111111111111111001111111111111111100111111110111111110110011111111111111101001111111111111111111111111111111111111111","played":[[224,[]],[44,[]],[64,[]],[309,[]],[291,[]],[310,[]],[249,[]],[118,[]],[174,[]],[194,[]],[193,[]]],"top":[[44,[]],[54,[]],[73,[]],[53,[]],[52,[]],[33,[]],[32,[]],[51,[]],[71,[]],[31,[]],[34,[]]]},{"n":59,"side":1,"loss":7.974,"delta":31.384,"best":87.988,"actual":56.604,"grid":"0000000000000000000002000000000000000000211200000000012000022210001000001220022211000000000110002110000000000001200110000000000000120000000000000000102000000000000000000000000000002000000100000000000000000000000000000000000010000000000000020100000000000000000210000000000000000021000000002000101002001100000000211220020210000000002200000000000000000000000000000","legal":"1111111111111111111110111111111111111111000011111111100111100001110111110001100000111111111001110001111111111110011001111111111111001111111111111111010111111111111111111111111111110111111011111111111111111111111111111111111101111111111111101011111111111111111001111111111111111100111111110111010110110011111111000001101001111111110011111111111111111111111111111","played":[[332,[]],[35,[]],[44,[]],[24,[]],[25,[]],[249,[]],[34,[]],[15,[]],[14,[]],[188,[]],[93,[]]],"top":[[93,[]],[34,[]],[33,[]],[44,[]],[35,[]],[36,[]],[15,[34]],[94,[]],[56,[]],[188,[]],[207,[]]]},{"n":9,"side":1,"loss":3.809,"delta":15.558,"best":36.468,"actual":20.911,"grid":"0000000000000000000000000000000000000000000200000000000000022000000000001000000000000000000000000110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000000000001000000000000000000000000000000000000000000000000000000000000","legal":"1111111111111111111111111111111111111111111011111111111111100111111111110111111111111111111111111001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110111111111110111111111111111111111111111111111111111111111111111111111111","played":[[41,[]],[42,[]],[174,[]],[54,[]],[73,[]],[53,[]],[51,[]],[52,[]],[71,[]],[32,[]],[249,[]]],"top":[[174,[]],[211,[]],[306,[]],[307,[]],[287,[]],[249,[]],[248,[]],[229,[]],[268,[]],[250,[]],[269,[]]]},{"n":22,"side":2,"loss":13.779,"delta":28.726,"best":31.439,"actual":2.712,"grid":"0000000000000000000002000000000000000000211200000000000000022210000000001000002211000000000000002110000000000000000110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000000000001000000000000000000000000000000000000000000000000000000000000","legal":"1111111111111111111110111111111111111111000011111111111111100001111111110111110000111111111111110001111111111111111001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110111111111110111111111111111111111111111111111111111111111111111111111111","played":[[77,[]],[44,[]],[320,[]],[301,[]],[319,[]],[317,[]],[318,[]],[299,[]],[336,[]],[249,[]],[54,[]]],"top":[[44,[]],[249,[]],[310,[]],[64,[]],[320,[]],[301,[]],[319,[]],[317,[]],[318,[]],[299,[]],[336,[]]]},{"n":14,"side":2,"loss":11.943,"delta":39.064,"best":45.798,"actual":6.734,"grid":"0000000000000000000002000000000000000000211200000000000000022010000000001000000000000000000000000110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000000000001000000000000000000000000000000000000000000000000000000000000","legal":"1111111111111111111110111111111111111111000011111111111111100101111111110111111111111111111111111001111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110111111111110111111111111111111111111111111111111111111111111111111111111","played":[[78,[]],[61,[]],[80,[]],[64,[]],[320,[]],[301,[]],[319,[]],[299,[]],[318,[]],[317,[]],[336,[]]],"top":[[61,[]],[44,[]],[24,[]],[25,[]],[81,[]],[63,[]],[173,[]],[155,[]],[174,[]],[23,[]],[156,[]]]},{"n":44,"side":2,"loss":6.521,"delta":3.828,"best":5.649,"actual":1.821,"grid":"0000000000000000000002000000000000000000211200000000012000022210001000001220022211000000000110002110000000000000000110000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000010000000000000020100000000000000000210000000000000000021000000002000000002001100000000000200020210000000000000000000000000000000000000000","legal":"1111111111111111111110111111111111111111000011111111100111100001110111110001100000111111111001110001111111111111111001111111111111111111111111111111111111111111111111111111111111111111111011111111111111111111111111111111111101111111111111101011111111111111111001111111111111111100111111110111111110110011111111111011101001111111111111111111111111111111111111111","played":[[112,[]],[44,[]],[130,[]],[93,[]],[94,[]],[34,[]],[168,[]],[169,[]],[150,[]],[167,[]],[149,[]]],"top":[[34,[]],[33,[]],[44,[]],[35,[]],[36,[]],[15,[34]],[93,[]],[112,[]],[249,[]],[193,[]],[213,[]]]}]};
+
+function start(data) {
+  const $ = id => document.getElementById(id);
+  const letters = "ABCDEFGHJKLMNOPQRST";
+  const name = p => p == null ? "停一手" : letters[p % 19] + (19 - Math.floor(p / 19));
+  const gx = i => 32 + i * 32;
+  const at = (p, shape) => `<g transform="translate(${gx(p % 19)},${gx(Math.floor(p / 19))})">${shape}</g>`;
+  const label = (text, fill, size=16) => `<text y="1" text-anchor="middle" dominant-baseline="central" font-size="${size}" fill="${fill}" font-weight="650">${text}</text>`;
+  const stone = side => `<circle cx="1.4" cy="2.5" r="15.6" fill="#593409" opacity=".35"/><circle r="15.5" fill="url(#s${side})"/>`;
+  const marker = (real, picked) => {
+    const shape = real ? `<rect x="-13" y="-13" width="26" height="26" rx="4" fill="#943c25"/>` : `<circle r="14" fill="#10563e"/>`;
+    return (picked ? `<circle r="16" stroke="white" stroke-width="2.5" fill="none"/>` : "") + shape + label(real ? "实" : "荐", "#fff");
+  };
+  function grid() {
+    let drawing = "";
+    for (let i = 0; i < 19; i++) {
+      const d = gx(i);
+      drawing += `<path d="M${d} 32V608M32 ${d}H608" stroke="#71481d" stroke-width="${i === 0 || i === 18 ? 1.6 : 1}"/>`;
+      drawing += `<text x="${d}" y="20">${letters[i]}</text><text x="${d}" y="629">${letters[i]}</text>`;
+      drawing += `<text x="15" y="${d+4}">${19-i}</text><text x="625" y="${d+4}">${19-i}</text>`;
+    }
+    for (const x of [3,9,15]) for (const y of [3,9,15]) drawing += at(y * 19 + x, '<circle r="4"/>');
+    $("lines").innerHTML = drawing;
+  }
+  const exercises = [...data.cases].sort((a, b) => a.n - b.n);
+  const completed = new Set();
+  let task, side, trial, guess, cursor, line, step;
+  const group = () => exercises.filter(item => item.side === task.side);
+  const point = key => task[key][0][0];
+  function select(item, blind = true, scroll = true) {
+    task = item;
+    side = item.side === 1 ? "黑" : "白";
+    trial = blind;
+    guess = null;
+    cursor = 180;
+    line = "both";
+    step = 0;
+    updateHash();
+    render();
+    if (scroll && innerWidth <= 960) document.querySelector(".table").scrollIntoView({block:"start"});
+  }
+  function updateHash() {
+    const hash = (trial ? "#try-" : "#") + task.n;
+    if (location.hash !== hash) history.replaceState(null, "", hash);
+  }
+  function reveal() {
+    if (guess !== null) completed.add(task.n);
+    trial = false;
+    line = "both";
+    updateHash();
+    render();
+  }
+  function setLine(next) {
+    line = next;
+    step = 0;
+    drawBoard();
+  }
+  function move(delta) {
+    step = Math.max(0, Math.min(task[line].length - 1, step + delta));
+    drawBoard();
+  }
+  function drawBoard() {
+    const showing = line !== "both";
+    const board = Array.from(task.grid, Number);
+    const tags = new Map();
+    let last = data.moves[task.n - 2];
+    $("nav").hidden = !showing;
+    $("tabs").hidden = trial;
+    $("prompt").hidden = !trial;
+    $("board").classList.toggle("try", trial);
+    $("hover").innerHTML = "";
+    $("position").hidden = showing;
+    $("caption").innerHTML = `<i class="stone ${task.side === 1 ? "black" : "white"}"></i>${side}第 ${task.n} 手${trial ? "　轮你落子" : showing ? "　AI 推演" : "　落子前"}`;
+    $("board").setAttribute("aria-label", `${side}第 ${task.n} 手，${trial ? "可用方向键移动并按回车确认" : showing ? "AI 推演" : "实战与一选对照"}`);
+    for (const btn of document.querySelectorAll("[data-line]")) btn.setAttribute("aria-pressed", String(btn.dataset.line === line));
+    if (showing) {
+      for (let j = 0; j <= step; j++) {
+        const [p, removed] = task[line][j];
+        last = p;
+        if (p != null) {
+          board[p] = j%2 === 0 ? task.side : 3 - task.side;
+          tags.set(p, j || (line === "played" ? "实" : "荐"));
+        }
+        for (const q of removed) {
+          board[q] = 0;
+          tags.delete(q);
+        }
+      }
+      $("step").max = task[line].length - 1;
+      $("step").value = step;
+      $("count").value = `应手 ${step} / ${task[line].length - 1}　${name(last)}`;
+      $("back").disabled = step === 0;
+      $("forward").disabled = step === task[line].length - 1;
+    } else {
+      $("position").textContent = trial ? guess === null ? "尚未选点" : `已选 ${name(guess)}` : `实 ${name(point("played"))}　荐 ${name(point("top"))}`;
+    }
+    let pattern = "";
+    for (const [p, value] of board.entries()) {
+      if (!value) continue;
+      const number = tags.get(p);
+      const text = number !== undefined ? number : p === last ? task.n - 1 : "";
+      const ink = value === 1 ? "#fffdf4" : "#172623";
+      pattern += at(p, stone(value) + (p === last ? '<circle r="12.7" fill="none" stroke="#cf4829" stroke-width="2"/>' : "") + (text === "" ? "" : label(text,ink,14)));
+    }
+    if (!showing && !trial) pattern += at(point("played"),marker(true,guess === point("played"))) + at(point("top"),marker(false,guess === point("top")));
+    if (!showing && guess !== null && (trial || (guess !== point("top") && guess !== point("played")))) {
+      pattern += at(guess, `<circle r="15" stroke="white" stroke-width="2" fill="#335a91"/>${label("我","#fff")}`);
+    }
+    $("marks").innerHTML = pattern;
+  }
+  function render() {
+    const items = group();
+    document.querySelectorAll("[data-side]").forEach(btn => btn.setAttribute("aria-pressed",String(+btn.dataset.side === task.side)));
+    const max = Math.max(...items.map(item => item.loss));
+    for (const [i,item] of items.entries()) {
+      const row = $("choices").children[i];
+      row.setAttribute("aria-pressed", String(item.n === task.n));
+      const done = completed.has(item.n);
+      row.innerHTML = `<span class="n">第 ${item.n} 手</span><span class="bar"><i style="width:${(item.loss*100/max).toFixed(2)}%"></i></span><strong>${item.loss.toFixed(1)} 目</strong><span aria-hidden="true" class="check ${done ? "" : "wait"}">${done ? "✓" : "›"}</span>`;
+      row.setAttribute("aria-label", `${side}第${item.n}手，预计损失${item.loss.toFixed(1)}目，${done ? "已练习" : "未练习"}，重新选点`);
+    }
+    $("progress").textContent = `${side}方已重下 ${items.filter(i=>completed.has(i.n)).length} / ${items.length} 手`;
+    $("answers").hidden = trial;
+    $("guide").hidden = !trial;
+    $("title").textContent = trial ? `第 ${task.n} 手，你会下在哪？` : `${side}第 ${task.n} 手，比较两种走法`;
+    $("basis").textContent = trial ? "" : `${side}方胜率`;
+    if (trial) {
+      $("feedback").textContent = guess === null ? `轮到${side}方。当前显示第 ${task.n - 1} 手后的局面。` : `你选了 ${name(guess)}。确认前可点别处更换。`;
+      $("secondary").textContent = "直接看对照";
+      $("primary").textContent = guess === null ? "请先选点" : `确认 ${name(guess)}`;
+      $("primary").disabled = guess === null;
+    } else {
+      const reply = task.side === 1 ? "白" : "黑";
+      let feedback = `推演中，实战 ${name(point("played"))} 后${reply}应 ${name(task.played[1][0])}，改下 ${name(point("top"))} 后${reply}应 ${name(task.top[1][0])}。`;
+      if (guess === point("top")) feedback = `你选的 ${name(guess)} 是这次分析的一选。`;
+      else if (guess === point("played")) feedback = `你选的 ${name(guess)} 与实战相同，试着比较两条变化。`;
+      else if (guess !== null) feedback = `你选了 ${name(guess)}。这条线没有预先计算，暂不评分。`;
+      $("feedback").textContent = feedback;
+      $("actualPt").textContent = name(point("played"));
+      $("bestPt").textContent = name(point("top"));
+      $("actualRate").textContent = task.actual.toFixed(2) + "%";
+      $("bestRate").textContent = task.best.toFixed(2) + "%";
+      $("reason").innerHTML = `与一选相比，实战预计少 <b>${task.loss.toFixed(2)} 目</b>，${side}方胜率低 <b>${task.delta.toFixed(2)} 个百分点</b>。`;
+      $("secondary").textContent = "遮住答案重下";
+      $("primary").disabled = false;
+      $("primary").textContent = items.indexOf(task) === items.length - 1 ? "回到第一题" : "练下一题";
+    }
+    drawBoard();
+  }
+  function pointer(e) {
+    const rect = $("board").getBoundingClientRect();
+    const x = Math.round(20*(e.clientX-rect.left)/rect.width)-1;
+    const y = Math.round(20*(e.clientY-rect.top)/rect.height)-1;
+    return x<0 || x>18 || y<0 || y>18 ? null : y*19+x;
+  }
+  function choose(p, confirm = false) {
+    if (p === null || !trial) return;
+    if (task.legal[p] !== "1") {
+      $("position").textContent = name(p)+" 不可落子";
+      return;
+    }
+    if (p === guess || confirm) {
+      guess = p;
+      reveal();
+    } else {
+      guess = cursor = p;
+      render();
+    }
+  }
+  function ghost(p) {
+    $("hover").innerHTML = trial && p !== null && p !== guess && task.legal[p] === "1" ? at(p, '<g opacity=".58">' + stone(task.side) + "</g>") : "";
+  }
+  grid();
+  for (let index = 0; index < 3; index++) {
+    const btn = document.createElement("button");
+    btn.className = "row";
+    btn.onclick = () => select(group()[index]);
+    $("choices").append(btn);
+  }
+  $("board").addEventListener("click", e => choose(pointer(e)));
+  $("board").addEventListener("pointermove", e => ghost(pointer(e)));
+  $("board").addEventListener("pointerleave", () => ghost(null));
+  $("board").onkeydown = e => {
+    if (!trial) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      choose(cursor, true);
+    } else if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) {
+      e.preventDefault();
+      const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
+      const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
+      const clamp = n => Math.max(0,Math.min(18,n));
+      cursor = clamp(Math.floor(cursor / 19) + dy) * 19 + clamp(cursor % 19 + dx);
+      $("hover").innerHTML = at(cursor,'<rect x="-15" y="-15" width="30" height="30" fill="none" stroke="#184e96" stroke-width="3"/>');
+      $("position").textContent = `光标 ${name(cursor)}${task.legal[cursor] === "1" ? "" : " 不可落子"}`;
+    }
+  };
+  $("board").onblur = () => ghost(null);
+  for (const btn of document.querySelectorAll("[data-line]")) btn.onclick = () => setLine(btn.dataset.line);
+  for (const btn of document.querySelectorAll("[data-side]")) btn.onclick = () => {
+    if (task.side !== +btn.dataset.side) select(exercises.find(item => item.side === +btn.dataset.side));
+  };
+  $("step").oninput = e => {step = +e.target.value;drawBoard()};
+  $("back").onclick = () => move(-1);
+  $("forward").onclick = () => move(1);
+  $("primary").onclick = () => {
+    if (trial) return reveal();
+    const items = group();
+    select(items[(items.indexOf(task) + 1) % items.length]);
+  };
+  $("secondary").onclick = () => trial ? reveal() : select(task);
+  $("info").onclick = () => $("help").showModal();
+  $("close").onclick = () => $("help").close();
+  document.addEventListener("keydown",e => {
+    if (line === "both" || $("help").open || e.target === $("step")) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      move(e.key === "ArrowLeft" ? -1 : 1);
+    }
+  });
+  function openLink() {
+    const mark = location.hash.match(/^#(try-)?(\d+)$/);
+    const item = mark && exercises.find(entry => entry.n === Number(mark[2]));
+    select(item || exercises[0], !item || Boolean(mark[1]), false);
+  }
+  window.addEventListener("hashchange",openLink);
+  openLink();
+}
+start(sample);
+</script>
+</body>
+</html>

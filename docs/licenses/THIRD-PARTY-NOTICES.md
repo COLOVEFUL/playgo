@@ -13,7 +13,7 @@ PlayGo 自身代码以 MIT 许可发布（见仓库根 LICENSE）。以下为 Pl
 | [NVIDIA TensorRT 10.16.1.11](https://pypi.nvidia.com/tensorrt-cu13-libs/) | 可选 Windows 运行库，按需下载，发行包不含 | NVIDIA | 下载包内的 `*.dist-info/LICENSE.txt` |
 | [NVIDIA CUDA Runtime 13.2.86](https://pypi.org/project/nvidia-cuda-runtime/13.2.86/) | 可选 Windows 运行库，按需下载，发行包不含 | NVIDIA | 下载包内的 `*.dist-info/licenses/License.txt` |
 | [b18c384nbt-humanv0](https://github.com/lightvector/KataGo/releases/tag/v1.15.0) 人类棋风网络 | 20K～9D 人类策略，按需下载约95MB | KataGo Neural Network License（MIT 式） | `KATAGO-NETWORK-LICENSE.txt` |
-| [KaTrain](https://github.com/sanderland/katrain) Calibrated Rank 算法 | 快速练习的等级候选数公式及关键着/收官保护适配 | MIT | `KATRAIN-LICENSE.txt` |
+| [KaTrain](https://github.com/sanderland/katrain) Calibrated Rank 算法 | 旧版快速练习参考的候选数与关键着规则，保留原许可 | MIT | `KATRAIN-LICENSE.txt` |
 
 说明：KataGo 发行 zip 内已包含其自身第三方库（clblast、half、nlohmann_json 等）
 的许可文件，随发行包原样分发即满足要求。引擎与模型不入 git 仓库，首次使用时

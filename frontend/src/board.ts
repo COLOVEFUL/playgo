@@ -45,6 +45,7 @@ export class GoBoard {
   private anims = new Map<number, Anim>();
   private hover: number | null = null;
   private raf = 0;
+  private observer: ResizeObserver;
   private cssSize = 0;
   private dpr = 1;
 
@@ -64,9 +65,14 @@ export class GoBoard {
     this.cb = cb;
     this.board = new Int8Array(this.sizeN * this.sizeN);
     this.bindInput();
-    const ro = new ResizeObserver(() => this.layout());
-    ro.observe(canvas.parentElement ?? canvas);
+    this.observer = new ResizeObserver(() => this.layout());
+    this.observer.observe(canvas.parentElement ?? canvas);
     this.layout();
+  }
+
+  dispose(): void {
+    this.observer.disconnect();
+    cancelAnimationFrame(this.raf);
   }
 
   // ── 布局 ─────────────────────────────────────────────
@@ -85,7 +91,8 @@ export class GoBoard {
   private layout(): void {
     const parent = this.canvas.parentElement;
     const w = parent ? Math.min(parent.clientWidth, parent.clientHeight) : 640;
-    this.cssSize = Math.max(320, w);
+    this.cssSize = w;
+    if (!w) return; // 屏幕隐藏时不按零尺寸重建画布，重新可见后由观察器布局。
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(this.cssSize * this.dpr);
     this.canvas.height = Math.round(this.cssSize * this.dpr);
@@ -268,6 +275,7 @@ export class GoBoard {
   render(): void {
     const { ctx } = this;
     const S = this.cssSize;
+    if (!S) return;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, S, S);
     this.drawWood();
@@ -395,7 +403,7 @@ export class GoBoard {
       ctx.strokeStyle = "rgba(150,155,170,.35)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(x, y, r - 0.5, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.arc(x, y, Math.max(0, r - 0.5), Math.PI * 0.15, Math.PI * 0.85);
       ctx.stroke();
     }
     ctx.restore();
@@ -499,7 +507,7 @@ export class GoBoard {
       const result = hint && this.hintPosition
         ? assessMove(this.hintPosition, hint, point, this.hintPosition.to_play) : null;
       const preferred = result?.grade === "preferred";
-      const shared = hint && point === played;
+      const shared = hint && point === played && this.played?.color === this.hintPosition?.to_play;
       const inset = Math.max(2.2, Math.min(3, this.cell * 0.07));
       ctx.fillStyle = hint ? hintBackground(result) : "rgba(20,85,63,.55)";
       ctx.strokeStyle = preferred ? HINT_COLORS.preferred : hint ? HINT_COLORS.border : "rgba(185,215,197,.55)";
@@ -513,7 +521,7 @@ export class GoBoard {
         // 双环均在选点内，紧邻候选不重叠，也不会随胜率变化跳到其他点。
         ctx.lineWidth = 0.9;
         ctx.beginPath();
-        ctx.arc(x, y, radius - inset, 0, Math.PI * 2);
+        ctx.arc(x, y, Math.max(0, radius - inset), 0, Math.PI * 2);
         ctx.stroke();
       }
 

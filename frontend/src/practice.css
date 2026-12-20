@@ -1,0 +1,57 @@
+/* 关键手沿用实战棋盘，遮住原谱后只保留本题所需信息。 */
+.key-picks { flex: none; }
+.pick-sides, .practice-actions, #practice-steps:not([hidden]) { display: flex; gap: 8px; align-items: center; }
+.pick-sides button, .text-action, .key-list button {
+  color: var(--ink); background: none; border: 0; cursor: pointer; font-size: 13px;
+}
+.pick-sides button { flex: 1; border-bottom: 2px solid transparent; padding: 6px 0; }
+.pick-sides button[aria-pressed=true], .text-action, .key-list button:hover { color: var(--gold-soft); }
+.pick-sides button[aria-pressed=true] { border-color: var(--gold); }
+.key-status, .key-list p { font-size: 12px; line-height: 1.55; color: var(--ink-dim); overflow-wrap: anywhere; margin: 8px 0; }
+.key-list { max-height: 185px; overflow: auto; }
+.key-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.key-heading h3 { margin:0; }
+.key-columns, .key-list button {
+  display:grid; grid-template-columns:1fr 1.35fr .85fr; gap:4px; align-items:center;
+  width:100%; text-align:right; font-variant-numeric:tabular-nums;
+}
+.key-columns { font-size:12px; color:var(--ink-dim); padding:2px 0 4px; }
+.key-list button { padding:9px 0; border-top:1px solid var(--panel-edge); }
+.key-list button:focus-visible { outline-offset:-2px; }
+.key-list button:hover { background:#93d7b40d; }
+.key-columns > :first-child, .key-list button > :first-child { text-align:left; }
+.key-list b { color:#ffb190; font-weight:600; }
+.key-delta { color:var(--ink-dim); font-weight:600; font-variant-numeric:tabular-nums; }
+.key-delta[data-sign=gain] { color:#a3d8b0; }
+.key-delta[data-sign=loss] { color:#fa927b; }
+.text-action { padding:5px 0; }
+.practice-dialog {
+  width: min(1160px,96vw); max-height: 95dvh; margin: auto; padding: clamp(12px,2vw,30px);
+  color: var(--ink); background: #211b13; border: 1px solid #7c653a; border-radius: 18px;
+  box-shadow: 0 30px 120px #0008; overflow: auto;
+}
+.practice-dialog::backdrop { background: #0c0a07ed; backdrop-filter: blur(12px); }
+.practice-inner { display: grid; grid-template-columns: minmax(0,1fr) minmax(325px,34%); align-items: center; gap: 28px; }
+.practice-dialog .practice-board { justify-self: center; width: min(100%,80dvh); }
+.practice-content { font-size: 14px; line-height: 1.6; min-width: 0; }
+.practice-content h2 { font: 600 28px/1.6 var(--serif); margin: 4px 0 16px; }
+.practice-content small { color: var(--gold-soft); font-size: 13px; }
+.practice-prompt { font-size: 17px; }
+.practice-actions { margin: 15px 0; flex-wrap: wrap; }
+.practice-actions button { flex: 1; }
+.practice-actions [aria-pressed=true] { background:#174b38; border-color:#73ac8d; }
+#practice-note { color: #ffbc91; margin: 10px 0; }
+#practice-back { width: 100%; }
+#practice-steps:not([hidden]) { justify-content: space-between; font-variant-numeric: tabular-nums; }
+.compare-before { color:var(--ink-dim); margin:0 0 8px; }
+.compare-list .key-delta { grid-column:2; grid-row:1; text-align:right; font-size:13px; }
+.compare-list > div { align-items:center; padding: 10px 0; border-top: 1px solid var(--panel-edge); display: grid; grid-template-columns: 1fr auto; gap: 3px; }
+.compare-list b { grid-area:2 / 1; color: var(--gold-soft); font-size: 18px; }
+.compare-list em { grid-area:2 / 2; text-align:right; color:var(--ink); font-style: normal; }
+.practice-content details { color:var(--ink-dim); overflow-wrap:anywhere; }
+.practice-content summary { cursor:pointer; }
+@media (max-width: 760px) {
+  .practice-inner { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .practice-content h2 { margin: 0 0 7px; font-size: 21px; }
+  .practice-dialog .practice-board { width: min(100%,53dvh); }
+}

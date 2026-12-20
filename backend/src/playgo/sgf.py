@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import codecs
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from playgo.errors import RecordError
 from playgo.rules import BLACK, WHITE, Board, IllegalMove, InitialStones
@@ -56,6 +60,7 @@ class SgfGame:
     initial_player: int = BLACK
     handicap: int = 0
     from_fox: bool = False
+    player_color: int | None = None
 
     def to_sgf(self, *, converted: bool = False) -> str:
         props = [
@@ -70,6 +75,8 @@ class SgfGame:
             props.append(f"DT[{_esc(self.date) or datetime.now().strftime('%Y-%m-%d')}]")
         if not converted:
             props.append(f"TM[{self.main_time}]OT[{self.byo_seconds}x{self.byo_periods}]CP[PlayGo]")
+            if self.player_color in (BLACK, WHITE):
+                props.append("PGHC[B]" if self.player_color == BLACK else "PGHC[W]")
         props.extend(self._setup_props())
         nodes = []
         for i, (color, point) in enumerate(self.moves):
@@ -327,6 +334,9 @@ def _game_from_nodes(nodes: list[dict[str, list[str]]]) -> SgfGame:
         komi=_komi(root.get("KM", [""])[0], handicap, from_fox=from_fox),
         handicap=handicap,
         from_fox=from_fox,
+        player_color={"B": BLACK, "W": WHITE}.get(root.get("PGHC", [""])[0])
+        if root.get("CP") == ["PlayGo"]
+        else None,
         rule=root.get("RU", ["Chinese"])[0],
         black_name=root.get("PB", ["Black"])[0],
         white_name=root.get("PW", ["White"])[0],
@@ -373,18 +383,59 @@ def validate_import(raw: bytes) -> tuple[SgfGame, str]:
     return game, text
 
 
-def save_record(g: SgfGame, records_dir: Path) -> Path:
-    """保存到 records/YYYY-MM-DD/NNN-结果.sgf，返回路径。结果用 SGF 标准码（语言中立）。"""
-    day_dir = records_dir / (g.date or datetime.now().strftime("%Y-%m-%d"))
-    day_dir.mkdir(parents=True, exist_ok=True)
-    seq = len(list(day_dir.glob("*.sgf"))) + 1
-    tag = (g.result or "?").replace(",", "-")
-    path = day_dir / f"{seq:03d}-{tag}.sgf"
-    n = 1
-    while path.exists():
-        n += 1
-        path = day_dir / f"{seq:03d}-{tag}-{n}.sgf"
-    path.write_text(g.to_sgf(), encoding="utf-8")
+class RecordFile(BaseModel):
+    """在存谱之前固定目标和内容，跨天或重启重试时不重新编号。"""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+    day: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    filename: str = Field(pattern=r"^[0-9]+-[0-9A-Za-z+.-]+\.sgf$")
+    content: str = Field(min_length=1)
+
+    @classmethod
+    def prepare(cls, game: SgfGame, folder: Path) -> RecordFile:
+        day = game.date or datetime.now().strftime("%Y-%m-%d")
+        directory = folder / day
+        tag = (game.result or "unknown").replace(",", "-")
+        try:
+            seq = len(list(directory.glob("*.sgf"))) + 1
+            while (directory / f"{seq:03d}-{tag}.sgf").exists():
+                seq += 1
+        except OSError:
+            # 日期目录暂不可读时仍需能在库根目录保存待写结果。
+            seq = 1
+        return cls(day=day, filename=f"{seq:03d}-{tag}.sgf", content=game.to_sgf())
+
+
+def save_record(g: SgfGame | RecordFile, records_dir: Path) -> Path:
+    """同目录原子发布完整 SGF；重试只接受内容一致的同名文件。"""
+    record = g if isinstance(g, RecordFile) else RecordFile.prepare(g, records_dir)
+    folder = records_dir / record.day
+    if not folder.resolve().is_relative_to(records_dir.resolve()):
+        raise OSError
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / record.filename
+    data = record.content.encode("utf-8")
+    if path.exists():
+        if path.is_symlink() or path.read_bytes() != data:
+            raise FileExistsError(path)
+        return path
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+        tmp = folder / f.name
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        except OSError:
+            f.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        if os.name == "nt":
+            tmp.rename(path)  # Windows 的 rename 拒绝覆盖目标。
+        else:
+            os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return path
 
 

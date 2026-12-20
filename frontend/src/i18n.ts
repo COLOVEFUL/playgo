@@ -70,6 +70,17 @@ export function t(key: MsgKey, params?: Record<string, string | number>): string
 
 // ── 错误码 → 文案（与后端 errors.py 的 code 一一对应） ──
 const ERR_KEY: Record<string, MsgKey> = {
+  "game.conflict": "err.game_conflict",
+  "game.stale": "err.game_stale",
+  "recovery.save_failed": "err.save_failed",
+  "recovery.invalid": "err.save_invalid",
+  "trial.invalid": "err.trial_invalid",
+  "trial.save_failed": "err.trial_save",
+  "recovery.result_pending": "err.result_pending",
+  "recovery.result_invalid": "err.result_invalid",
+  "record.stale": "err.record_stale",
+  "practice.unavailable": "practice.unavailable",
+  "review.invalid_result": "rv.invalid_result",
   "variation.stale": "err.variation_stale",
   "game.bad_board_size": "err.game_bad_board_size",
   "game.bad_difficulty": "err.game_bad_difficulty",

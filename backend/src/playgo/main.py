@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
+import hashlib
 import logging
 import time
 import uuid
@@ -31,9 +31,21 @@ from playgo.game import (
 )
 from playgo.hints import HintService
 from playgo.katago import Analysis, EngineError, EngineManager, package_installed
+from playgo.library import RecordIndex
+from playgo.practice import PracticeReq, evaluate_choice
 from playgo.record_import import EXTENSIONS, import_text
+from playgo.recovery import Checkpoint, RecoveryStore
+from playgo.review_cache import (
+    append_position,
+    load_prefix,
+    read_analysis,
+    review_opening,
+    valid_position,
+    write_complete,
+)
 from playgo.rules import BLACK, EMPTY, WHITE, IllegalMove, opponent
-from playgo.sgf import SgfGame, list_records, parse_sgf, save_record
+from playgo.sgf import SgfGame, parse_sgf, save_record
+from playgo.trials import TrialStore
 from playgo.variations import variation_stream
 
 if TYPE_CHECKING:
@@ -48,6 +60,11 @@ app = FastAPI(title="弈 · PlayGo")
 class AppState:
     def __init__(self) -> None:
         self.game: GameSession | None = None
+        self.recovery = RecoveryStore()
+        self.trials = TrialStore()
+        self.revision = uuid.uuid4().hex
+        self._saved_id: str | None = None
+        self._saved_file: str | None = None
         self.engine = EngineManager()
         self.hints = HintService()
         self.downloads = DownloadManager()
@@ -60,10 +77,18 @@ class AppState:
         # 同一引擎的复盘快搜按 (file, 手数) 复用，切换或升级引擎时清空。
         self._review_hint_cache: dict[tuple[str, int], dict] = {}
         self.review_jobs: dict[str, dict] = {}  # file -> {progress, done, ...}
+        self.review_lock = asyncio.Lock()
+        # 登记和替换只互斥同一谱。后台搜索本身仍由 review_lock 串行化。
+        self.review_controls: dict[str, asyncio.Lock] = {}
+        self.library: RecordIndex | None = None
+
+    def refresh_records(self) -> None:
+        if self.library:
+            self.library.start(force=True)
 
     async def broadcast(self, event: dict) -> None:
         dead = []
-        for ws in self.clients:
+        for ws in tuple(self.clients):
             try:
                 await ws.send_json(event)
             except Exception:  # noqa: BLE001
@@ -71,28 +96,128 @@ class AppState:
         for ws in dead:
             self.clients.discard(ws)
 
+    def session_info(self) -> dict:
+        return {
+            "revision": self.revision,
+            "paused": self.recovery.paused.summary() if self.recovery.paused else None,
+            "recovered": self.recovery.recovered,
+            "finishing": self.recovery.finishing,
+            "error": self.recovery.error,
+            "trials": [g.summary() for g in self.trials.games],
+            "trial_error": self.trials.error,
+        }
+
+    def view(self) -> dict:
+        g = self.game
+        return {
+            "game": g.snapshot()
+            | {
+                "clocks": g.clock_view(),
+                "saved_file": self._saved_file
+                if g.id == self._saved_id and not self.recovery.finishing
+                else None,
+            }
+            if g
+            else None,
+            "session": self.session_info(),
+        }
+
+    def check(self, revision: str | None, *, required: bool = False) -> None:
+        if (required or revision is not None) and revision != self.revision:
+            raise HTTPException(409, err_detail("game.stale"))
+
+    def save(self, g: GameSession, *, required: bool = False) -> Checkpoint | None:
+        try:
+            return self.recovery.write(g)
+        except (OSError, ValueError) as exc:
+            log.exception("保存未完棋局失败")
+            if required:
+                raise HTTPException(503, err_detail("recovery.save_failed")) from exc
+            self.recovery.error = "recovery.save_failed"
+            return None
+
+    def save_trial(
+        self, game: GameSession, previous: GameSession | None = None, *, required: bool = False
+    ) -> None:
+        try:
+            self.trials.save(game, previous)
+        except (OSError, ValueError) as exc:
+            log.exception("保存试下失败")
+            if required:
+                raise HTTPException(503, err_detail("trial.save_failed")) from exc
+            self.trials.error = "trial.save_failed"
+
+    def periodic_save(self, g: GameSession, now: float) -> None:
+        """走时期间记录余时，不使正在等待用户选择的确认失效。"""
+        clock = g.clocks[g.to_play]
+        if (
+            self.game is g
+            and g.status == STATUS_PLAYING
+            and not g.cfg.takeover
+            and not clock.unlimited
+            and now - self.recovery.last_write >= (1 if clock.in_byo else 10)
+        ):
+            self.save(g)
+
+    def changed(self, g: GameSession) -> None:
+        """在首次让出事件循环前更新版本，避免两个标签页都通过同一次确认。"""
+        if self.game is g:
+            self.revision = uuid.uuid4().hex
+            if g.cfg.takeover:
+                self.save_trial(g)
+            elif g.status != STATUS_ENDED:
+                self.save(g)
+
+    def stop_ai(self) -> None:
+        if self._ai_task and not self._ai_task.done():
+            self._ai_task.cancel()
+        self._ai_task = None
+
+    async def activate(self, g: GameSession | None) -> dict:
+        """目标已校验且需要的存盘已完成，才交接活动会话。"""
+        self.stop_ai()
+        self.game = g
+        self.revision = uuid.uuid4().hex
+        revision = self.revision
+        self._hint_cache = None
+        self._terr_cache = None
+        try:
+            await self.hints.cancel_stale()
+        finally:
+            # 交接已经生效，即使请求被取消也要完成广播和 AI 调度。
+            if self.game is g:
+                self.emit_state()
+                if g and g.status == STATUS_SCORING and g.score_preview is None:
+                    if revision == self.revision:
+                        asyncio.ensure_future(self.auto_scoring(g))
+                elif self._ai_needs_move() and (self._ai_task is None or self._ai_task.done()):
+                    self.schedule_ai()
+        # 同一局在等待期间进入读秒也会更新 revision，不视为换局。
+        if self.game is not g:
+            raise HTTPException(409, err_detail("game.stale"))
+        if g is None:
+            return self.view()
+        return g.snapshot() | {"clocks": g.clock_view(), "session": self.session_info()}
+
     def emit_state(self, *, clocks_only: bool = False) -> None:
         """构造并广播状态事件（fire-and-forget 任务）。"""
-        if not self.game:
-            return
-        snap = self.game.snapshot()
-        event = {
-            "type": "clocks",
-            "clocks": self.game.clock_view(),
-            "to_play": snap["to_play"],
-            "status": snap["status"],
-        }
-        if clocks_only:
-            asyncio.ensure_future(self.broadcast(event))
-            return
-        snap["clocks"] = self.game.clock_view()
-        asyncio.ensure_future(self.broadcast({"type": "state", "game": snap}))
+        g = self.game
+        if clocks_only and g:
+            event = {
+                "type": "clocks",
+                "revision": self.revision,
+                "clocks": g.clock_view(),
+                "to_play": g.to_play,
+                "status": g.status,
+            }
+        else:
+            event = {"type": "state", **self.view()}
+        asyncio.ensure_future(self.broadcast(event))
 
     # ── AI 行棋编排 ─────────────────────────────────────
 
     def schedule_ai(self) -> None:
-        if self._ai_task and not self._ai_task.done():
-            self._ai_task.cancel()
+        self.stop_ai()
         if not self._ai_needs_move():
             return
         self._ai_task = asyncio.create_task(self._ai_move())
@@ -110,6 +235,12 @@ class AppState:
         g = self.game
         if not g:
             return
+        task = self._ai_task
+
+        def current() -> bool:
+            # 同一盘悔棋重走也会重新调度，旧任务不能修改新任务的思考状态。
+            return self.game is g and self._ai_task is task
+
         g.ai_thinking = True
         self.emit_state()
         try:
@@ -122,36 +253,51 @@ class AppState:
                 komi=g.cfg.komi,
                 style=g.cfg.ai_style,
             )
-            if self.game is not g or not self._ai_needs_move():  # 期间被悔棋/新对局
+            if (
+                not current()
+                or not self._ai_needs_move()
+                or moves != [(m.color, m.point) for m in g.moves]
+            ):
                 return
             if point is None:
                 g.pass_move(g.to_play)
             else:
                 g.play(g.to_play, point)
+            self.changed(g)
             await self.hints.cancel_stale()
         except (EngineError, IllegalMove) as e:
+            if not current():
+                return
+            if g.status == STATUS_ENDED:
+                self.changed(g)
+                await finalize_game()
             log.exception("AI 行棋失败: %s", e)
             asyncio.ensure_future(self.broadcast({"type": "error", "error": payload_of(e)}))
         finally:
-            if g:
+            if current():
                 g.ai_thinking = False
-            self.emit_state()
+                self.emit_state()
         # 若点目阶段到来（双停一手），触发自动死活判定
-        if g and g.status == STATUS_SCORING:
+        if current() and g.status == STATUS_SCORING:
             await self.auto_scoring()
 
     # ── 终局自动点目 ─────────────────────────────────────
 
-    async def auto_scoring(self) -> None:
+    async def auto_scoring(self, expected: GameSession | None = None) -> None:
         g = self.game
-        if not g or g.status != STATUS_SCORING:
+        if not g or (expected is not None and g is not expected) or g.status != STATUS_SCORING:
             return
+        revision = self.revision
+
+        def current() -> bool:
+            return self.game is g and g.status == STATUS_SCORING and self.revision == revision
+
         try:
             await self.engine.ensure_started()
-            if self.game is not g or g.status != STATUS_SCORING:
+            if not current():
                 return
             ana = await self.analyze_current(visits=None, territory=True)
-            if self.game is not g or g.status != STATUS_SCORING:
+            if not current():
                 return  # 判定期间玩家已"继续对弈"，不拉回点目
             assert ana is not None
             dead: set[int] = set()
@@ -164,8 +310,10 @@ class AppState:
             g.enter_scoring(dead)
         except EngineError as e:
             log.exception("自动点目失败: %s", e)
-            if g.status == STATUS_SCORING:
-                g.enter_scoring(set())  # 无引擎时手动点目
+            if not current():
+                return
+            g.enter_scoring(set())  # 无引擎时手动点目
+        self.changed(g)
         self.emit_state()
 
     async def analyze_current(
@@ -212,27 +360,39 @@ state = AppState()
 # ── 请求模型 ─────────────────────────────────────────────
 
 
-class NewGameReq(BaseModel):
-    mode: str = "pvp"  # pvp | ai
+class GameAction(BaseModel):
+    revision: str | None = None
+
+
+class SwitchReq(GameAction):
+    decision: Literal["discard", "suspend"] | None = None
+
+
+class RestoreTrialReq(SwitchReq):
+    id: str
+
+
+class NewGameReq(SwitchReq):
+    mode: Literal["pvp", "ai"] = "pvp"
     size: int = Field(default=settings.BOARD_SIZE, strict=True)
     difficulty: str = settings.DEFAULT_DIFFICULTY
-    ai_style: str = "rank"
-    human_color: int = BLACK
+    ai_style: str = "auto"
+    human_color: Literal[1, 2] = BLACK
     time_preset: str = "standard"  # standard | blitz | long | free
-    komi: float = settings.KOMI
+    komi: float = Field(default=settings.KOMI, allow_inf_nan=False)
     black_name: str = "Black"
     white_name: str = "White"
 
 
-class MoveReq(BaseModel):
+class MoveReq(GameAction):
     point: int
 
 
-class ResignReq(BaseModel):
-    color: int
+class ResignReq(GameAction):
+    color: int = Field(strict=True, ge=BLACK, le=WHITE)
 
 
-class DeadStonesReq(BaseModel):
+class DeadStonesReq(GameAction):
     points: list[int]
 
 
@@ -244,14 +404,23 @@ class SelectReq(BaseModel):
     id: str  # 对应 settings.PACKAGES 中的引擎包
 
 
+class CursorReq(BaseModel):
+    file: str
+    record_version: str
+    moves: int = Field(ge=0, strict=True)
+
+
 class ReviewReq(BaseModel):
     file: str
     force: bool = False  # 自动进入复用合格缓存；手动按钮可强制重算
+    record_version: str | None = None
+    action: Literal["auto", "pause", "resume", "current"] = "auto"
 
 
-class TakeoverReq(BaseModel):
+class TakeoverReq(SwitchReq):
     file: str
-    moves: int  # 接管前已重放的手数（0 为起始局面，可能有摆子）
+    record_version: str | None = None
+    moves: int = Field(strict=True)  # 接管前已重放的手数（0 为起始局面，可能有摆子）
     point: int | None = None  # 点击复盘棋盘时一并落下首手，按钮接管时省略
 
 
@@ -271,10 +440,17 @@ class VariationReq(BaseModel):
 async def get_state() -> dict:
     return {
         "board_sizes": settings.BOARD_SIZES,
-        "game": state.game.snapshot() | {"clocks": state.game.clock_view()} if state.game else None,
+        **state.view(),
         "engine": state.engine.status(),
         "downloading": state.downloads.busy,
     }
+
+
+@app.post("/api/session/new")
+async def guarded_new_game(req: NewGameReq) -> dict:
+    """专用入口避免在确认期间服务退回旧协议时无条件创建新局。"""
+    state.check(req.revision, required=True)
+    return await new_game(req)
 
 
 @app.post("/api/game/new")
@@ -282,75 +458,167 @@ async def new_game(req: NewGameReq) -> dict:
     if req.size not in settings.BOARD_SIZES:
         raise HTTPException(400, err_detail("game.bad_board_size"))
     difficulty = settings.normalize_difficulty(req.difficulty)
+    style = "rank"
     if req.mode == "ai":
         if difficulty not in settings.DIFFICULTY_PRESETS:
             raise HTTPException(400, err_detail("game.bad_difficulty"))
-        if req.ai_style not in {"rank", "human"}:
+        human_installed = state.engine.status()["human_sl"]["installed"]
+        # 开局只解析一次。安装模型、切换引擎不会改变正在进行的对局模式。
+        style = (
+            settings.default_ai_style(human_installed=human_installed)
+            if req.ai_style == "auto"
+            else req.ai_style
+        )
+        if style not in {"rank", "human"}:
             raise HTTPException(400, err_detail("game.bad_difficulty"))
-        if (
-            req.ai_style == "rank"
-            and difficulty != "max"
-            and difficulty not in settings.QUICK_RANKS
-        ):
+        if style == "rank" and difficulty != "max" and difficulty not in settings.QUICK_RANKS:
             raise HTTPException(400, err_detail("game.quick_rank_unavailable"))
-        if (
-            req.ai_style == "human"
-            and difficulty != "max"
-            and not state.engine.status()["human_sl"]["installed"]
-        ):
+        if style == "human" and difficulty != "max" and not human_installed:
             raise HTTPException(400, err_detail("engine.human_model_required"))
-    if state._ai_task and not state._ai_task.done():
-        state._ai_task.cancel()
     ts = settings.TimeSettings.presets().get(req.time_preset, settings.TimeSettings())
     ai_color = BLACK + WHITE - req.human_color if req.mode == "ai" else None
     cfg = GameConfig(
         mode=req.mode,
         size=req.size,
         difficulty=difficulty if req.mode == "ai" else settings.DEFAULT_DIFFICULTY,
-        ai_style=req.ai_style,
+        ai_style=style,
         human_color=req.human_color,
         komi=req.komi,
         time=ts,
         black_name="KataGo" if ai_color == BLACK else req.black_name,
         white_name="KataGo" if ai_color == WHITE else req.white_name,
     )
-    state.game = GameSession(cfg)
-    await state.hints.cancel_stale()
-    state._hint_cache = None
-    state._terr_cache = None
-    state.emit_state()
-    state.schedule_ai()  # AI 执黑先走
-    return state.game.snapshot() | {"clocks": state.game.clock_view()}
+    return await _switch(req, GameSession(cfg))
 
 
-def _game() -> GameSession:
+def _game(req: GameAction | None = None, *, require_revision: bool = False) -> GameSession:
+    state.check(req.revision if req else None, required=require_revision)
     if not state.game:
         raise HTTPException(400, err_detail("game.not_started"))
     return state.game
 
 
+def _guard_switch(req: SwitchReq, target: GameSession, *, restoring: bool) -> Checkpoint | None:
+    """只有正式棋需要用户决定保存或放弃。旧客户端的退出试下决定不删除试下。"""
+    old = state.game
+    trial = old is not None and old.cfg.takeover
+    formal = old is not None and not trial and old.status != STATUS_ENDED
+    replacing = not restoring and not target.cfg.takeover and state.recovery.paused is not None
+    rotating = target.cfg.takeover and bool(state.trials.games)
+    state.check(req.revision, required=req.decision is not None or restoring or trial or rotating)
+    if state.recovery.finishing:
+        raise HTTPException(409, err_detail("recovery.result_pending"))
+    if formal and old and target.cfg.takeover:
+        if req.decision != "suspend":
+            raise HTTPException(409, err_detail("game.conflict"))
+        return state.save(old, required=True)
+    if formal or replacing:
+        if req.decision != "discard":
+            raise HTTPException(409, err_detail("game.conflict"))
+    elif req.decision is not None and not (trial and req.decision == "discard"):
+        raise HTTPException(409, err_detail("game.stale"))
+    return None
+
+
+async def _switch(req: SwitchReq, target: GameSession, *, restoring: bool = False) -> dict:
+    """新旧试下一次写入。持久化成功前不改暂停状态、不取消 AI、不切换活动棋局。"""
+    paused = _guard_switch(req, target, restoring=restoring)
+    old = state.game if state.game and state.game.cfg.takeover else None
+    if target.cfg.takeover:
+        state.save_trial(target, old, required=True)
+        if paused:
+            state.recovery.paused = paused
+            state.recovery.recovered = False
+    else:
+        if old:
+            state.save_trial(old, required=True)
+        state.save(target, required=True)
+        state.recovery.paused = None
+        state.recovery.recovered = False
+    return await state.activate(target)
+
+
+@app.post("/api/game/suspend")
+async def suspend_game(req: GameAction) -> dict:
+    state.check(req.revision, required=True)
+    g = _game()
+    if g.cfg.takeover or g.status == STATUS_ENDED or state.recovery.paused is not None:
+        raise HTTPException(409, err_detail("game.conflict"))
+    state.recovery.paused = state.save(g, required=True)
+    state.recovery.recovered = False
+    return await state.activate(None)
+
+
+@app.post("/api/game/restore")
+async def restore_game(req: SwitchReq) -> dict:
+    state.check(req.revision, required=True)
+    saved = state.recovery.paused
+    if saved is None:
+        raise HTTPException(409, err_detail("game.stale"))
+    return await _switch(req, saved.restore(), restoring=True)
+
+
+@app.post("/api/game/retry-save")
+async def retry_save(req: GameAction) -> dict:
+    state.check(req.revision, required=True)
+    if state.trials.error == "trial.save_failed" and state.game and state.game.cfg.takeover:
+        state.save_trial(state.game, required=True)
+        state.emit_state()
+        return state.view()
+    if state.recovery.error != "recovery.save_failed":
+        raise HTTPException(409, err_detail("game.conflict"))
+    if state.recovery.pending is not None:
+        await finalize_game()
+    else:
+        g = _game()
+        if g.cfg.takeover or g.status == STATUS_ENDED:
+            raise HTTPException(409, err_detail("game.conflict"))
+        state.save(g, required=True)
+    state.emit_state()
+    return state.view()
+
+
+async def _move_error(g: GameSession, exc: IllegalMove) -> HTTPException:
+    if exc.code == "game.ended_by_timeout":
+        state.changed(g)
+        await finalize_game()
+        await state.hints.cancel_stale()
+        state.emit_state()
+    return HTTPException(400, err_detail(exc.code, exc.params))
+
+
 @app.post("/api/game/move")
 async def play_move(req: MoveReq) -> dict:
-    g = _game()
+    g = _game(req)
+    if state._ai_needs_move():
+        raise HTTPException(409, err_detail("game.not_your_turn"))
     try:
         g.play(g.to_play, req.point)
     except IllegalMove as e:
-        raise HTTPException(400, err_detail(e.code, e.params)) from e
+        raise await _move_error(g, e) from e
+    state.changed(g)
     await state.hints.cancel_stale()
     state.emit_state()
+    if state.game is not g:
+        return {"ok": True}
     state.schedule_ai()
     return {"ok": True}
 
 
 @app.post("/api/game/pass")
-async def pass_move() -> dict:
-    g = _game()
+async def pass_move(req: GameAction | None = None) -> dict:
+    g = _game(req)
+    if state._ai_needs_move():
+        raise HTTPException(409, err_detail("game.not_your_turn"))
     try:
         g.pass_move(g.to_play)
     except IllegalMove as e:
-        raise HTTPException(400, err_detail(e.code, e.params)) from e
+        raise await _move_error(g, e) from e
+    state.changed(g)
     await state.hints.cancel_stale()
     state.emit_state()
+    if state.game is not g:
+        return {"ok": True}
     if g.status == STATUS_SCORING:
         await state.auto_scoring()
     else:
@@ -359,95 +627,129 @@ async def pass_move() -> dict:
 
 
 @app.post("/api/game/score")
-async def request_score() -> dict:
+async def request_score(req: GameAction | None = None) -> dict:
     """对弈中主动点目：引擎判定死活并给出预览（已在点目则幂等返回）。"""
-    g = _game()
+    g = _game(req)
     if g.status == STATUS_ENDED:
         raise HTTPException(400, err_detail("game.ended"))
-    if state._ai_task and not state._ai_task.done():
-        state._ai_task.cancel()  # 在途 AI 行棋作废（点目阶段其回复本就会被丢弃）
+    entered = g.request_scoring()
+    if g.status == STATUS_ENDED:
+        state.stop_ai()
+        exc = IllegalMove("超时判负", code="game.ended_by_timeout")
+        raise await _move_error(g, exc)
+    if entered:
+        state.stop_ai()
         g.ai_thinking = False
-    if g.request_scoring():
+        state.changed(g)
         await state.hints.cancel_stale()
         state.emit_state()
-        await state.auto_scoring()
+        if state.game is g:
+            await state.auto_scoring()
     return {"ok": True, "score_preview": g.score_preview}
 
 
 @app.post("/api/game/resign")
 async def resign(req: ResignReq) -> dict:
-    g = _game()
-    if state._ai_task and not state._ai_task.done():
-        state._ai_task.cancel()
+    g = _game(req, require_revision=True)
+    if g.status == STATUS_ENDED:
+        raise HTTPException(400, err_detail("game.ended"))
+    state.stop_ai()
     g.resign(req.color)
-    await state.hints.cancel_stale()
+    state.changed(g)
     await finalize_game()
+    await state.hints.cancel_stale()
     state.emit_state()
     return {"ok": True, "result": g.result}
 
 
 @app.post("/api/game/undo")
-async def undo() -> dict:
-    g = _game()
-    if state._ai_task and not state._ai_task.done():
-        state._ai_task.cancel()
-        g.ai_thinking = False
+async def undo(req: GameAction | None = None) -> dict:
+    g = _game(req)
     n = g.undo()
+    if not n:
+        return {"ok": False, "undid": 0}
+    state.stop_ai()
+    g.ai_thinking = False
+    state.changed(g)
     await state.hints.cancel_stale()
     state._hint_cache = None
     state._terr_cache = None
     state.emit_state()
-    return {"ok": bool(n), "undid": n}
+    return {"ok": True, "undid": n}
 
 
 @app.post("/api/game/dead-stones")
 async def set_dead_stones(req: DeadStonesReq) -> dict:
-    g = _game()
+    g = _game(req)
+    if g.score_preview is None or any(
+        not 0 <= p < len(g.board.grid) or not g.board.grid[p] for p in req.points
+    ):
+        raise HTTPException(409, err_detail("game.stale"))
     try:
         g.set_dead_stones(set(req.points))
     except IllegalMove as e:
         raise HTTPException(400, err_detail(e.code, e.params)) from e
+    state.changed(g)
     state.emit_state()
     return {"ok": True, "score_preview": g.score_preview}
 
 
 @app.post("/api/game/confirm-score")
-async def confirm_score() -> dict:
-    g = _game()
+async def confirm_score(req: GameAction | None = None) -> dict:
+    g = _game(req, require_revision=True)
+    if g.status == STATUS_SCORING and g.score_preview is None:
+        raise HTTPException(409, err_detail("game.stale"))
     try:
         g.confirm_score()
     except IllegalMove as e:
         raise HTTPException(400, err_detail(e.code, e.params)) from e
-    await state.hints.cancel_stale()
+    state.changed(g)
     await finalize_game()
+    await state.hints.cancel_stale()
     state.emit_state()
     return {"ok": True, "result": g.result}
 
 
 @app.post("/api/game/resume")
-async def resume_game() -> dict:
+async def resume_game(req: GameAction | None = None) -> dict:
     """拒绝点目结果，返回对弈（手数不动；若轮到 AI 则重新驱动行棋）。"""
-    g = _game()
+    g = _game(req)
     if not g.resume():
         raise HTTPException(400, err_detail("scoring.not_active"))
+    state.changed(g)
     await state.hints.cancel_stale()
     state.emit_state()
+    if state.game is not g:
+        return {"ok": True}
     state.schedule_ai()
     return {"ok": True}
 
 
 async def finalize_game() -> None:
-    """终局：保存 SGF 并广播（复盘接管试下不存谱，避免半盘推演污染棋谱库）。"""
+    """先固化终局，再存谱和清理。重启时可以没有活动会话。"""
     g = state.game
-    if not g or g.status != STATUS_ENDED:
+    store = state.recovery
+    if store.pending is None and (
+        not g or g.status != STATUS_ENDED or g.cfg.takeover or state._saved_id == g.id
+    ):
         return
-    if g.cfg.takeover:
-        return
-    path = save_record(g.to_sgf(), settings.RECORDS_DIR)
-    asyncio.ensure_future(
-        state.broadcast({"type": "saved", "path": str(path.relative_to(settings.PROJECT_DIR))})
-    )
-    log.info("棋谱已保存: %s", path)
+    try:
+        pending = store.prepare_result(g, settings.RECORDS_DIR)
+        path = save_record(pending.record, settings.RECORDS_DIR)
+        if state._saved_id != pending.game_id:
+            state._saved_id = pending.game_id
+            state._saved_file = path.relative_to(settings.RECORDS_DIR).as_posix()
+            asyncio.ensure_future(
+                state.broadcast(
+                    {"type": "saved", "path": str(path.relative_to(settings.PROJECT_DIR))}
+                )
+            )
+            log.info("棋谱已保存: %s", path)
+        store.complete_result()
+        state.refresh_records()
+    except (OSError, ValueError):
+        log.exception("终局存谱或清理恢复记录失败")
+        store.error = "recovery.save_failed"
 
 
 @app.get("/api/game/hint/stream")
@@ -536,6 +838,7 @@ async def territory() -> dict:
     assert ana is not None
     return {
         "move_count": move_count,
+        "visits": ana.visits,
         "winrate_black": ana.winrate_black,
         "score_lead_black": ana.score_lead_black,
         "ownership": ana.ownership,
@@ -545,9 +848,36 @@ async def territory() -> dict:
 # ── 棋谱库与复盘 ─────────────────────────────────────────
 
 
+def _library() -> RecordIndex:
+    if state.library is None or state.library.root != settings.RECORDS_DIR:
+        state.library = RecordIndex(settings.RECORDS_DIR)
+    return state.library
+
+
 @app.get("/api/records")
-async def records() -> list[dict]:
-    return list_records(settings.RECORDS_DIR)
+async def records(
+    offset: int = 0, limit: int = 30, meta: bool = False, refresh: bool = False
+) -> dict | list[dict]:
+    library = _library()
+    library.start(force=refresh, verify=refresh)
+    if not library.first.is_set():
+        if meta:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(library.first.wait(), 0.07)
+        else:
+            await library.first.wait()
+    page = library.page(max(0, offset), min(100, max(1, limit)), state.review_jobs)
+    return page if meta else page["items"]
+
+
+@app.post("/api/records/cursor")
+async def remember_cursor(req: CursorReq) -> dict:
+    library = _library()
+    if req.file not in library.entries:
+        library.start(force=True)
+        if library.task:
+            await asyncio.shield(library.task)
+    return {"ok": library.remember(req.file, req.record_version, req.moves)}
 
 
 @app.post("/api/records/import")
@@ -571,17 +901,30 @@ async def import_record(request: Request, filename: str) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{uuid.uuid4().hex}.sgf"
     target.write_text(text, encoding="utf-8", newline="")
+    state.refresh_records()
     return {"file": target.relative_to(settings.RECORDS_DIR).as_posix()}
 
 
-def _load_record(file_path: str) -> tuple[SgfGame, Path]:
-    """按库内相对路径读棋谱；不存在或非 .sgf 抛 404。"""
+def _record_path(file_path: str) -> Path:
+    """校验真实文件，并合并相对路径里的分隔符和点目录。"""
     folder = settings.RECORDS_DIR.resolve()
-    f = (folder / file_path).resolve()
+    f = (folder / file_path.replace("\\", "/")).resolve()
     if not f.is_relative_to(folder) or not f.is_file() or f.suffix.lower() != ".sgf":
         raise HTTPException(404, err_detail("record.not_found"))
+    return f
+
+
+def _record_key(path: Path) -> str:
+    return path.relative_to(settings.RECORDS_DIR.resolve()).as_posix()
+
+
+def _load_record(file_path: str) -> tuple[SgfGame, Path, str]:
+    f = _record_path(file_path)
     try:
-        return parse_sgf(f.read_bytes()), f
+        raw = f.read_bytes()
+        return parse_sgf(raw), f, hashlib.sha256(raw).hexdigest()
+    except OSError as exc:
+        raise HTTPException(404, err_detail("record.not_found")) from exc
     except RecordError as exc:
         raise HTTPException(400, err_detail(exc.code, exc.params)) from exc
     except (ValueError, LookupError) as exc:
@@ -590,10 +933,17 @@ def _load_record(file_path: str) -> tuple[SgfGame, Path]:
 
 @app.get("/api/records/{file_path:path}")
 async def record_detail(file_path: str) -> dict:
-    g, f = _load_record(file_path)
-    analysis = _read_review_analysis(f, g)
+    g, f, version = await asyncio.to_thread(_load_record, file_path)
+    file_path = _record_key(f)
+    analysis = await asyncio.to_thread(_read_review_analysis, f, g)
+    if analysis and analysis.get("record_version", version) != version:
+        analysis = None
     return {
         "file": file_path,
+        "record_version": version,
+        "player_color": g.player_color
+        if not file_path.replace("\\", "/").startswith("imported/")
+        else None,
         "takeover_with_move": True,  # 旧服务会静默忽略 point，前端据此启用点击试下
         "size": g.size,
         "komi": g.komi,
@@ -608,31 +958,13 @@ async def record_detail(file_path: str) -> dict:
     }
 
 
-def _review_opening(game: SgfGame) -> dict | None:
-    # 旧版可能把野狐贴目当作 375 目，或忽略开局摆子。普通对局仍可复用原来的缓存。
-    if game.from_fox or game.initial_stones or game.handicap or game.initial_player != BLACK:
-        return {
-            "komi": game.komi,
-            "player": game.initial_player,
-            "stones": [list(stone) for stone in game.initial_stones],
-        }
-    return None
-
-
 def _read_review_analysis(f: Path, game: SgfGame) -> dict | None:
-    try:
-        data = json.loads(f.with_suffix(".analysis.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None  # 缺失/损坏的缓存当作未分析
-    # 旧版按行棋方翻转的数据无效；低预算数据可暂时展示，自动分析会升级。
-    if not isinstance(data, dict) or data.get("perspective") != "black":
-        return None
-    return data if data.get("opening") == _review_opening(game) else None
+    return read_analysis(f, review_opening(game), game.size, len(game.moves) + 1)
 
 
 @app.get("/api/review/hint/stream")
 async def review_hint_stream(file: str, moves: int) -> StreamingResponse:
-    sgf, path = _load_record(file)
+    sgf, path, _ = _load_record(file)
     n = max(0, min(moves, len(sgf.moves)))
     hist = list(sgf.moves[:n])
     return StreamingResponse(
@@ -658,7 +990,7 @@ async def review_hint(file: str, moves: int) -> dict:
     供玩家逐手对照"我下的"与"AI 认为的正着"；响应结构同 /api/game/hint。
     棋谱不可变，同一引擎按 (file, moves) 复用快搜结果。
     """
-    sgf, _f = _load_record(file)
+    sgf, _, _ = _load_record(file)
     n = max(0, min(moves, len(sgf.moves)))
     cached = state._review_hint_cache.get((file, n))
     if cached:
@@ -692,7 +1024,7 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
         raise HTTPException(400, err_detail("move.illegal"))
     played_color = None
     if req.file is not None:
-        source, _ = _load_record(req.file)
+        source, _, _ = _load_record(req.file)
         if req.moves > len(source.moves):
             raise HTTPException(409, err_detail("variation.stale"))
         if req.played:
@@ -733,14 +1065,32 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
     )
 
 
+@app.post("/api/session/trial")
+async def restore_trial(req: RestoreTrialReq) -> dict:
+    """按稳定 ID 恢复，不能让另一页刷新后的第 2 个位置代替原来选中的棋局。"""
+    state.check(req.revision, required=True)
+    trial = next((item for item in state.trials.games if item.id == req.id), None)
+    if trial is None or (state.game and state.game.id == req.id):
+        raise HTTPException(409, err_detail("game.stale"))
+    return await _switch(req, trial.restore())
+
+
+@app.post("/api/session/takeover")
+async def guarded_takeover(req: TakeoverReq) -> dict:
+    state.check(req.revision, required=True)
+    return await review_takeover(req)
+
+
 @app.post("/api/review/takeover")
 async def review_takeover(req: TakeoverReq) -> dict:
     """复盘接管：从棋谱第 moves 手的局面起，开一盘黑白皆由玩家执的试下对局。
 
     不限时、沿用棋谱贴目/棋盘尺寸/对局者名，终局不保存棋谱（cfg.takeover）。
     """
-    sgf, _f = _load_record(req.file)
-    n = max(0, min(req.moves, len(sgf.moves)))
+    sgf, _, version = _load_record(req.file)
+    if req.record_version != version or not 0 <= req.moves <= len(sgf.moves):
+        raise HTTPException(409, err_detail("record.stale"))
+    n = req.moves
     cfg = GameConfig(
         mode=MODE_PVP,
         komi=sgf.komi,
@@ -754,6 +1104,7 @@ async def review_takeover(req: TakeoverReq) -> dict:
         initial_player=sgf.initial_player,
     )
     g = GameSession(cfg)
+    g.review_version = version
     try:
         g.seed_moves(list(sgf.moves[:n]))
         # 首手也在临时对局上校验，非法时保留当前对局和在途 AI。
@@ -761,14 +1112,7 @@ async def review_takeover(req: TakeoverReq) -> dict:
             g.play(g.to_play, req.point)
     except IllegalMove as e:
         raise HTTPException(400, err_detail(e.code, e.params)) from e
-    if state._ai_task and not state._ai_task.done():
-        state._ai_task.cancel()
-    state.game = g
-    await state.hints.cancel_stale()
-    state._hint_cache = None
-    state._terr_cache = None
-    state.emit_state()
-    return g.snapshot() | {"clocks": g.clock_view()}
+    return await _switch(req, g)
 
 
 def _review_pick(ana: Analysis) -> dict | None:
@@ -785,113 +1129,294 @@ def _review_pick(ana: Analysis) -> dict | None:
     return {key: pick[key] for key in ("point", "winrate_black", "score_lead_black")}
 
 
-@app.post("/api/review/analyze")
-async def review_analyze(req: ReviewReq) -> dict:
-    sgf, f = _load_record(req.file)
-    job_key = req.file
-    job: dict = state.review_jobs.get(job_key, {})
-    if job and not job.get("done") and job.get("task") and not job["task"].done():
-        return {
-            "ok": True,
-            "already_running": True,
-            "progress": job["progress"],
-            "analysis": job.get("analysis"),
-        }
-    job = {"progress": 0, "done": False}
-    state.review_jobs[job_key] = job
+@app.post("/api/review/practice", response_model=None)
+async def practice(req: PracticeReq) -> dict | StreamingResponse:
+    sgf, path, version = _load_record(req.file)
+    if version != req.record_version or req.n > len(sgf.moves):
+        raise HTTPException(409, err_detail("record.stale"))
+    data = state.review_jobs.get(_record_key(path), {}).get("analysis")
+    if not req.matches(data, sgf.size**2):
+        # 重算期间旧完整缓存仍可匹配原题；两者都不符时禁止静默改题。
+        data = await asyncio.to_thread(_read_review_analysis, path, sgf)
+    if not data or not req.matches(data, sgf.size**2):
+        raise HTTPException(409, err_detail("practice.unavailable"))
+    if req.line is None:
+        result = await evaluate_choice(sgf, req, data, state.engine)
+        if _load_record(req.file)[2] != version:
+            raise HTTPException(409, err_detail("record.stale"))
+        return result
+    color, played = sgf.moves[req.n - 1]
+    first = played if req.line == "played" else data["positions"][req.n - 1]["best"]["point"]
+    if req.point != first:
+        raise HTTPException(409, err_detail("practice.unavailable"))
+    engine = state.engine.engine
+    if not engine or engine.model.name != req.model or engine.backend != req.backend:
+        raise HTTPException(409, err_detail("practice.unavailable"))
+    return StreamingResponse(
+        variation_stream(
+            state.engine,
+            sgf.moves[: req.n - 1],
+            [first],
+            limit=10,
+            size=sgf.size,
+            komi=sgf.komi,
+            initial_stones=sgf.initial_stones,
+            initial_player=sgf.initial_player,
+            played_color=color,
+            current=lambda: state.engine.engine is engine,
+        ),
+        media_type="application/x-ndjson",
+    )
 
-    def check_engine(engine) -> None:
-        if state.engine.engine is not engine:
-            raise EngineError(code="engine.exited")
 
-    async def _run() -> None:
-        try:
-            engine = await state.engine.ensure_started()
-            visits = settings.review_visits(is_gpu=engine.is_gpu)
-            moves = sgf.moves
-            total = len(moves) + 1
-            metadata = {
-                "file": job_key,
-                "visits": visits,
-                "perspective": "black",
-                "pick_version": 2,  # 旧缓存缺少一选目差，且可能将停一手的次选存成一选
-                "model": engine.model.name,
-                "backend": engine.backend,
-                "record_mtime_ns": f.stat().st_mtime_ns,
-            }
-            cached = _read_review_analysis(f, sgf)
-            if (
-                not req.force
-                and cached
-                and all(
-                    cached.get(key) == value
-                    for key, value in metadata.items()
-                    if key not in {"visits", "file"}
-                )
-                and str(cached.get("file")).replace("\\", "/") == job_key.replace("\\", "/")
-                and cached.get("visits", 0) >= visits
-                and len(cached.get("positions", [])) == total
-            ):
-                job.update(done=True, progress=total)
-                await state.broadcast({"type": "review_done", "file": job_key, "total": total})
-                return
-            data: dict = metadata | {"opening": _review_opening(sgf), "positions": []}
-            job["analysis"] = data
-            hist: list[tuple[int, int | None]] = []
-            to_move = sgf.initial_player
-            for i in range(total):
-                # 一轮复盘绑定同一实例，避免切换引擎后混合不同模型的曲线。
-                check_engine(engine)
+def _review_progress(job: dict) -> dict:
+    return {
+        "status": job["status"],
+        "progress": job["progress"],
+        "total": job["total"],
+        "eta": job.get("eta"),
+        "record_version": job["version"],
+    }
+
+
+async def _review_status(file: str, job: dict, *, snapshot: bool = False) -> None:
+    event = {"type": "review_status", "file": file, **_review_progress(job)}
+    if snapshot:
+        event["analysis"] = job.get("analysis")
+    await state.broadcast(event)
+
+
+def _review_matches(data: dict | None, metadata: dict, game: SgfGame) -> bool:
+    if not data or not isinstance(data.get("positions"), list):
+        return False
+    return (
+        all(data.get(k) == v for k, v in metadata.items() if k not in {"visits", "file"})
+        and str(data.get("file")).replace("\\", "/") == metadata["file"].replace("\\", "/")
+        and type(data.get("visits")) is int
+        and data["visits"] >= metadata["visits"]
+        and len(data["positions"]) == len(game.moves) + 1
+        and all(valid_position(p, n, game.size**2) for n, p in enumerate(data["positions"]))
+    )
+
+
+def _verify_source(path: Path, version: str) -> None:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != version:
+        raise RecordError(code="record.stale")
+
+
+def _check_review(job: dict, path: Path) -> None:
+    if state.engine.engine is not job["engine"]:
+        raise EngineError(code="engine.exited")
+    stat = path.stat()
+    if stat.st_mtime_ns != job["mtime"] or stat.st_size != job["size"]:
+        raise RecordError(code="record.stale")
+
+
+async def _review_write(func, *args):
+    # 取消协程不会中断文件线程。完成本次写入才允许后继任务复用相同临时路径。
+    write = asyncio.create_task(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write
+        raise
+
+
+def _check_positions(valid: bool) -> None:
+    if not valid:
+        raise EngineError(code="review.invalid_result")
+
+
+async def _advance_review(
+    job: dict, game: SgfGame, path: Path, partial: Path, metadata: dict
+) -> None:
+    engine = job["engine"]
+    total = job["total"]
+    times: list[float] = []
+    while job["progress"] < total:
+        await job["gate"].wait()
+        if state.review_lock.locked():
+            job["status"] = "queued"
+            await _review_status(metadata["file"], job)
+        async with state.review_lock:
+            if not job["gate"].is_set():
+                continue
+            if job["status"] == "queued":
+                job["status"] = "running"
+                await _review_status(metadata["file"], job)
+            while job["progress"] < total and job["gate"].is_set():
+                _check_review(job, path)
+                n = job["progress"]
+                start = time.monotonic()
                 ana = await engine.analyze(
-                    hist,
-                    to_move=to_move,
-                    max_visits=visits,
-                    size=sgf.size,
-                    komi=sgf.komi,
-                    initial_stones=sgf.initial_stones,
+                    list(game.moves[:n]),
+                    to_move=opponent(game.moves[n - 1][0]) if n else game.initial_player,
+                    max_visits=metadata["visits"],
+                    size=game.size,
+                    komi=game.komi,
+                    initial_stones=game.initial_stones,
+                    priority=-100,
+                    strict_review=True,
                 )
-                check_engine(engine)
-                data["positions"].append(
-                    {
-                        "n": i,
-                        "winrate_black": ana.winrate_black,
-                        "score_lead_black": ana.score_lead_black,
-                        "best": _review_pick(ana),
-                        "ownership": [round(v, 3) for v in ana.ownership],
-                    }
-                )
-                if i < len(moves):
-                    c, p = moves[i]
-                    hist.append((c, p))
-                    to_move = BLACK + WHITE - c
-                job["progress"] = i + 1
+                _check_review(job, path)
+                position = {
+                    "n": n,
+                    "winrate_black": ana.winrate_black,
+                    "score_lead_black": ana.score_lead_black,
+                    "best": _review_pick(ana),
+                    "ownership": ana.ownership,
+                }
+                _check_positions(valid_position(position, n, game.size**2))
+                # 先验证未经舍入的原始值，避免越界值和布尔值被取整为合法归属。
+                position["ownership"] = [round(v, 3) for v in ana.ownership]
+                await _review_write(append_position, partial, metadata, position)
+                _check_review(job, path)
+                job["analysis"]["positions"].append(position)
+                job["progress"] = n + 1
+                times.append(time.monotonic() - start)
+                if len(times) >= 3:
+                    job["eta"] = round(sum(times[-12:]) / min(12, len(times)) * (total - n - 1))
                 await state.broadcast(
                     {
                         "type": "review_progress",
-                        "file": job_key,
-                        "done": i + 1,
-                        "total": total,
-                        "visits": visits,
-                        "position": data["positions"][-1],
+                        **_review_progress(job),
+                        "file": metadata["file"],
+                        "model": metadata["model"],
+                        "backend": metadata["backend"],
+                        "visits": metadata["visits"],
+                        "done": n + 1,
+                        "position": position,
                     }
                 )
-            check_engine(engine)
-            # 完整计算成功后原子替换缓存，中断不能破坏之前的有效曲线。
-            output = f.with_suffix(".analysis.json")
-            temporary = output.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            temporary.replace(output)
-            job["done"] = True
-            job.pop("analysis", None)
-            await state.broadcast({"type": "review_done", "file": job_key, "total": total})
-        except Exception as e:
-            log.exception("复盘分析失败: %s", e)
-            job["error"] = str(e)
-            job.pop("analysis", None)
-            await state.broadcast({"type": "review_error", "file": job_key, "error": payload_of(e)})
 
-    job["task"] = asyncio.create_task(_run())
-    return {"ok": True}
+
+async def _run_review(job: dict, req: ReviewReq, game: SgfGame, path: Path) -> None:
+    try:
+        engine = job["engine"] = await state.engine.ensure_started()
+        _check_review(job, path)
+        metadata = {
+            "file": req.file,
+            "visits": settings.review_visits(is_gpu=engine.is_gpu),
+            "perspective": "black",
+            "pick_version": 2,
+            "model": engine.model.name,
+            "backend": engine.backend,
+            "record_mtime_ns": job["mtime"],
+            "record_size": job["size"],
+            "record_version": job["version"],
+            "opening": review_opening(game),
+        }
+        partial = path.with_suffix(".analysis.partial.ndjson")
+        total = job["total"]
+        cached = None if req.force else await asyncio.to_thread(_read_review_analysis, path, game)
+        prefix = (
+            []
+            if req.force
+            else await asyncio.to_thread(load_prefix, partial, metadata, total, game.size)
+        )
+        if prefix or not _review_matches(cached, metadata, game):
+            data = metadata | {"positions": prefix}
+            job.update(analysis=data, progress=len(prefix))
+            if prefix:
+                await _review_status(req.file, job, snapshot=True)
+            await _advance_review(job, game, path, partial, metadata)
+            output = path.with_suffix(".analysis.json")
+            _check_positions(_review_matches(data, metadata, game))
+            temporary = await _review_write(write_complete, output, data)
+            await asyncio.to_thread(_verify_source, path, job["version"])
+            _check_review(job, path)
+            temporary.replace(output)
+            with contextlib.suppress(OSError):
+                partial.unlink(missing_ok=True)
+        job.update(done=True, status="done", progress=total)
+        state.refresh_records()
+        job.pop("analysis", None)
+        await state.broadcast(
+            {
+                "type": "review_done",
+                "file": req.file,
+                "total": total,
+                "record_version": job["version"],
+            }
+        )
+    except Exception as exc:
+        log.exception("复盘分析失败: %s", exc)
+        job.update(error=str(exc), status="error")
+        job.pop("analysis", None)
+        await state.broadcast(
+            {
+                "type": "review_error",
+                "file": req.file,
+                "error": payload_of(exc),
+                "record_version": job["version"],
+            }
+        )
+
+
+@app.post("/api/review/analyze")
+async def review_analyze(req: ReviewReq) -> dict:
+    key = _record_key(_record_path(req.file))
+    async with state.review_controls.setdefault(key, asyncio.Lock()):
+        return await _submit_review(req.model_copy(update={"file": key}))
+
+
+async def _submit_review(req: ReviewReq) -> dict:
+    sgf, path, version = _load_record(req.file)
+    if req.record_version is not None and req.record_version != version:
+        raise HTTPException(409, err_detail("record.stale"))
+    job = state.review_jobs.get(req.file)
+    pause = req.action in {"pause", "current"}
+    if job and job.get("task") and not job["task"].done():
+        if job["version"] != version or (
+            job["status"] == "paused"
+            and (
+                req.force
+                or (
+                    req.action == "resume"
+                    and job.get("engine") is not None
+                    and job["engine"] is not state.engine.engine
+                )
+            )
+        ):
+            job["task"].cancel()
+            await asyncio.gather(job["task"], return_exceptions=True)
+            # 取消期间文件可能再次被外部替换，不能把旧请求套到新内容。
+            sgf, path, version = _load_record(req.file)
+            if req.record_version is not None and req.record_version != version:
+                raise HTTPException(409, err_detail("record.stale"))
+        else:
+            if pause:
+                job["gate"].clear()
+                job["status"] = "paused"
+            elif req.action == "resume" and job["status"] == "paused":
+                job["status"] = "queued" if state.review_lock.locked() else "running"
+                job["gate"].set()
+            if req.action != "auto":
+                await _review_status(req.file, job)
+            return {
+                "ok": True,
+                "already_running": True,
+                **_review_progress(job),
+                "analysis": job.get("analysis"),
+            }
+    if pause:
+        return {"ok": True, "status": "done" if job and job.get("done") else "paused"}
+    stat = path.stat()
+    gate = asyncio.Event()
+    gate.set()
+    job = {
+        "progress": 0,
+        "done": False,
+        "total": len(sgf.moves) + 1,
+        "status": "queued" if state.review_lock.locked() else "running",
+        "gate": gate,
+        "version": version,
+        "mtime": stat.st_mtime_ns,
+        "size": stat.st_size,
+    }
+    state.review_jobs[req.file] = job
+    job["task"] = asyncio.create_task(_run_review(job, req, sgf, path))
+    return {"ok": True, **_review_progress(job)}
 
 
 # ── 引擎管理 ─────────────────────────────────────────────
@@ -977,10 +1502,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     state.clients.add(ws)
     try:
-        if state.game:
-            snap = state.game.snapshot()
-            snap["clocks"] = state.game.clock_view()
-            await ws.send_json({"type": "state", "game": snap})
+        await ws.send_json({"type": "state", **state.view()})
         await ws.send_json({"type": "engine", "engine": state.engine.status()})
         while True:
             msg = await ws.receive_json()
@@ -1007,17 +1529,25 @@ async def _ticker() -> None:
         changed = g.tick()
         now = time.monotonic()
         if changed:
-            await state.hints.cancel_stale()
+            state.changed(g)
             if g.status == STATUS_ENDED:
                 await finalize_game()
+            await state.hints.cancel_stale()
             state.emit_state()
         elif now - last_bcast >= 1.0 and g.status == STATUS_PLAYING:
             last_bcast = now
-            state.emit_state(clocks_only=True)
+            previous = state.recovery.error
+            state.periodic_save(g, now)
+            state.emit_state(clocks_only=previous == state.recovery.error)
 
 
 @app.on_event("startup")
 async def startup() -> None:
+    state.recovery.load(settings.RECORDS_DIR)
+    state.trials.load(settings.RECORDS_DIR)
+    if state.recovery.pending is not None:
+        await finalize_game()
+    _library().start()
     state.ticker = asyncio.create_task(_ticker())
 
     async def _warm_engine() -> None:
@@ -1043,12 +1573,25 @@ async def startup() -> None:
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    reviews = [job["task"] for job in state.review_jobs.values() if job.get("task")]
+    for task in reviews:
+        task.cancel()
+    await asyncio.gather(*reviews, return_exceptions=True)
+    g = state.game
+    if state.recovery.pending is not None:
+        await finalize_game()
+    elif g and g.cfg.takeover:
+        state.save_trial(g)
+    elif g and g.status != STATUS_ENDED:
+        state.save(g)
     if state.ticker:
         state.ticker.cancel()
     if state._ai_task and not state._ai_task.done():
         state._ai_task.cancel()
     await state.hints.cancel_all()
     await state.engine.shutdown()
+    if state.library:
+        await state.library.close()
 
 
 # ── 前端静态托管 ─────────────────────────────────────────

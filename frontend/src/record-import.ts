@@ -8,7 +8,7 @@ let importing = false;
 function updateImportButtons(): void {
   document.querySelectorAll<HTMLButtonElement>("[data-record-import]").forEach((button) => {
     button.disabled = importing;
-    button.textContent = t(importing ? "rec.importing" : "rec.import");
+    (button.querySelector("span") ?? button).textContent = t(importing ? "rec.importing" : "rec.import");
   });
 }
 
