@@ -1,20 +1,23 @@
 # AGENTS.md
 
-This file provides guidance to AI coding agents (Claude Code, Codex, Gemini CLI, … — any tool that reads AGENTS.md) when working with code in this repository.
-
-弈 · PlayGo：本地围棋对弈程序。Python FastAPI 后端 + TypeScript/Canvas 前端（无框架），通过子进程调用官方 KataGo analysis 引擎提供 AI 行棋/推荐/形势判断/复盘。UI 中英双语（`frontend/src/locales/`，跟随浏览器，顶栏可切换），代码注释语言为中文。
+弈 · PlayGo 是本地围棋程序。Python FastAPI + 原生 TypeScript/Canvas，官方 KataGo analysis 子进程负责行棋、推荐、形势判断及复盘。中英 UI（`frontend/src/locales/`）跟随浏览器，顶栏可切换。代码注释用中文。
 
 ## 文档维护与 OpenSpec
 
-每次交付检查文档一致性，**只更新受影响的内容**。业务行为变更同步对应规格，用户可见功能或用法变化同步中英文 README，架构、接口、协议、命令或全局约束变化更新本文件及相关专题。修复偏离既有规格的问题时补回归验证，规格未变就保留原文。局部实现细节放专题。根文件目标 ≤ 12,000 个 UTF-8 字节，修改后用 `(Get-Item -LiteralPath AGENTS.md).Length` 核对。仓库只维护这一份代理指引，不创建 `CLAUDE.md`。
+交付时核对文档，**只更新受影响项**。行为变化同步规格，用户可见变化同步双语 README，架构、接口、协议、命令或全局约束变化同步本文件及专题。修复规格偏差补回归，保留未变的规格。细节放专题。仅此一份代理指引，不建 `CLAUDE.md`。修改后用 `(Get-Item -LiteralPath AGENTS.md).Length` 核对，目标 ≤ 12,000 字节（UTF-8）。
 
-项目采用 [spec-driven](openspec/config.yaml)。Codex 技能在 `.agents/skills/`，可用 `$openspec-explore` 梳理边界、`$openspec-propose` 提案。变更放 `openspec/changes/<name>/`，已确认行为放 `openspec/specs/`。使用简体中文，保留英文结构标题与 SHALL、WHEN、THEN。未建规格时查实现和测试。运行相关测试及 `openspec validate --all --strict`，同步规格后归档。
+采用 [spec-driven](openspec/config.yaml)。`.agents/skills/` 提供 `$openspec-explore`、`$openspec-propose` 等技能。变更放 `openspec/changes/<name>/`，规格放 `openspec/specs/`。用简体中文，保留英文结构标题及 SHALL、WHEN、THEN。无规格时查实现和测试。运行相关测试及 `openspec validate --all --strict`，同步规格后归档。
 
-用 `$openspec-verify-change <变更名>` 核查实现和测试。历史变更可在临时目录用副本复核，保留原归档。
+### 独立验证
+
+每轮 OpenSpec Verify（含复验），主 Agent 必须新建独立上下文的子 Agent（Codex 用 `fork_turns="none"`）执行 `$openspec-verify-change <变更名>`。子 Agent 不再委派。
+
+- 任务上下文仅限交付件（版本、代码、测试、文档、产物）及验收标准（已确认需求、规格与场景、设计约束、任务清单）。禁止传入或查阅父对话及摘要、记忆、实现过程、自测结果、旧报告或结论。
+- 子 Agent 只读交付件，自行验证并逐项报告证据、问题及未验证项。主 Agent 须等待报告。无法新建、隔离或取得报告时，标明「未独立验证」，不得以自测或 `validate` 代替。历史复核可用临时副本，保留原归档。
 
 ## 按任务必读
 
-修改前阅读下表中与任务相关的全部规格。跨模块时组合查阅，例如修改复盘中的候选预览要读「复盘」「AI 推荐」「只读变化图」。
+修改前读完所有相关规格，跨模块合并查阅。如复盘候选预览涉及复盘、AI 推荐和只读变化图。
 
 | 涉及任务 | 规格 |
 | --- | --- |
@@ -36,7 +39,7 @@ This file provides guidance to AI coding agents (Claude Code, Codex, Gemini CLI,
 | 下载、共享组件、旧模型升级、运行库与打包 | [引擎安装与发行](openspec/specs/engine-packages/spec.md) |
 | 人类棋风、快速练习、最强档、等级兼容与校准 | [AI 棋力](openspec/specs/ai-difficulty/spec.md) |
 
-需要实现细节或历史排错经验时，按需查 [对局状态](docs/engineering/game-state.md)、[棋谱与复盘](docs/engineering/record-compatibility.md)、[AI 分析](docs/engineering/ai-analysis.md)、[引擎与棋力](docs/engineering/katago-runtime.md) 或 [棋力校准](docs/rank-calibration.md)。
+实现与排错见 [对局状态](docs/engineering/game-state.md)、[棋谱与复盘](docs/engineering/record-compatibility.md)、[AI 分析](docs/engineering/ai-analysis.md)、[引擎与棋力](docs/engineering/katago-runtime.md) 或 [棋力校准](docs/rank-calibration.md)。
 
 ## 产品评审资料
 
@@ -47,12 +50,12 @@ This file provides guidance to AI coding agents (Claude Code, Codex, Gemini CLI,
 后端（在 `backend/` 下，uv 管理）：
 
 ```bash
-uv sync                          # 安装依赖（开发工具加 --group dev：pytest/ruff/ty）
-uv run uvicorn playgo.main:app --port 8900   # 开发模式（勿加 --reload，见下方易错约定）
-uv run pytest                    # 全部测试（rules/ko/数子/计时判负）
-uv run pytest tests/test_rules.py -k superko          # 单个测试
-uv run ruff check .              # lint（select=ALL + pyproject 定制忽略表）
-uv run python scripts/smoke_engine.py                 # 引擎冒烟（需已下载引擎）
+uv sync  # 安装依赖（开发工具加 --group dev：pytest/ruff/ty）
+uv run uvicorn playgo.main:app --port 8900  # 开发禁用 --reload
+uv run pytest  # 全部测试（rules/ko/数子/计时判负）
+uv run pytest tests/test_rules.py -k superko  # 单个测试
+uv run ruff check .  # lint
+uv run python scripts/smoke_engine.py  # 引擎冒烟（需已下载引擎）
 uv run python scripts/check_ranks.py --rank 10k --pairs 6  # 交换黑白比较快速练习和 Human SL
 ```
 
