@@ -1,0 +1,142 @@
+/* 单盘研习。左边看下一手，右边的本手、整谱与练习不随推荐开关换位。 */
+.review-players { display:grid; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:7px }
+.review-players .p-name { font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.review-context,.curve-heading,.rv-hand,.rv-estimate,.curve-axis,.job-buttons { display:flex; align-items:center; justify-content:space-between; gap:5px; flex-wrap:wrap }
+#rv-turn { font:700 clamp(20px,1.55vw,26px)/1.3 var(--serif) }
+#rv-import,#rv-analyze { font-size:13px; background:none; color:var(--jade); border-color:transparent; min-height:29px; padding:3px; gap:4px }
+#rv-import:hover,#rv-analyze:hover { border-color:var(--panel-edge) }
+#rv-import .line-icon,#rv-analyze .line-icon { width:15px; height:15px }
+:lang(en) #rv-import span { display:none }
+:lang(en) #rv-turn { font-size:clamp(17px,1.45vw,23px) }
+#screen-review .review-context { flex-wrap:nowrap }
+#rv-import { flex:none }
+.review-quiet { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:20px }
+.review-quiet .bowl { width:min(70%,27dvh) }
+.with-hints .review-quiet { display:none }
+#rv-meta b { display:block; margin-top:3px; color:var(--jade) }
+#rv-meta { padding-top:8px }
+#rv-moveinfo { font-size:13px; line-height:1.5 }
+.rv-hand h3 { font-size:15px; margin:0 auto 0 0 }
+#rv-moveinfo h3 small { display:inline-block; font-weight:450; font-size:12px; color:var(--ink-dim); margin-left:6px }
+.rv-hand .hint-grade { font-weight:600; font-size:13px }
+.rv-estimate { margin-block:6px 3px; color:var(--ink-dim) }
+.rv-estimate b { color:var(--ink) }
+.rv-change,.rv-loss { font-size:12px; color:var(--ink-dim) }
+.rv-best { margin-top:3px }
+.rv-best b { color:var(--jade) }
+.review-side > :not(.review-move-sec) { border-top:1px solid var(--panel-edge); padding-top:10px }
+.review-side .review-curve-sec { display:flex; flex-direction:column; flex:1 0 auto; gap:6px }
+.curve-heading h3 { margin:0; font-size:15px }
+#rv-curve-hint,.curve-axis { font-size:12px; color:var(--ink-dim) }
+.review-side .own-canvas-wrap { position:relative; min-height:clamp(78px,11dvh,130px); flex:1 }
+#rv-curve { width:100%; height:100%; position:absolute; inset:0; display:block; cursor:crosshair; border-radius:6px }
+.analysis-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 5px; align-items:center; order:5 }
+#rv-analysis-status { font-size:13px; font-weight:600; color:var(--jade) }
+#rv-analysis-status[data-state=error] { color:var(--red) }
+#rv-analysis-source { grid-column:1/-1; font-size:12px; color:var(--ink-dim); overflow-wrap:anywhere }
+.job-buttons { grid-column:1/-1; justify-content:start }
+.job-buttons .btn { padding:4px 9px; font-size:13px; min-height:30px }
+.review-bar .move-slider { flex:1 1 100px; min-width:80px; max-width:340px }
+.move-label { min-width:80px; text-align:center; font-weight:650; white-space:nowrap }
+#rv-quick,.rv-tabs { display:none }
+.key-heading { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px }
+.key-heading h3 { margin:0; font-size:15px }
+.key-status,.key-list p { font-size:12px; color:var(--ink-dim); overflow-wrap:anywhere }
+.text-action { font-size:13px; font-weight:600; color:var(--jade); margin-left:auto; padding:3px 0 }
+.pick-sides { margin:6px 0; display:flex; gap:3px; background:var(--soft); padding:3px; border-radius:8px }
+.pick-sides button { flex:1; padding:4px 2px; color:var(--ink-dim); font-size:13px; font-weight:550; border-radius:6px }
+.pick-sides button:is([aria-pressed=true],:hover) { background:white; color:var(--jade); box-shadow:0 1px 3px #12283618 }
+.key-columns,.key-list button { display:grid; grid-template-columns:minmax(0,1.03fr) minmax(0,1.36fr) minmax(0,.9fr) 38px; align-items:center;
+  gap:3px; padding:2px 6px; width:100%; font-size:13px; text-align:right }
+.key-columns { font-size:12px; color:var(--ink-dim) }
+.key-columns span:first-child,.key-list button span:first-child { text-align:left }
+.key-picks { --key-height:clamp(34px,5vh,54px) }
+.key-list { max-height:calc(3 * var(--key-height)); overflow:auto; scrollbar-width:thin }
+.key-list button { min-height:var(--key-height); border-radius:6px; line-height:1.2 }
+.key-list button:hover { background:var(--soft) }
+.key-list button.next-move { background:#cee7ea; box-shadow:inset 3px 0 var(--jade) }
+.key-list button:focus-visible { outline-offset:-2px }
+.key-list .try-label { color:var(--jade); font-size:12px; font-weight:600 }
+.key-delta { font-weight:600; font-variant-numeric:tabular-nums }
+.key-delta[data-sign=gain] { color:var(--good) }
+.key-delta[data-sign=loss] { color:var(--red) }
+
+@media(min-width:1031px) and (max-height:820px) {
+  .play-main .review-pane { gap:9px }
+  .review-side > :not(.review-move-sec) { padding-top:7px }
+  .review-pane .hint-choice { min-height:33px; padding-block:2px }
+  .review-pane .hint-grade small { margin-left:3px }
+  .review-curve-sec .own-canvas-wrap { min-height:65px }
+  .review-pane .key-picks { --key-height:35px }
+  .rv-hand h3 { font-size:14px }
+}
+@media(min-width:1031px) and (max-height:750px) {
+  .play-main .review-pane { gap:5px }
+  .review-live .hint-status,.review-live .hint-basis,#rv-meta { line-height:1.3 }
+  .review-live .recent-setting { font-size:12px }
+  .review-pane .hint-heading { margin-bottom:2px }
+  .review-pane .hint-choice { min-height:28px; padding-block:1px }
+  .review-pane .hint-item.previous-row { grid-template-columns:1fr auto 1fr auto auto; gap:4px; padding:0 }
+  .review-pane .previous-name { grid-column:auto }
+  .review-pane .previous-row i { display:none }
+  .review-pane .hint-panel,.review-side > :not(.review-move-sec),#rv-meta { padding-top:4px }
+  .review-pane .hint-status,.review-pane .hint-baseline { margin-top:2px }
+  .review-pane .move-choices button { padding:3px 6px }
+  .review-pane .key-picks { --key-height:28px }
+  .review-side .pick-sides { margin:3px 0 }
+  .review-side .pick-sides button { padding:2px 0 }
+  .review-curve-sec .own-canvas-wrap { min-height:48px }
+  .review-side .review-curve-sec { gap:2px }
+  #rv-moveinfo { line-height:1.35 }
+  .rv-estimate { margin-block:2px }
+}
+@media(max-width:1030px),(max-height:540px) {
+  #screen-review.active { display:grid; grid-template-columns:minmax(0,1fr); grid-auto-rows:max-content; align-content:start;
+    overflow:auto; padding:12px; gap:10px; justify-items:center; --edge:min(100%,max(284px,calc(100dvh - 380px)),680px) }
+  #screen-review .play-main { display:contents }
+  #screen-review .board-wrap { container-type:normal; width:var(--edge); margin-bottom:5px }
+  #screen-review .board-frame { width:100% }
+  #screen-review :is(.review-pane,footer,.rv-tabs) { width:var(--edge); min-width:0 }
+  #screen-review .review-pane { order:3; padding:0; gap:10px; overflow:visible }
+  #screen-review footer { order:1; border-radius:10px; padding:6px; gap:5px }
+  #screen-review footer .btn { min-height:33px; font-size:13px; padding:6px 8px }
+  #screen-review footer .nav-btn { width:31px; min-height:32px; padding:4px }
+  .move-label { min-width:61px; font-size:13px }
+  #screen-review .move-slider { flex:1 0 95%; max-width:100% }
+  #rv-quick { display:inline-flex; margin-left:auto; font-size:12px }
+  .rv-tabs { order:2; display:flex; padding:3px; border-radius:8px; background:var(--soft) }
+  .rv-tabs button { flex:1; border-radius:6px; min-height:32px; font-weight:550; color:var(--ink-dim) }
+  .rv-tabs button[aria-pressed=true] { background:white; box-shadow:0 1px 3px #142d3822; color:var(--jade) }
+  #screen-review:not([data-tab=live]) .review-live,
+  #screen-review:not([data-tab=chart]) :is(.review-curve-sec,.review-move-sec),
+  #screen-review:not([data-tab=keys]) .key-picks { display:none }
+  #screen-review .analysis-tools { order:5 }
+  #screen-review .review-quiet .bowl { display:none }
+  #screen-review .review-quiet { flex:auto }
+  #screen-review .hint-choice { min-height:42px }
+  #screen-review .own-canvas-wrap { min-height:142px }
+  .review-side .key-list { max-height:270px }
+  #screen-review .review-context { order:-1 }
+  #screen-review .review-players { order:3 }
+  #screen-review .recent-setting { order:2 }
+  #screen-review #rv-meta { order:4 }
+  #screen-review.viewing-pv .rv-tabs { display:none }
+}
+@media(min-width:790px) and (max-width:1030px) and (min-aspect-ratio:5/4) and (min-height:545px) {
+  #screen-review.active {
+    --edge:min(calc(100dvh - 96px),calc(100vw - 370px)); gap:10px 22px;
+    grid-template-columns:var(--edge) minmax(0,390px); grid-template-rows:auto auto minmax(0,1fr) auto;
+    align-content:center; justify-content:center; padding:16px;
+  }
+  #screen-review .board-wrap { grid-column:1; grid-row:1/5; align-self:center }
+  #screen-review :is(.review-pane,footer,.rv-tabs) { grid-column:2; width:100% }
+  #screen-review footer { grid-row:1 }
+  #screen-review .rv-tabs { grid-row:2 }
+  #screen-review .review-live { grid-row:3 }
+  #screen-review .review-side { grid-row:3/5 }
+  #screen-review[data-tab=live] .review-side { grid-row:4 }
+  #screen-review .review-pane { overflow:auto; max-height:100%; scrollbar-width:thin; padding-inline:4px }
+  #screen-review .hint-choice { min-height:30px }
+  #screen-review.viewing-pv .review-live { display:flex; grid-row:2/4 }
+  #screen-review.viewing-pv .review-side { display:none }
+}

@@ -87,6 +87,7 @@ export type VariationMove = Pick<MoveInfo, "color" | "point" | "captured">;
 
 /** 由复盘页合并原谱下一手、实时候选和落子后分析得到，不占 A–E 名额。 */
 export interface PlayedMove extends MoveEstimate {
+  source?: "live" | "full" | "quick";
   n: number;
   color: number;
   point: number | null;

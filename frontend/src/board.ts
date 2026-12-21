@@ -1,12 +1,14 @@
 /** 拟真围棋棋盘 Canvas 组件。
 
-纯色木底、质感棋子（渐变+高光+投影）、落子/提子动画、
+可选盘材和棋子（渐变+高光+投影）、落子/提子动画、
 悬停幽灵子、AI 推荐标记、形势热力图、死子标记、复盘导航。
 */
 
 import type { HintMove, HintPosition, PlayedMove, VariationMove } from "./types";
-import { changeTitle, gradeTitle, HINT_COLORS, HINT_LETTERS, hintBackground, MAX_HINTS, playedTitle } from "./hint-style";
+import { changeTitle, gradeTitle, HINT_LETTERS, hintWeight, MAX_HINTS, playedTitle } from "./hint-style";
 import { assessMove } from "./move-grade";
+import { kit } from "./kit";
+import { paintFace, paintFocus, paintMarker, paintStone, type Marker } from "./board-art";
 import { t } from "./i18n";
 
 const BLACK = 1;
@@ -48,6 +50,9 @@ export class GoBoard {
   private observer: ResizeObserver;
   private cssSize = 0;
   private dpr = 1;
+  private background: HTMLCanvasElement | null = null;
+  private comparison: ReadonlyMap<number, Marker> | null = null;
+  private kitChanged = () => { this.background = null; this.render(); };
 
   /** 当前路数（公开只读） */
   get size(): number {
@@ -65,12 +70,15 @@ export class GoBoard {
     this.cb = cb;
     this.board = new Int8Array(this.sizeN * this.sizeN);
     this.bindInput();
+    window.addEventListener("playgo-kit", this.kitChanged);
     this.observer = new ResizeObserver(() => this.layout());
     this.observer.observe(canvas.parentElement ?? canvas);
     this.layout();
   }
 
   dispose(): void {
+    window.removeEventListener("playgo-kit", this.kitChanged);
+    this.background = null;
     this.observer.disconnect();
     cancelAnimationFrame(this.raf);
   }
@@ -91,6 +99,7 @@ export class GoBoard {
   private layout(): void {
     const parent = this.canvas.parentElement;
     const w = parent ? Math.min(parent.clientWidth, parent.clientHeight) : 640;
+    this.background = null;
     this.cssSize = w;
     if (!w) return; // 屏幕隐藏时不按零尺寸重建画布，重新可见后由观察器布局。
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -104,6 +113,8 @@ export class GoBoard {
   // ── 状态 ─────────────────────────────────────────────
 
   setSize(n: number): void {
+    this.background = null;
+    this.comparison = null;
     this.sizeN = n;
     this.board = new Int8Array(n * n);
     this.dead.clear();
@@ -135,6 +146,13 @@ export class GoBoard {
 
   emphasizeHint(point: number | null): void {
     this.emphasized = point;
+    this.render();
+  }
+
+  /** 重下揭晓时只标出落点，不向真实局面写入棋子。 */
+  setComparison(marks: ReadonlyMap<number, Marker> | null): void {
+    this.comparison = marks;
+    this.hover = null;
     this.render();
   }
 
@@ -179,6 +197,11 @@ export class GoBoard {
     this.board = Int8Array.from(board);
     this.lastMove = point;
     this.toPlay = color === BLACK ? WHITE : BLACK;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      this.anims.clear();
+      this.render();
+      return;
+    }
     const now = performance.now();
     if (point != null) this.anims.set(point, { t0: now, dur: 200, kind: "place", color });
     for (const c of captured) this.anims.set(c.point, { t0: now, dur: 340, kind: "capture", color: c.color });
@@ -278,8 +301,17 @@ export class GoBoard {
     if (!S) return;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, S, S);
-    this.drawWood();
-    this.drawGrid();
+    if (!this.background) {
+      const bg = document.createElement("canvas");
+      bg.width = this.canvas.width;
+      bg.height = this.canvas.height;
+      const brush = bg.getContext("2d")!;
+      brush.scale(this.dpr, this.dpr);
+      paintFace(brush, S, this.sizeN, this.margin, kit.surface);
+      this.background = bg;
+    }
+    if (this.canvas.dataset.surface !== kit.surface) this.canvas.dataset.surface = kit.surface;
+    ctx.drawImage(this.background, 0, 0, S, S);
     this.drawStones();
     if (this.preview) {
       this.drawLabels(this.preview.marks, this.preview.grid, this.preview.last);
@@ -294,119 +326,17 @@ export class GoBoard {
       if (this.territory) this.drawTerritory(marks);
       this.drawLabels(marks, this.board, this.lastMove);
     }
+    if (this.comparison) {
+      for (const [point, marker] of this.comparison) this.marker(point, marker);
+      return;
+    }
     if ((this.hints || this.played) && this.mode !== "scoring") this.drawHints();
     this.drawHover();
   }
 
-  private drawWood(): void {
-    // 纯净木色底：无纹理噪点，仅轻微上下明暗模拟受光
-    const { ctx } = this;
-    const S = this.cssSize;
-    const grad = ctx.createLinearGradient(0, 0, 0, S);
-    grad.addColorStop(0, "#e2b46b");
-    grad.addColorStop(0.5, "#dcae5f");
-    grad.addColorStop(1, "#d6a756");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, S, S);
-  }
-
-  private drawGrid(): void {
-    const { ctx } = this;
-    const N = this.sizeN;
-    ctx.lineCap = "round";
-    for (let pass = 0; pass < 2; pass++) {
-      ctx.strokeStyle = pass === 0 ? "rgba(255,238,190,.35)" : "rgba(92,60,22,.85)";
-      ctx.lineWidth = (pass === 0 ? 1.6 : 1.15) * Math.min(1.4, Math.max(1, this.cell / 40));
-      ctx.beginPath();
-      const offset = pass === 0 ? 0.8 : 0;
-      const start = this.gx(1) + offset;
-      const end = this.gx(N) + offset;
-      for (let i = 1; i <= N; i++) {
-        const pos = this.gx(i) + offset;
-        ctx.moveTo(pos, start);
-        ctx.lineTo(pos, end);
-        ctx.moveTo(start, pos);
-        ctx.lineTo(end, pos);
-      }
-      ctx.stroke();
-    }
-    // 9、13 路标四角和天元，19 路另标四边的星位。这里的行列从 1 开始。
-    ctx.fillStyle = "rgba(80,50,18,.92)";
-    if (N === 9 || N === 13 || N === 19) {
-      const low = N === 9 ? 3 : 4;
-      const mid = (N + 1) / 2;
-      const high = N + 1 - low;
-      const lines = N === 19 ? [low, mid, high] : [low, high];
-      const star = (x: number, y: number) => {
-        ctx.beginPath();
-        ctx.arc(this.gx(x), this.gx(y), Math.min(6, Math.max(2.5, this.cell * 0.085)), 0, 7);
-        ctx.fill();
-      };
-      for (const x of lines) for (const y of lines) star(x, y);
-      if (N !== 19) star(mid, mid);
-    }
-    // 坐标
-    const fs = Math.min(17, Math.max(9, this.cell * 0.3));
-    ctx.font = `${fs}px Georgia,serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "rgba(70,44,16,.62)";
-    const LET = "ABCDEFGHJKLMNOPQRST";
-    const off = Math.min(this.margin * 0.72, this.margin - fs * 0.65);
-    for (let i = 1; i <= N; i++) {
-      ctx.fillText(LET[i - 1], this.gx(i), this.margin - off);
-      ctx.fillText(LET[i - 1], this.gx(i), this.cssSize - this.margin + off);
-      ctx.fillText(String(N + 1 - i), this.margin - off, this.gx(i));
-      ctx.fillText(String(N + 1 - i), this.cssSize - this.margin + off, this.gx(i));
-    }
-  }
-
   private drawStone(x: number, y: number, color: number, alpha = 1, scale = 1): void {
-    const { ctx } = this;
-    const r = this.cell * 0.465 * scale;
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    const sh = ctx.createRadialGradient(x + r * 0.15, y + r * 0.42, r * 0.1, x + r * 0.15, y + r * 0.42, r * 1.35);
-    sh.addColorStop(0, "rgba(30,15,3,.42)");
-    sh.addColorStop(0.62, "rgba(30,15,3,.20)");
-    sh.addColorStop(1, "rgba(30,15,3,0)");
-    ctx.fillStyle = sh;
-    ctx.beginPath();
-    ctx.arc(x + r * 0.15, y + r * 0.42, r * 1.35, 0, 7);
-    ctx.fill();
-    let g: CanvasGradient;
-    if (color === BLACK) {
-      g = ctx.createRadialGradient(x - r * 0.34, y - r * 0.4, r * 0.08, x, y, r * 1.02);
-      g.addColorStop(0, "#65656d");
-      g.addColorStop(0.32, "#2c2c31");
-      g.addColorStop(0.78, "#151518");
-      g.addColorStop(1, "#050506");
-    } else {
-      g = ctx.createRadialGradient(x - r * 0.34, y - r * 0.4, r * 0.08, x, y, r * 1.02);
-      g.addColorStop(0, "#ffffff");
-      g.addColorStop(0.5, "#f7f3e9");
-      g.addColorStop(0.86, "#e7e1d1");
-      g.addColorStop(1, "#cfc8b4");
-    }
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, 7);
-    ctx.fill();
-    const hl = ctx.createRadialGradient(x - r * 0.36, y - r * 0.44, 0, x - r * 0.36, y - r * 0.44, r * 0.55);
-    hl.addColorStop(0, color === BLACK ? "rgba(255,255,255,.30)" : "rgba(255,255,255,.85)");
-    hl.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = hl;
-    ctx.beginPath();
-    ctx.arc(x - r * 0.3, y - r * 0.34, r * 0.5, 0, 7);
-    ctx.fill();
-    if (color === WHITE) {
-      ctx.strokeStyle = "rgba(150,155,170,.35)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(x, y, Math.max(0, r - 0.5), Math.PI * 0.15, Math.PI * 0.85);
-      ctx.stroke();
-    }
-    ctx.restore();
+    const seed = Math.round((x + y * this.sizeN) / this.cell);
+    paintStone(this.ctx, kit, x, y, this.cell * scale, color, alpha, seed);
   }
 
   private drawStones(): void {
@@ -415,10 +345,10 @@ export class GoBoard {
     const stones = this.preview?.grid ?? this.board;
     for (let p = 0; p < N * N; p++) {
       const c = stones[p];
-      if (c === 0) continue;
+      const a = this.preview ? null : this.anims.get(p);
+      if (c === 0 && a?.kind !== "capture") continue;
       const x = this.gx((p % N) + 1);
       const y = this.gx(Math.floor(p / N) + 1);
-      const a = this.preview ? null : this.anims.get(p);
       if (!a) {
         this.drawStone(x, y, c, this.dead.has(p) ? 0.35 : 1);
         continue;
@@ -492,67 +422,27 @@ export class GoBoard {
     ].filter(Boolean).join("\n") : "";
   }
 
+  private marker(point: number, marker: Marker): void {
+    const x = this.gx(point % this.sizeN + 1);
+    const y = this.gx(Math.floor(point / this.sizeN) + 1);
+    paintMarker(this.ctx, kit.signal, x, y, this.cell, marker);
+    if (point === this.emphasized) paintFocus(this.ctx, x, y, this.cell);
+  }
+
   private drawHints(): void {
-    const { ctx } = this;
-    const N = this.sizeN;
     const hints = this.hints?.slice(0, MAX_HINTS) ?? [];
-    const radius = this.cell * 0.46;
-    ctx.save();
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
     const played = this.played?.point;
-    const drawMarker = (point: number, label: string, hint?: HintMove) => {
-      const x = this.gx((point % N) + 1);
-      const y = this.gx(Math.floor(point / N) + 1);
-      const result = hint && this.hintPosition
-        ? assessMove(this.hintPosition, hint, point, this.hintPosition.to_play) : null;
-      const preferred = result?.grade === "preferred";
-      const shared = hint && point === played && this.played?.color === this.hintPosition?.to_play;
-      const inset = Math.max(2.2, Math.min(3, this.cell * 0.07));
-      ctx.fillStyle = hint ? hintBackground(result) : "rgba(20,85,63,.55)";
-      ctx.strokeStyle = preferred ? HINT_COLORS.preferred : hint ? HINT_COLORS.border : "rgba(185,215,197,.55)";
-      ctx.lineWidth = preferred ? Math.min(2.2, this.cell * 0.1) : hint ? 1.2 : 1;
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      if (preferred) {
-        // 双环均在选点内，紧邻候选不重叠，也不会随胜率变化跳到其他点。
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.arc(x, y, Math.max(0, radius - inset), 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      if (point === this.emphasized) {
-        ctx.strokeStyle = "#fff9de";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(x, y, this.cell * 0.51, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      const fontSize = Math.min(28, Math.max(9, this.cell * (hint ? 0.5 : 0.45)));
-      const baseline = y + 0.5 - (shared ? this.cell * 0.04 : 0);
-      ctx.font = `${hint ? "bold" : "500"} ${fontSize}px Arial,"Microsoft YaHei",sans-serif`;
-      ctx.strokeStyle = HINT_COLORS.background;
-      ctx.lineWidth = hint ? 2 : 1.2;
-      ctx.lineJoin = "round";
-      ctx.strokeText(label, x, baseline);
-      ctx.fillStyle = HINT_COLORS.foreground;
-      ctx.fillText(label, x, baseline);
-      // 重合时保留原候选色阶、字母和首选金环，仅在字母下方加一个小点。
-      if (shared) {
-        ctx.beginPath();
-        ctx.arc(x, y + this.cell * 0.27, Math.min(2, this.cell * 0.045), 0, Math.PI * 2);
-        ctx.fill();
-      }
-    };
-    hints.forEach((hint, index) => drawMarker(hint.point, HINT_LETTERS[index], hint));
+    hints.forEach((move, i) => {
+      const result = this.hintPosition
+        ? assessMove(this.hintPosition, move, move.point, this.hintPosition.to_play) : null;
+      this.marker(move.point, {
+        label: HINT_LETTERS[i], kind: result?.grade === "preferred" ? "first" : "hint",
+        amount: hintWeight(result), shared: move.point === played && this.played?.color === this.hintPosition?.to_play,
+      });
+    });
     if (played != null && !hints.some(h => h.point === played)) {
-      drawMarker(played, t("played.mark"));
+      this.marker(played, { label: t("played.mark"), kind: "played" });
     }
-    ctx.restore();
   }
 
   private isEstimatedDead(point: number): boolean {
@@ -598,11 +488,6 @@ export class GoBoard {
     const hinted = this.hover === this.played?.point
       || this.hints?.slice(0, MAX_HINTS).some((hint) => hint.point === this.hover);
     if (!hinted) this.drawStone(x, y, this.toPlay, 0.45);
-    // 首选的金环保持可见；悬停轮廓使用绿色，避免被误认成首选。
-    ctx.strokeStyle = hinted ? HINT_COLORS.border : "rgba(228,192,84,.8)";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(x, y, this.cell * 0.5, 0, 7);
-    ctx.stroke();
+    paintFocus(ctx, x, y, this.cell);
   }
 }

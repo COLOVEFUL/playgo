@@ -8,10 +8,12 @@ import { modelLabel } from "../model-label";
 import { bindRecordImport } from "../record-import";
 import { currentGame, syncMenuGame } from "./play";
 import { currentReview, hasReviewSource } from "./review";
-import { coverBoard, icon } from "../icons";
+import { paintBowl, paintFace } from "../board-art";
+import { kit } from "../kit";
+import { icon } from "../icons";
 import type { EnginePackageInfo, EngineStatus, GameReply, GameState, RecordItem, SessionView } from "../types";
 import { acceptGame, gameClocks, protect, refreshSaveNotice, restoreGame, restoreTrial, savedInfo, session, trialInfo } from "../session";
-import { closeDialog, escapeHtml, setEngineStatus, showDialog, showScreen, toast } from "../main";
+import { closeDialog, escapeHtml, refreshNav, setEngineStatus, showDialog, showScreen, toast } from "../main";
 
 // 选项表携带字面量键，渲染期再 t()（语言切换后可重渲染）
 const TIMES: { id: string; label: string; noteKey: MsgKey }[] = [
@@ -64,34 +66,40 @@ export function initMenu(): void {
   const root = document.getElementById("screen-menu")!;
   root.innerHTML = `
   <div class="menu-main">
-    <div id="resume-slot" hidden>
-      <button id="card-paused" hidden>
-        <span class="pause-icon" aria-hidden="true"></span>
-        <span class="save-label"><strong></strong><small></small></span>
-        <span class="save-cta"></span>
-      </button>
-      <button class="resume-link" id="card-resume" hidden>
-        <span>${icon("play")}</span><span><strong></strong><small></small><span class="resume-time"></span></span>
-      </button>
-      <button class="resume-link" id="card-current-trial" hidden>
-        <span>${icon("board")}</span><span><strong>${t("trial.current")}</strong><small></small></span>
-      </button>
-      <button class="resume-link" id="card-previous-trial" hidden>
-        <span>${icon("swap")}</span><span><strong>${t("trial.previous")}</strong><small></small></span>
-      </button>
-      <button class="resume-link" id="card-resume-review" hidden>
-        <span>${icon("records")}</span><span><strong>${t("menu.resume_review")}</strong><small></small></span>
-      </button>
-    </div>
-    <section class="home-stage">
-      <div class="cover">${coverBoard()}</div>
-      <div class="home-copy">
-        <h1>${t("menu.slogan")}</h1>
-        <div class="home-start">
-          <button id="card-new">${icon("board")}<span>${t("menu.card_ai")}<small>${t("menu.card_ai_desc")}</small></span></button>
-          <button id="card-pvp">${icon("users")}<span>${t("menu.card_pvp")}<small>${t("menu.card_pvp_desc")}</small></span></button>
+    <section class="desk-top">
+      <div class="desk-hero">
+        <canvas width="610" height="610" class="bowl" id="home-bowl" aria-hidden="true"></canvas>
+        <div id="formal">
+          <button id="card-paused" hidden>
+            <strong></strong><span class="desk-turn"></span><small></small>
+            <span class="save-cta"></span>
+          </button>
+          <button id="card-resume" hidden>
+            ${icon("board")}<span class="resume-copy"><strong></strong><span class="desk-turn"></span><small></small><span class="resume-time"></span></span>
+            <span class="save-cta">${t("menu.resume")}</span>
+          </button>
+          <div id="welcome"><h1>${t("menu.slogan")}</h1></div>
         </div>
       </div>
+      <div id="research" hidden>
+        <h2>${t("menu.study")}</h2>
+        <button class="resume-link" id="card-resume-review" hidden>
+          ${icon("records")}<span><strong>${t("menu.resume_review")}</strong><small></small></span>
+        </button>
+        <div id="trials">
+          <button class="resume-link" id="card-current-trial" hidden>
+            ${icon("board")}<span><strong>${t("trial.current")}</strong><small></small></span>
+          </button>
+          <button class="resume-link" id="card-previous-trial" hidden>
+            ${icon("swap")}<span><strong>${t("trial.previous")}</strong><small></small></span>
+          </button>
+        </div>
+      </div>
+    </section>
+    <section class="home-start">
+      <h2>${t("menu.more")}</h2>
+      <button id="card-new" class="btn">${icon("board")}<span>${t("menu.card_ai")}<small>${t("menu.card_ai_desc")}</small></span></button>
+      <button id="card-pvp" class="btn">${icon("users")}<span>${t("menu.card_pvp")}<small>${t("menu.card_pvp_desc")}</small></span></button>
     </section>
     <section class="home-library">
       <div class="library-heading"><h2>${t("menu.recent")}</h2>
@@ -101,6 +109,7 @@ export function initMenu(): void {
       </div>
       <div id="home-recent"></div>
     </section>
+    <button id="library-clock" hidden></button>
     <div class="panel menu-panel" id="menu-panel"></div>
     <div style="height:12px"></div>
   </div>`;
@@ -123,6 +132,9 @@ export function initMenu(): void {
   document.getElementById("card-new")!.addEventListener("click", () => showNewGame("ai"));
   document.getElementById("card-pvp")!.addEventListener("click", () => showNewGame("pvp"));
   document.getElementById("card-records")!.addEventListener("click", () => showRecords());
+  document.getElementById("library-clock")!.onclick = () => {
+    if (currentGame()?.status === "playing") showScreen("play");
+  };
 }
 
 /** 单张引擎包卡片：标题/描述 + 动作按钮（使用中/切换/下载）+ 缺失项进度行 */
@@ -160,20 +172,28 @@ export function refreshResume(): void {
   if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
   const game = currentGame();
   const review = currentReview();
-  const slot = document.getElementById("resume-slot")!;
+  refreshNav();
+  const formal = document.getElementById("formal")!;
+  const trialsSlot = document.getElementById("trials")!;
   const playButton = document.getElementById("card-resume")!;
   const reviewButton = document.getElementById("card-resume-review")!;
   const pausedButton = document.getElementById("card-paused")!;
   const paused = session?.paused;
+  const turn = (toPlay: number, status: string) => status === "scoring" ? t("save.scoring")
+    : t("save.turn", { color: t(toPlay === 1 ? "stone.black" : "stone.white") });
   pausedButton.hidden = !paused;
   if (paused) {
+    pausedButton.querySelector(".desk-turn")!.textContent = turn(paused.to_play, paused.status);
     pausedButton.querySelector("strong")!.textContent =
       t(session?.recovered ? "save.recovered" : "save.paused") + " · " + t("menu.vs", paused.names);
-    pausedButton.querySelector("small")!.textContent = savedInfo(paused);
+    pausedButton.querySelector("small")!.textContent = savedInfo(paused, false);
     pausedButton.querySelector(".save-cta")!.textContent = t(paused.status === "scoring" ? "save.score" : "save.play");
   }
   playButton.hidden = !game || game.status === "ended";
+  const slot = game?.takeover ? trialsSlot : formal;
+  if (playButton.parentElement !== slot) slot.prepend(playButton);
   if (game && !playButton.hidden) {
+    playButton.querySelector(".desk-turn")!.textContent = turn(game.to_play, game.status);
     const mode = game.mode === "ai" ? t("menu.resume_ai", {
       diff: difficultyLabel(game.difficulty, game.ai_style),
       color: t(game.human_color === 1 ? "common.black_stone" : "common.white_stone"),
@@ -213,7 +233,20 @@ export function refreshResume(): void {
       size && t("board.lines", { n: size }), progress, t("menu.vs", { black: names.black, white: names.white }),
     ].filter(Boolean).join(" · ");
   }
-  slot.hidden = playButton.hidden && reviewButton.hidden && !paused && trialButtons.every(b => b.hidden);
+  const playing = game && !game.takeover && !playButton.hidden ? game : null;
+  const libraryClock = document.getElementById("library-clock")!;
+  libraryClock.hidden = !playing || playing.status !== "playing" || playing.clocks["1"].unlimited;
+  if (playing && !libraryClock.hidden) {
+    libraryClock.textContent = gameClocks(playing) + "　" + t("menu.resume");
+  }
+  const start = document.querySelector<HTMLElement>(".home-start")!;
+  const welcome = document.getElementById("welcome")!;
+  welcome.hidden = !!paused || !!playing;
+  if (welcome.hidden && start.parentElement === welcome) document.querySelector(".desk-top")!.after(start);
+  if (!welcome.hidden && start.parentElement !== welcome) welcome.append(start);
+  document.getElementById("research")!.hidden = reviewButton.hidden && trialButtons.every(b => b.hidden)
+    && (!game?.takeover || playButton.hidden);
+  paintBowl(document.getElementById("home-bowl") as HTMLCanvasElement, kit, paused?.to_play ?? playing?.to_play ?? 1);
   const lastFile = game?.saved_file;
   const latest = document.getElementById("home-recent")!;
   if (!latest.dataset.indexed && latest.dataset.file !== (lastFile ?? "-")) {
@@ -228,9 +261,17 @@ export function refreshResume(): void {
   }
 }
 
+window.addEventListener("playgo-kit", refreshResume);
+
+function showLibraryView(library: boolean) {
+  document.getElementById("screen-menu")!.classList.toggle("library", library);
+  refreshNav();
+}
+
 export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
   panelMode = focus ?? panelMode;
   if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
+  showLibraryView(panelMode === "records");
   const request = ++menuRequest;
   const previous = currentGame();
   const previousClocks = previous?.clocks;
@@ -264,12 +305,12 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
         })
       : es.starting
         ? t("menu.engine_starting", { pkg: t(`pkg.${es.selected}_title`) })
-        : `<span style="color:#e8a04c">${t("menu.engine_not_ready")}</span>`;
+        : `<span class="engine-warning">${t("menu.engine_not_ready")}</span>`;
     // 选中包 ≠ 实际运行包 → 选中包启动失败已回落
     const activePkg = es?.packages.find((p) => p.active);
     const fallback =
       es && activePkg && activePkg.id !== es.selected
-        ? `<span style="font-size:12px;color:#e8a04c">${t("menu.engine_fallback", {
+        ? `<span class="engine-warning">${t("menu.engine_fallback", {
             sel: t(`pkg.${es.selected}_title`),
             cur: t(`pkg.${activePkg.id}_title`),
           })}</span>`
@@ -375,7 +416,7 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
   const previous = savedPreset(mode);
   if (!sizes.includes(sel.size)) sel.size = 19;
   const d = showDialog(`
-    <h2>${t(mode === "ai" ? "ng.ai_title" : "ng.pvp_title")}</h2>
+    <div class="setup-options"><h2>${t(mode === "ai" ? "ng.ai_title" : "ng.pvp_title")}</h2>
     <div class="start-presets">
       <button class="btn" id="preset-small" ${sizes.includes(9) ? "" : "disabled"}>${t("ng.preset")}</button>
       <button class="btn" id="preset-last" ${previous && sizes.includes(previous.size) ? "" : "disabled"}>${t("ng.repeat")}</button>
@@ -435,7 +476,8 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
     <div class="actions">
       <button class="btn" id="dlg-cancel">${t("ng.cancel")}</button>
       <button class="btn primary" id="dlg-start">${t("ng.start")}</button>
-    </div>`);
+    </div></div>
+    <div class="setup-preview"><canvas id="setup-board" width="720" height="720"></canvas></div>`);
 
   const bindSeg = (id: string, cb: (v: string) => void) => {
     const buttons = d.querySelectorAll<HTMLButtonElement>(`#${id} button`);
@@ -451,6 +493,10 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
     });
   };
   const updateRankNote = () => {
+    const preview = d.querySelector<HTMLCanvasElement>("#setup-board")!;
+    preview.setAttribute("aria-label", t("board.lines", { n: sel.size }));
+    preview.dataset.size = String(sel.size);
+    paintFace(preview.getContext("2d")!, preview.width, sel.size, preview.width / (sel.size + 1), kit.surface);
     const note = d.querySelector("#difficulty-note");
     if (note) note.textContent = t(sel.size === 19 ? "diff.rank_note" : "ng.small_rank_note");
   };
@@ -563,6 +609,7 @@ let listTimer: ReturnType<typeof setTimeout> | undefined;
 interface Catalog {
   items: RecordItem[];
   total: number;
+  revision?: number;
   scanning: boolean;
   scanned?: number;
   found?: number;
@@ -577,9 +624,18 @@ function stateText(row: RecordItem): string {
     : label === "error" ? "library.failed" : "library.none");
 }
 
+function catalogView(result: Catalog, refresh: boolean): Catalog {
+  // 例行检查刚启动时仍带上轮的完成计数。只按可见内容更新列表，避免闪出 37/37 并丢失焦点。
+  const { items, total, invalid, error, scanned = 0, found = 0 } = result;
+  const pending = result.scanning && scanned < found;
+  const scanning = pending || (result.scanning && (result.revision === 0 || refresh));
+  return { items, total, invalid, error, scanning, ...(pending ? { scanned, found } : {}) };
+}
+
 function indexInfo(result: Catalog): string {
-  return [result.scanning ? t("library.build", { n: result.scanned ?? 0, total: result.found ?? 0 })
-    : t("library.count", { n: result.total }),
+  const status = !result.scanning ? t("library.count", { n: result.total })
+    : result.found ? t("library.build", { n: result.scanned ?? 0, total: result.found }) : t("rec.loading");
+  return [status,
     result.invalid ? t("library.bad", { n: result.invalid }) : "", result.error ? t("library.error") : "",
   ].filter(Boolean).join(" · ");
 }
@@ -589,6 +645,10 @@ function openRow(r: RecordItem): void {
     detail: { file: r.file, moves: r.cursor ?? 0, version: r.record_version },
   }));
   showScreen("review");
+}
+
+function resultLabel(value: string): string {
+  return !value || value === "?" ? t("menu.unknown") : value;
 }
 
 function fillRecent(target: HTMLElement, result: Catalog): void {
@@ -603,7 +663,7 @@ function fillRecent(target: HTMLElement, result: Catalog): void {
     btn.querySelector("small")!.textContent = [row.size && t("board.lines", { n: row.size }),
       t("rec.moves_n", {n:row.moves}), stateText(row),
       row.cursor != null && t("library.at", { n: row.cursor })].filter(Boolean).join(" · ");
-    btn.querySelector(".recent-result")!.textContent = row.result;
+    btn.querySelector(".recent-result")!.textContent = resultLabel(row.result);
     btn.onclick = () => openRow(row);
     target.append(btn);
   }
@@ -619,7 +679,7 @@ function fillLibrary(panel: HTMLElement, result: Catalog): void {
   const rows = result.items.map((r, i) => `<tr>
       <td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.black)}</td><td>${escapeHtml(r.white)}</td>
       <td>${r.size ? t("board.lines", { n: r.size }) : "—"}</td>
-      <td class="result-tag">${escapeHtml(r.result || "?")}</td><td>${t("rec.moves_n", { n: r.moves })}</td>
+      <td class="result-tag">${escapeHtml(resultLabel(r.result))}</td><td>${t("rec.moves_n", { n: r.moves })}</td>
       <td>${stateText(r)}${r.cursor == null ? "" : `<small>${t("library.at", { n:r.cursor })}</small>`}</td>
       <td><button class="btn primary" data-row="${i}" data-f="${escapeHtml(r.file)}">${t("rec.review")}</button></td>
     </tr>`).join("");
@@ -657,8 +717,9 @@ async function listLibrary(request: number, recent: boolean, refresh = false): P
   try {
     const data = await api<Catalog | RecordItem[]>(`/api/records?meta=true&offset=${offset}&limit=${recent ? 3 : PAGE}&refresh=${refresh}`);
     if (!current()) return;
-    const result = Array.isArray(data) ? { total: data.length, scanning: false, items: data.slice(offset, offset + PAGE) } : data;
-    if (!recent && offset && offset >= result.total && !result.scanning) return showRecords(0);
+    const catalog = Array.isArray(data) ? { total: data.length, scanning: false, items: data.slice(offset, offset + PAGE) } : data;
+    if (!recent && offset && offset >= catalog.total && !catalog.scanning) return showRecords(0);
+    const result = catalogView(catalog, refresh);
     const fingerprint = JSON.stringify([recent, offset, result]);
     if (target.dataset.result !== fingerprint) {
       const focused = target.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
@@ -671,7 +732,7 @@ async function listLibrary(request: number, recent: boolean, refresh = false): P
     }
     if (!Array.isArray(data)) listTimer = setTimeout(() => {
       if (current()) void listLibrary(request, recent);
-    }, result.scanning ? 160 : 4500);
+    }, catalog.scanning ? 160 : 4500);
   } catch (e) {
     if (current() && !recent) target.textContent = errText(e);
   }
@@ -681,13 +742,12 @@ async function showRecords(page = libraryPage, refresh = false): Promise<void> {
   const request = ++menuRequest;
   libraryPage = Math.max(0, page);
   panelMode = "records";
+  showLibraryView(true);
   const panel = document.getElementById("menu-panel")!;
   delete panel.dataset.result;
   panel.innerHTML = `<div class="sec">${t("rec.loading")}</div>`;
   await listLibrary(request, false, refresh);
-  if (request === menuRequest && document.getElementById("screen-menu")!.classList.contains("active")) {
-    panel.scrollIntoView({block:"start"});
-  }
+  if (request === menuRequest) document.querySelector<HTMLElement>("#screen-menu .menu-main")!.scrollTop = 0;
 }
 
 // 两个包可能共用一个下载项，所有对应行都要更新，错误只提示一次。

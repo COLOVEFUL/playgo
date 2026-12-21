@@ -2,6 +2,8 @@
 
 2026 年 12 月 19 日 · 产品评审稿
 
+**2026 年 12 月 21 日**　新版界面探索见 [PlayGo 2.0 产品提案](ui-2.0/README.md)、[三案总览](ui-2.0/overview.jpg)、[离线交互稿](ui-2.0/index.html)和[棋盘、棋子与 AI 标记搭配](ui-2.0/board.html)。下文保留上一轮的评审记录。
+
 **2026 年 12 月 20 日更新**　P0-1 至 P0-3、P1-1 至 P1-3 的软件功能已实现并在隔离实例验证。使用说明见[中文 README](../../README.zh-CN.md)。近期交付的五项功能分别完成了[独立审查与复验](../../openspec/verification/2026-12-20-roadmap/README.md)。发现的 13 项警告均已[修复并验证](../../openspec/changes/archive/2026-12-20-fix-roadmap-verification-gaps/verification.md)。下文保留最初的评审基线、目标和离线原型。真人试用、主动重下完成率及后续候选仍待验证。
 
 | 验收范围 | 对照记录 |

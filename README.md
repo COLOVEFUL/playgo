@@ -100,12 +100,18 @@ on your own machine, no account, no network required after setup.
   move in percentage points (pp). Point loss is relative to the top pick. A move can raise
   White's chances from 45% to 48% (+3.0 pp) and still lose 3 points against the top pick.
   Reveal the comparison to see the change for each evaluated choice.
-- **Try again** from an independent position before the move. Play, pass or reveal the comparison,
-  inspect the two AI continuations, retry, move on or return to the record. A new choice is left
+- **Try again** in place on an independent board before the move. Play, pass or reveal the comparison.
+  The markers show the played move, your choice and the top pick. Choose **Compare lines**
+  to step through the two AI continuations together. Both lines advance only as far as the
+  shorter one. On a narrow screen, switch lines at the same step. Esc returns to the comparison.
+  Retry, move on or return to the record. A new choice is left
   ungraded when the original model and budget are unavailable.
   If a new analysis changes this exercise, the original comparison stays visible.
   When it can no longer be matched, return to the record and reopen the exercise.
-- **Quick setup** — start a game or import a record on the home screen. Open **Engines** for
+- **Quick setup** — Home puts unfinished games first and groups review and trials under
+  **Resume study**. Start a game, import a record or open the separate Library.
+  The setup preview follows your board size. Clocks show the turn and keep running on Home.
+  Open **Engines** for
   downloads and switching. Use **9×9 · No clock** or reuse the last successful settings for this
   mode. Selecting 0.5 komi adds no handicap stones. Esc returns focus to the previous control.
 - **Recent moves** — choose 1, 2 or 5 in the analysis panel. At narrow widths the controls and
@@ -113,7 +119,10 @@ on your own machine, no account, no network required after setup.
   The default is 1. The board shows actual move numbers with a red ring around
   the last stone. A pass advances the number without using a stone label.
   Captured stones lose their labels. Both screens share the browser setting.
-- **AI hints** — up to five green markers, A–E, follow the engine ranking.
+- **Board style** — preview four presets or mix a board, stones and AI marks. The default is
+  Kaya, Shell and Cobalt. Hold G to compare the original green. Grayscale only affects the
+  preview. **Apply** remembers your choices in this browser. The clock keeps running.
+- **AI hints** — up to five markers, A–E, follow the engine ranking.
   The hints panel shows coordinates, grades and win rates for the side to move.
   Hover over a row or point to locate its counterpart. The gold double ring
   marks the engine's top pick, which may have a lower win rate than another move.
@@ -151,7 +160,7 @@ on your own machine, no account, no network required after setup.
   appear in red with a minus sign. The last move compares the mover's win rate
   before and after that move. Hover over a row or board marker to see both estimates.
 - **Compare the recorded move** — in review, enable hints to see the next move
-  in the record as a muted green circle marked **P**. Its separate **Played** row shows
+  in the record as a red square marked **P** (a green circle in Original). Its separate **Played** row shows
   the move number, coordinate, win rate for the player who made it and grade.
   The same grading scale applies even outside the top five. Only the engine's
   first choice earns **Top pick**. Click the row to preview the next 10 or 20
@@ -246,9 +255,12 @@ on your own machine, no account, no network required after setup.
   Duplicate requests share an existing job. Analysis uses
   one engine instance throughout; an engine switch interrupts it without replacing
   the previous complete result.
-- **Review hints** — on desktop the played move and candidates appear on the left. The curve,
-  key moves and move analysis are on the right. Turn hints off to move the analysis back to
-  the left. Narrow screens show the board and controls above the analysis.
+- **Review hints** — on desktop the next recorded move and candidates appear on the left.
+  The last move stays at the top right above the curve and key moves, even with hints off.
+  The played row identifies the estimate source. Loss in the hints panel uses the live pick,
+  while exercises use the full review. Narrow windows have **Moves**, **Key moves** and
+  **Graph** tabs below or beside the board. When the next move is on the list, use **Retry**
+  next to the replay controls to practice it.
   At any replay position, request up to five live candidate moves
   with win rates and compare what you played against the engine's pick — no
   full-game analysis needed first. Uses the same continuous, visit-capped search;
@@ -350,7 +362,10 @@ Switching languages preserves the board size and position.
 │       └── choice.json       User's package choice (written on explicit switch)
 ├── frontend/               TypeScript + Vite (no runtime framework)
 │   └── src/
-│       ├── board.ts        Canvas renderer: flat kaya-toned board, gradient stones,
+│       ├── board-art.ts    Shared board, stone and AI marker drawing
+│       ├── kit-picker.ts   Board style preview and local preferences
+│       ├── practice-lines.ts  Single and synchronized exercise continuations
+│       ├── board.ts        Canvas renderer with selectable boards and stones,
 │       │                   place/capture animations, hover ghost, hint rings,
 │       │                   ownership heatmap, dead-stone marking, review nav
 │       ├── hint-panel.ts   Last move, candidate win rate changes and variation controls
@@ -359,7 +374,7 @@ Switching languages preserves the board size and position.
 │       ├── audio.ts        Stone "clack" synthesized via WebAudio (no assets)
 │       ├── api.ts          REST helper + WebSocket bus with auto-reconnect
 │       ├── types.ts        DTOs mirroring the backend
-│       ├── style.css       Design system (dark-theme tokens)
+│       ├── style.css       Common typography, colors and controls
 │       └── screens/        menu.ts · play.ts · review.ts
 ├── records/                Saved games: YYYY-MM-DD/NNN-Result.sgf (+ .analysis.json)
 └── docs/licenses/          KataGo engine & network license texts, third-party notices

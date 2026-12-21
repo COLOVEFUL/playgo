@@ -68,9 +68,74 @@ def menu(page, url):
     expect(page.locator("#btn-recheck")).to_be_visible()
 
 
+def recent_polling(ctx, url):
+    page = ctx.new_page()
+    page.clock.install()
+    catalog = {
+        "items": [{"file": "a.sgf", "black": "Black", "white": "White", "moves": 2}],
+        "total": 37, "scanned": 37, "found": 37, "scanning": False, "revision": 1,
+    }
+    page.route("**/api/records?*", lambda route: route.fulfill(json=catalog))
+    menu(page, url)
+    recent = page.locator("#home-recent")
+    row = recent.locator(".recent-game")
+    row.focus()
+    # 后台开始检查时仍返回上轮计数。等到下一次快速轮询，确保页面已处理这次响应。
+    catalog["scanning"] = True
+    with page.expect_response("**/api/records?*"):
+        page.clock.fast_forward(4500)
+    page.wait_for_event("request", predicate=lambda r: "/api/records?" in r.url, timeout=2000)
+    expect(recent.locator("p")).to_have_count(0)
+    expect(row).to_be_focused()
+    catalog.update(scanned=30, total=30)
+    expect(recent).to_contain_text("30/37")
+    catalog.update(scanned=37, total=36, invalid=1, error=True)
+    expect(recent).to_contain_text("已跳过 1 份")
+    expect(recent).to_contain_text("索引保存失败")
+    expect(recent).not_to_contain_text("37/37")
+    page.close()
+    print("通过：最近棋谱后台检查保持焦点，无闪烁，真实进度和告警可见")
+
+
 def move_count(page, count):
     expect(page.locator("#screen-play.active")).to_be_visible()
     expect(page.locator("#movelist .n")).to_have_count(count)
+
+
+def kit_and_library(ctx, url):
+    page = ctx.new_page()
+    menu(page, url)
+    page.click("#nav-kit")
+    for idx in range(4):
+        page.click(f'[data-preset="{idx}"]')
+    page.click('[data-piece="glass"]')
+    page.click('[data-signal="pine"]')
+    page.click("#kit-apply")
+    page.reload(wait_until="networkidle")
+    page.click("#nav-kit")
+    for attr, value in (("surface", "paper"), ("piece", "glass"), ("signal", "pine")):
+        expect(page.locator(f'[data-{attr}="{value}"]')).to_have_attribute("aria-pressed", "true")
+    page.click("#kit-reset")
+    page.keyboard.press("Escape")
+    page.click("#card-pvp")
+    page.click("#preset-small")
+    expect(page.locator("#setup-board")).to_have_attribute("data-size", "9")
+    page.keyboard.press("Escape")
+    page.click("#nav-records")
+    expect(page.locator("#lib-home")).to_be_visible()
+    expect(page.locator("#card-pvp")).to_be_hidden()
+    page.click("#lib-home")
+    expect(page.locator("#card-pvp")).to_be_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#nav-kit")
+    page.click('[data-layer-choice="signal"]')
+    expect(page.locator('[data-signal="pine"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-signal="pine"]')).to_be_in_viewport()
+    expect(page.locator("#kit-sample")).to_be_in_viewport()
+    page.click("#kit-reset")
+    page.click("#kit-apply")
+    page.close()
+    print("通过：棋具分项选择、持久化、取消、独立棋谱库和开局路数预览")
 
 
 def dialog_navigation(a):
@@ -105,6 +170,9 @@ def two_tabs(ctx, url):
     a.click("#play-canvas")
     move_count(a, 1)
     a.click("#btn-menu")
+    a.click("#nav-records")
+    expect(a.locator("#library-clock")).to_be_visible()
+    a.click("#lib-home")
     menu(b, url)
     b.click("#card-resume")
     move_count(b, 1)
@@ -265,6 +333,7 @@ def analysis_accuracy(ctx, url):
     )
     menu(page, url)
     page.click("#card-resume")
+    expect(page.locator("#trend-panel")).to_be_hidden()
     expect(page.locator("#wr-lead")).to_have_text("本手未分析")
     expect(page.locator("#wr-b")).to_have_text("—")
     page.click("#btn-terr")
@@ -457,6 +526,60 @@ def review_panes(page):
     print("通过：双栏、五个候选、落子方胜率变化、模型名称和双语重试")
 
 
+def paired_review(page):
+    # 一条线短一手，不能用另一条的长度推进。等价的棋局、预算和题目须随两条请求一起发送。
+    seen = {}
+    failed = False
+
+    def reply(route):
+        body = route.request.post_data_json
+        line = body["line"]
+        seen[line] = body
+        if failed and line == "top":
+            route.fulfill(status=409, json={"detail": {"code": "practice.unavailable", "args": {}}})
+            return
+        points = [40, 41, 43] if line == "played" else [0, 9]
+        assert body["point"] == points[0]
+        steps = [
+            {"point": point, "color": 2 - i % 2, "captured": []}
+            for i, point in enumerate(points)
+        ]
+        route.fulfill(
+            content_type="application/x-ndjson",
+            body=json.dumps({"moves": steps, "done": True}) + "\n",
+        )
+
+    path = "**/api/review/practice"
+    page.route(path, reply)
+    try:
+        page.click("#practice-pair")
+        expect(page.locator('[data-jump="next"]')).to_be_enabled()
+        assert seen["played"]["basis"] == seen["top"]["basis"]
+        for field in ("model", "backend", "visits", "record_version", "n"):
+            assert seen["played"][field] == seen["top"][field]
+        page.keyboard.press("ArrowRight")
+        expect(page.locator(".pair-controls output")).to_contain_text("1/1")
+        expect(page.locator('[data-jump="next"]')).to_be_disabled()
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.click('[data-switch-line="top"]')
+        expect(page.locator("#pair-top")).to_be_visible()
+        expect(page.locator("#pair-played")).to_be_hidden()
+        expect(page.locator("#practice-canvas")).to_be_hidden()
+        expect(page.locator(".pair-controls output")).to_contain_text("1/1")
+        page.keyboard.press("Escape")
+        expect(page.locator("#practice-canvas")).to_be_visible()
+        expect(page.locator("#practice-pair")).to_be_visible()
+        page.set_viewport_size({"width": 1366, "height": 768})
+        failed = True
+        page.click("#practice-pair")
+        expect(page.locator("#pair-status")).to_contain_text("请返回原谱重新选题")
+        expect(page.locator('[data-jump="next"]')).to_be_disabled()
+        page.click("#pair-close")
+    finally:
+        page.unroute(path, reply)
+    print("通过：双线基准、共同可用步数、窄屏同位切换、失败返回")
+
+
 def practice_review(ctx, url, folder):
     record = folder / "exercise.sgf"
     record.write_bytes(b"(;SZ[9]KM[7.5]CP[PlayGo]PGHC[W];B[dd];W[ee])")
@@ -470,13 +593,31 @@ def practice_review(ctx, url, folder):
     page.click("#card-records")
     page.click('[data-f="exercise.sgf"]')
     expect(page.locator('#rv-keys [data-side="2"]')).to_have_attribute("aria-pressed", "true")
+    page.click("#rv-next")
+    expect(page.locator("#rv-label")).to_have_text("1 / 2")
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator("#rv-quick")).to_be_in_viewport()
+    page.click('[data-tab="keys"]')
+    expect(page.locator(".key-list")).to_be_visible()
+    page.click("#rv-quick")
+    expect(page.locator("#practice-title")).to_contain_text("第 2 手")
+    page.keyboard.press("Escape")
+    expect(page.locator("#rv-label")).to_have_text("2 / 2")
+    page.click('[data-tab="live"]')
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.click("#rv-prev")
+    expect(page.locator("#rv-label")).to_have_text("1 / 2")
+    before_box = page.locator("#rv-canvas").bounding_box()
     page.click('.key-list [data-n="2"]')
     expect(page.locator(".compare-list")).to_have_count(0)
     board = page.locator("#practice-canvas")
+    assert before_box == board.bounding_box()
     size = board.bounding_box()["width"]
     board.click(position={"x": size / 10, "y": size / 10})
     expect(page.locator(".compare-list")).to_contain_text("命中一选")
     expect(page.locator(".compare-list .key-delta")).to_have_count(3)
+    assert before_box == board.bounding_box()
+    paired_review(page)
     # 同参数重算后不能把新一选作为旧题的第一手。
     changed = json.loads(before[1])
     changed["positions"][1]["best"]["point"] = 2
@@ -787,6 +928,8 @@ def main():
                 ctx.on(
                     "page", lambda page: page.on("pageerror", lambda err: errors.append(str(err)))
                 )
+                kit_and_library(ctx, url)
+                recent_polling(ctx, url)
                 page = two_tabs(ctx, url)
                 save_retry(page, folder)
                 analysis_accuracy(ctx, url)

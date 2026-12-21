@@ -1,6 +1,8 @@
 /** 对局页：棋盘 + 计时 + 操作 + AI推荐/形势判断 + 点目/结果流程。 */
 
 import { api } from "../api";
+import { paintBowl } from "../board-art";
+import { kit } from "../kit";
 import { icon } from "../icons";
 import { hasReviewSource } from "./review";
 import { acceptPoint, curvePoints, scoreParts, trimTrend, type TrendPoint } from "../analysis-view";
@@ -31,43 +33,56 @@ let els: Record<string, HTMLElement> = {};
 let winrateHist: TrendPoint[] = [];
 
 
+function drawBowls() {
+  const black = document.getElementById("bowl-b") as HTMLCanvasElement | null;
+  const white = document.getElementById("bowl-w") as HTMLCanvasElement | null;
+  if (black && white) { paintBowl(black, kit, 1); paintBowl(white, kit, 2); }
+}
+window.addEventListener("playgo-kit", drawBowls);
+
 export function initPlay(): void {
   board?.dispose();
-  panel?.close();
+  panel?.dispose();
   const root = document.getElementById("screen-play")!;
   root.innerHTML = `
   <main class="play-main">
     <aside class="panel left">
       <div class="player-card" id="pc-b">
+        <canvas width="420" height="420" id="bowl-b" class="bowl" aria-hidden="true"></canvas>
         <div class="row"><span class="stone-ico b"></span>
           <div><div class="p-name" id="name-b">${t("play.default_black")}</div><div class="p-tag" id="tag-b"></div></div></div>
+        <div class="turn-label"></div>
         <div class="meta"><span class="cap-num">${t("play.captures")} <b id="cap-b">0</b></span><span class="byo-chip" id="byo-b" style="display:none"></span></div>
         <div class="clock" id="clock-b">30:00</div>
-      </div>
-      <div class="player-card" id="pc-w">
-        <div class="row"><span class="stone-ico w"></span>
-          <div><div class="p-name" id="name-w">${t("play.default_white")}</div><div class="p-tag" id="tag-w"></div></div></div>
-        <div class="meta"><span class="cap-num">${t("play.captures")} <b id="cap-w">0</b></span><span class="byo-chip" id="byo-w" style="display:none"></span></div>
-        <div class="clock" id="clock-w">30:00</div>
       </div>
       <div class="rules-note" id="rules-note"></div>
       <div class="strength-note" id="strength-info"></div>
     </aside>
     <section class="board-wrap"><div class="board-frame"><canvas id="play-canvas"></canvas></div></section>
-    <aside class="panel right" id="play-history">
-      <div class="sec" style="flex:1;display:flex;flex-direction:column;min-height:0">
-        <h3>${t("play.moves")}</h3>
+    <aside class="panel right play-side">
+      <div class="player-card" id="pc-w">
+        <canvas width="420" height="420" id="bowl-w" class="bowl" aria-hidden="true"></canvas>
+        <div class="row"><span class="stone-ico w"></span>
+          <div><div class="p-name" id="name-w">${t("play.default_white")}</div><div class="p-tag" id="tag-w"></div></div></div>
+        <div class="turn-label"></div>
+        <div class="meta"><span class="cap-num">${t("play.captures")} <b id="cap-w">0</b></span><span class="byo-chip" id="byo-w" style="display:none"></span></div>
+        <div class="clock" id="clock-w">30:00</div>
+      </div>
+    <div id="play-history">
+      <div class="sec move-history">
+        <h3>${t("play.recent")}</h3>
         <div class="movelist" id="movelist"></div>
       </div>
-      <div class="sec">
+      <div class="sec" id="trend-panel">
         <h3>${t("play.trend")}</h3>
         <div class="own-canvas-wrap"><canvas id="wr-cv" width="536" height="192"></canvas></div>
         <div class="wr-now"><span>${t("stone.black")} <b id="wr-b">—</b></span><span id="wr-lead"></span><span>${t("stone.white")} <b id="wr-w">—</b></span></div>
         <div class="wr-bar" hidden><i id="wr-fill"></i></div>
         <small class="trend-source" id="wr-source"></small>
       </div>
+    </div>
+    <section id="score-panel" hidden aria-live="polite"></section>
     </aside>
-    <aside class="panel right" id="score-panel" hidden aria-live="polite"></aside>
   </main>
   <footer class="controls">
     <button class="btn" id="btn-undo">${icon("undo")}${t("play.undo")}<span class="kbd">Ctrl+Z</span></button>
@@ -84,6 +99,7 @@ export function initPlay(): void {
     <button class="btn danger" id="btn-resign">${t("play.resign")}</button>
   </footer>`;
 
+  drawBowls();
   board = new GoBoard(document.getElementById("play-canvas") as HTMLCanvasElement, {
     onHover: point => panel.hover(point),
     onPlay: async (p) => {
@@ -173,6 +189,7 @@ export function initPlay(): void {
 
 // document 级监听只挂一次（initPlay 可重复调用于语言切换重建）
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   if (!document.getElementById("screen-play")?.classList.contains("active")) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
     e.preventDefault();
@@ -224,7 +241,7 @@ export function reapplyPlay(): void {
     panel.update(displayedHint);
     board.setHints(displayedHint, terrOn ? ownership : null);
   }
-  drawWinrateCurve();
+  renderTrend();
 }
 
 // ── 操作 ──
@@ -429,7 +446,8 @@ function updateWinrate(wr: number, lead: number, visits: number, source: TrendPo
 
 function renderTrend(): void {
   if (!state || !els.wrFill) return;
-  drawWinrateCurve();
+  document.getElementById("trend-panel")!.hidden = !winrateHist.length;
+  if (winrateHist.length) drawWinrateCurve();
   const latest = winrateHist[winrateHist.length - 1];
   const valid = latest?.n === state.moves.length;
   els.wrFill.parentElement!.hidden = !valid;
@@ -463,11 +481,11 @@ function drawWinrateCurve(): void {
   const g = cv.getContext("2d")!;
   const W = cv.width, H = cv.height, mid = (H - 22) / 2;
   g.clearRect(0, 0, W, H);
-  g.fillStyle = "rgba(0,0,0,.35)";
+  g.fillStyle = "#c7dfe4";
   g.fillRect(0, 0, W, mid);
-  g.fillStyle = "rgba(255,255,255,.08)";
+  g.fillStyle = "#eff5f6";
   g.fillRect(0, mid, W, mid);
-  g.strokeStyle = "rgba(255,255,255,.12)";
+  g.strokeStyle = "#527381";
   g.setLineDash([4, 5]);
   g.lineWidth = 1;
   g.beginPath(); g.moveTo(0, mid); g.lineTo(W, mid); g.stroke();
@@ -477,7 +495,7 @@ function drawWinrateCurve(): void {
   cv.title = "";
   const px = (x: number) => 20 + x * (W - 40);
   const py = (v: number) => H - 34 - v * (H - 46);
-  g.strokeStyle = "#d9b96a";
+  g.strokeStyle = "#006c7a";
   g.lineWidth = 2.4;
   g.lineJoin = "round";
   g.beginPath();
@@ -491,7 +509,7 @@ function drawWinrateCurve(): void {
   let label = -100;
   for (const p of points) {
     const x = px(p.x);
-    g.fillStyle = "#e8c860";
+    g.fillStyle = "#006c7a";
     g.beginPath();
     g.arc(x, py(p.wr), p.n === total ? 5 : 3, 0, Math.PI * 2);
     g.fill();
@@ -503,7 +521,7 @@ function drawWinrateCurve(): void {
       label = W;
     }
   }
-  g.fillStyle = "#c9c1ac";
+  g.fillStyle = "#405762";
   g.fillText(String(total), total ? W - 26 : 24, H - 6);
 }
 
@@ -557,6 +575,15 @@ function applyState(s: GameState, force = false): void {
   els["cap-b"].textContent = String(s.captures.black);
   els["cap-w"].textContent = String(s.captures.white);
   updateClocks(s.clocks);
+  for (const color of [1,2]) {
+    const card = els[color === 1 ? "pc-b" : "pc-w"];
+    card.querySelector(".turn-label")!.textContent = s.status === "playing" && color === s.to_play
+      ? t("play.turn", { color: t(color === 1 ? "stone.black" : "stone.white"), n: s.moves.length + 1 })
+      : s.status === "scoring" ? t("save.scoring") : "";
+  }
+  const timed = s.status === "playing" && !s.takeover && !s.clocks["1"].unlimited;
+  document.getElementById("btn-menu")!.innerHTML = icon("home") + t(timed ? "play.menu_timed" : "play.menu");
+  document.getElementById("screen-play")!.classList.toggle("is-scoring", s.status === "scoring");
 
   // 顶栏角标
   const diff = difficultyLabel(s.difficulty, s.ai_style);
@@ -654,6 +681,7 @@ function updateClocks(clocks: Record<string, { display: number; in_byo: boolean;
     const byoEl = els[`byo-${c === "1" ? "b" : "w"}`];
     el.textContent = view.unlimited ? "∞" : fmtClock(view.display, view.in_byo);
     el.classList.toggle("warn", view.in_byo && view.display <= 15);
+    byoEl.className = "byo-chip";
     if (view.unlimited) {
       byoEl.style.display = "none";
     } else if (view.in_byo) {
@@ -793,7 +821,6 @@ export function onGameEvent(ev: WsEvent): void {
       if (ev.engine.available && state?.status === "playing") {
         if (hintOn && !hintAbort && hintMoveCount < 0) void fetchHint();
         if (terrOn && !terrAbort && !ownership) void fetchTerritory();
-        if (terrOn && !ownership) void fetchTerritory();
       }
       if (state?.mode === "ai") {
         els.chip.title = difficultyDetails(state.difficulty, ev.engine, state.ai_style);

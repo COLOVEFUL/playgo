@@ -3,13 +3,17 @@
 import "./style.css";
 import "./practice.css";
 import "./layout.css";
+import "./review.css";
+import "./kit.css";
+import { openKit } from "./kit-picker";
 import { icon } from "./icons";
 import { api, connectWs, onWs } from "./api";
 import { initLang, lang, onLangChange, setLang, t } from "./i18n";
 import type { EngineStatus, WsEvent } from "./types";
 import { initMenu, refreshMenu, refreshResume } from "./screens/menu";
-import { initPlay, activatePlay, deactivatePlay, onGameEvent, reapplyPlay } from "./screens/play";
-import { initReview, activateReview, deactivateReview, reapplyReview } from "./screens/review";
+import { initPlay, currentGame, activatePlay, deactivatePlay, onGameEvent, reapplyPlay } from "./screens/play";
+import { restoreGame, session } from "./session";
+import { currentReview, hasReviewSource, initReview, activateReview, deactivateReview, reapplyReview } from "./screens/review";
 
 // 语言须在首次渲染前就位（跟随浏览器 / localStorage）
 initLang();
@@ -19,10 +23,16 @@ const app = document.getElementById("app")!;
 app.innerHTML = `
   <header>
     <button class="logo" id="nav-home"><span class="badge">弈</span><span class="name">PlayGo</span><span class="sub">${t("app.tagline")}</span></button>
+    <nav class="navigation">
+      <button id="nav-desk"></button>
+      <button id="nav-play" hidden></button>
+      <button id="nav-review" hidden></button>
+      <button id="nav-records"></button>
+    </nav>
     <div class="spacer"></div>
     <span class="mode-chip" id="top-chip" style="display:none"></span>
+    <button class="icon-btn" id="nav-kit">${icon("board")}<span></span></button>
     <button class="icon-btn" id="nav-lang" title="${t("app.lang_tip")}">EN</button>
-    <button class="icon-btn" id="nav-records" title="${t("app.records_tip")}">${icon("records")}</button>
   </header>
   <div id="save-notice" role="alert" hidden><span></span><button class="btn" id="retry-save"></button></div>
   <section class="screen" id="screen-menu"></section>
@@ -35,6 +45,14 @@ app.innerHTML = `
 /** 顶栏文案按当前语言刷新（语言切换时只改文本，不重建、监听器不丢）。 */
 function updateHeader(): void {
   document.querySelector("#nav-home .sub")!.textContent = t("app.tagline");
+  document.getElementById("nav-desk")!.textContent = t("nav.desk");
+  document.getElementById("nav-play")!.textContent = t("nav.play");
+  document.getElementById("nav-review")!.textContent = t("nav.review");
+  document.getElementById("nav-records")!.textContent = t("menu.card_review");
+  const kitButton = document.getElementById("nav-kit")!;
+  kitButton.querySelector("span")!.textContent = t("kit.title");
+  kitButton.title = t("kit.settings");
+  kitButton.setAttribute("aria-label", t("kit.settings"));
   const langBtn = document.getElementById("nav-lang")!;
   langBtn.textContent = lang() === "zh" ? "EN" : "中";
   langBtn.title = t("app.lang_tip");
@@ -97,6 +115,23 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => entities[char]);
 }
 
+export function refreshNav(): void {
+  const game = currentGame();
+  const source = currentReview() ?? game?.review_source;
+  const page = document.querySelector(".screen.active")?.id;
+  const active = page === "screen-menu"
+    ? (document.getElementById(page)?.classList.contains("library") ? "records" : "desk")
+    : page?.slice(7);
+  const play = document.getElementById("nav-play")!;
+  play.hidden = active !== "play" && (!game || game.status === "ended") && !session?.paused;
+  play.textContent = t(game?.takeover && game.status !== "ended" ? "nav.trial" : "nav.play");
+  document.getElementById("nav-review")!.hidden = active !== "review" && (!source || !hasReviewSource(source.file));
+  document.querySelectorAll(".navigation button").forEach(button => {
+    if (button.id === "nav-" + active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+}
+
 export function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "records"): void {
   document.querySelectorAll<HTMLElement>(".screen").forEach((s) => s.classList.remove("active"));
   document.getElementById(`screen-${name}`)!.classList.add("active");
@@ -106,8 +141,9 @@ export function showScreen(name: "menu" | "play" | "review", focus?: "engine" | 
   else deactivateReview();
   if (name === "menu") {
     document.querySelector<HTMLElement>("#screen-menu .menu-main")!.scrollTop = 0;
-    void refreshMenu(focus);
+    void refreshMenu(focus ?? "engine");
   }
+  refreshNav();
 }
 
 export function fmtClock(sec: number, inByo: boolean): string {
@@ -134,7 +170,19 @@ export function beforeLastStone(moves: { point: number | null }[], end = moves.l
 // ── 路由 ──
 document.getElementById("nav-home")!.addEventListener("click", () => showScreen("menu", "engine"));
 document.getElementById("nav-records")!.addEventListener("click", () => showScreen("menu", "records"));
-window.addEventListener("review-loaded", refreshResume);
+document.getElementById("nav-desk")!.onclick = () => showScreen("menu", "engine");
+document.getElementById("nav-play")!.onclick = () => {
+  const game = currentGame();
+  if (game && game.status !== "ended") showScreen("play");
+  else if (session?.paused) void restoreGame(document.getElementById("nav-play") as HTMLButtonElement);
+};
+document.getElementById("nav-review")!.onclick = () => {
+  if (!document.getElementById("screen-review")!.classList.contains("active")) {
+    document.getElementById("card-resume-review")!.click();
+  }
+};
+window.addEventListener("review-loaded", () => { refreshNav(); refreshResume(); });
+document.getElementById("nav-kit")!.addEventListener("click", openKit);
 document.getElementById("nav-lang")!.addEventListener("click", () => {
   setLang(lang() === "zh" ? "en" : "zh");
 });
@@ -149,6 +197,7 @@ onLangChange(() => {
   void refreshMenu();
   reapplyPlay();
   reapplyReview();
+  refreshNav();
 });
 
 // ── 引擎状态（顶栏角标 + 全局事件） ──
@@ -170,6 +219,7 @@ onWs((ev: WsEvent) => {
       break;
   }
   onGameEvent(ev);
+  if (ev.type === "state") refreshNav();
   if (ev.type === "state" || ev.type === "clocks") refreshResume();
 });
 

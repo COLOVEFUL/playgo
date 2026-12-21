@@ -7,6 +7,8 @@ import { lossText, rateText, winrateChange } from "../hint-style";
 import { assessMove, topPick } from "../move-grade";
 import { curvePoints } from "../analysis-view";
 import { GoBoard } from "../board";
+import { paintBowl } from "../board-art";
+import { kit } from "../kit";
 import { Practice } from "../practice";
 import { analysisSource } from "../model-label";
 import { icon } from "../icons";
@@ -25,6 +27,15 @@ let detail: RecordDetail | null = null;
 let curIdx = 0; // 第 0 手为原谱的起始局面，可能已有摆子
 let analysis: ReviewAnalysis | null = null;
 let terrToggle = false;
+let activeTab = "live";
+window.addEventListener("playgo-kit", () => drawBowl());
+
+function drawBowl(): void {
+  const bowl = document.getElementById("rv-bowl") as HTMLCanvasElement | null;
+  if (!bowl || !detail) return;
+  const side = curIdx ? 3 - detail.moves[curIdx - 1].color : detail.initial_player;
+  paintBowl(bowl, kit, side ?? BLACK);
+}
 let liveOwnership: number[] | null = null; // 整谱还没算到当前手时，使用实时推荐的归属
 let hintToggle = false;
 let hintData: PositionHints | null = null; // 当前局面（= curIdx）的复盘推荐
@@ -85,9 +96,10 @@ export function currentReview(): ReviewCursor | null {
 }
 
 export function initReview(): void {
+  const filter = practice?.currentFilter();
   practice?.close();
   board?.dispose();
-  panel?.close();
+  panel?.dispose();
   const root = document.getElementById("screen-review")!;
   root.innerHTML = `
   <main class="play-main">
@@ -101,10 +113,15 @@ export function initReview(): void {
         <button class="btn" id="rv-import" aria-label="${t("rec.import")}" data-record-import title="${t("rec.import_tip")}">${icon("import")}<span>${t("rec.import")}</span></button>
         <input id="rv-import-file" type="file" hidden>
       </div>
+      <div class="review-quiet">
+        <canvas class="bowl" id="rv-bowl" width="420" height="420" aria-hidden="true"></canvas>
+        <button class="btn" id="rv-open">${icon("hint")}${t("review.open")}</button>
+      </div>
       <div class="rules-note" id="rv-meta"></div>
     </aside>
     <section class="board-wrap"><div class="board-frame"><canvas id="rv-canvas"></canvas></div></section>
     <aside class="panel review-pane review-side">
+      <section class="sec review-move-sec"><div id="rv-moveinfo">—</div></section>
       <div class="analysis-tools">
         <div id="rv-analysis-status" role="status" aria-live="polite"></div>
         <button class="btn" id="rv-analyze">${icon("refresh")}<span></span></button>
@@ -120,9 +137,6 @@ export function initReview(): void {
         <div class="curve-axis"><span>0</span><span id="rv-curve-position"></span><span id="rv-curve-total">0</span></div>
       </section>
       <section class="sec key-picks" id="rv-keys" hidden></section>
-      <section class="sec review-move-sec">
-        <div id="rv-moveinfo">—</div>
-      </section>
     </aside>
   </main>
   <footer class="review-bar">
@@ -131,6 +145,7 @@ export function initReview(): void {
     <div class="move-label" id="rv-label">0 / 0</div>
     <button class="nav-btn" id="rv-next" title="${t("rv.next")}">${icon("next")}</button>
     <button class="nav-btn" id="rv-end" title="${t("rv.last")}">${icon("last")}</button>
+    <button class="btn primary" id="rv-quick" hidden></button>
     <input type="range" class="move-slider" id="rv-slider" aria-label="${t("play.moves")}" min="0" max="0" value="0">
     <div class="divider"></div>
     <button class="btn toggle" id="rv-terr">${icon("territory")}${t("rv.terr")}</button>
@@ -138,7 +153,12 @@ export function initReview(): void {
     <div class="divider"></div>
     <button class="btn" id="rv-takeover">${t("rv.takeover")}</button>
     <button class="btn" id="rv-back">${t("rv.menu")}</button>
-  </footer>`;
+  </footer>
+  <nav class="rv-tabs" aria-label="${t("review.actions")}">
+    <button data-tab="live">${t("review.moves")}</button>
+    <button data-tab="keys">${t("review.keys")}</button>
+    <button data-tab="chart">${t("review.graph")}</button>
+  </nav>`;
 
   board = new GoBoard(document.getElementById("rv-canvas") as HTMLCanvasElement, {
     onHover: point => panel.hover(point),
@@ -149,7 +169,19 @@ export function initReview(): void {
   board.clickableColor = null;
 
   const $ = (id: string) => document.getElementById(id)!;
-  practice = new Practice($("rv-keys"), replay, goto);
+  practice = new Practice($("rv-keys"), replay, goto, () => panel.close(), filter);
+  const chooseTab = (tab: string) => {
+    activeTab = tab;
+    root.dataset.tab = tab;
+    for (const button of root.querySelectorAll<HTMLButtonElement>("[data-tab]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
+    }
+    root.scrollTop = 0;
+  };
+  root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach(button => {
+    button.onclick = () => chooseTab(button.dataset.tab!);
+  });
+  chooseTab(activeTab);
   bindRecordImport($("rv-import") as HTMLButtonElement, $("rv-import-file") as HTMLInputElement);
   $("rv-home").addEventListener("click", () => goto(0));
   $("rv-prev").addEventListener("click", () => goto(curIdx - 1));
@@ -166,21 +198,16 @@ export function initReview(): void {
     terrBtn.setAttribute("aria-pressed", String(terrToggle));
     render();
   });
-  // 两栏只用一份本手分析，推荐关闭时让出更多空间给曲线和关键手。
-  const moveSection = root.querySelector<HTMLElement>(".review-move-sec")!;
-  const arrangeColumns = () => {
-    root.classList.toggle("with-hints", hintToggle);
-    if (hintToggle) root.querySelector(".review-side")!.append(moveSection);
-    else $("rv-meta").before(moveSection);
-  };
-  arrangeColumns();
+  root.classList.toggle("with-hints", hintToggle);
   const hintBtn = $("rv-hint");
+  $("rv-open").onclick = () => hintBtn.click();
   hintBtn.classList.toggle("on", hintToggle);
   hintBtn.setAttribute("aria-pressed", String(hintToggle));
   hintBtn.addEventListener("click", () => {
     hintRequest++; // 关闭再开启时也不能接收上一次请求
     hintToggle = !hintToggle;
-    arrangeColumns();
+    root.classList.toggle("with-hints", hintToggle);
+    chooseTab("live");
     hintBtn.classList.toggle("on", hintToggle);
     hintBtn.setAttribute("aria-pressed", String(hintToggle));
     if (hintToggle) void fetchHint();
@@ -218,6 +245,7 @@ export function initReview(): void {
 
 // document/window/bus 级监听只挂一次（initReview 可重复调用于语言切换重建）
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   if (document.getElementById("session-guard")) return;
   if (!document.getElementById("screen-review")?.classList.contains("active")) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && detail && !loading) {
@@ -330,18 +358,18 @@ export function reapplyReview(): void {
   white.textContent = white.title = detail.white;
   const meta = [
     t("board.lines", { n: detail.size }),
-    t("rv.komi", { komi: detail.komi, result: escapeHtml(detail.result || "?") }),
+    t("rv.komi", { komi: detail.komi, result: !detail.result || detail.result === "?" ? t("menu.unknown") : escapeHtml(detail.result) }),
     detail.date ? escapeHtml(detail.date) : t("rv.total_moves", { n: detail.moves.length }),
   ];
   document.getElementById("rv-meta")!.innerHTML = meta.filter(Boolean).join(" · ")
-    + `<b>${t(detail.takeover_with_move && detail.record_version ? "rv.try_move" : "rv.try_move_restart")}</b>`;
+    + `<b>${t(detail.takeover_with_move && detail.record_version ? "review.marks" : "rv.try_move_restart")}</b>`;
   goto(curIdx);
 }
 
 function updateButtons(): void {
   const disabled = !detail || loading || takeoverPending;
   board.canvas.inert = disabled;
-  for (const id of ["rv-hint", "rv-terr", "rv-takeover"]) {
+  for (const id of ["rv-hint", "rv-terr", "rv-takeover", "rv-open", "rv-quick"]) {
     (document.getElementById(id) as HTMLButtonElement).disabled = disabled;
   }
   const paused = queueState === "paused";
@@ -527,6 +555,7 @@ function playedMove(hint: HintPosition): PlayedMove | undefined {
   const replies = quick?.recommend_pass ? [null] : quick?.moves[0]?.pv ?? [];
   return {
     ...next, n, winrate_black: estimate?.winrate_black ?? null,
+      source: match || pass ? "live" : analysis?.positions[n] ? "full" : quick ? "quick" : undefined,
     score_lead_black: estimate?.score_lead_black ?? null, failed: !estimate && postMove === "failed",
     pv: match?.pv?.length ? match.pv : [next.point, ...replies.slice(0, 20)],
   };
@@ -630,7 +659,8 @@ async function doTakeover(point?: number): Promise<void> {
 function render(): void {
   if (!detail) return;
   document.getElementById("rv-keys")!.hidden = false;
-  practice.update(detail, analysis);
+  practice.update(detail, analysis, curIdx);
+  if (!hintToggle) drawBowl();
   const N = detail.size;
   // 重放到 curIdx（SGF 为合法对局，重放需正确处理提子）
   const grid = new Int8Array(N * N);
@@ -668,7 +698,8 @@ function renderMoveInfo(hint: PositionHints | null): void {
   const { size } = detail;
   const coord = (point: number | null) => point === null ? t("rv.pass_move") : coordName(point, size);
   const info = document.getElementById("rv-moveinfo")!;
-  const heading = `<h3>${t("rv.analysis_title")}</h3>`;
+  const origin = hint ? t("review.live") : t("review.full");
+  const heading = `<h3>${t("rv.analysis_title")}<small>${origin}</small></h3>`;
   info.dataset.grade = "";
   const after = hint ?? analysis?.positions[curIdx];
   const before = hint?.previous?.before ?? analysis?.positions[curIdx - 1];
@@ -759,11 +790,11 @@ function drawCurve(): void {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   // 上半黑优，下半白优，与棋盘形势标记同向。
-  g.fillStyle = "rgba(0,0,0,.35)";
+  g.fillStyle = "#cfE3E8";
   g.fillRect(0, 0, W, H / 2);
-  g.fillStyle = "rgba(255,255,255,.08)";
+  g.fillStyle = "#f6fafb";
   g.fillRect(0, H / 2, W, H / 2);
-  g.strokeStyle = "rgba(255,255,255,.14)";
+  g.strokeStyle = "#9FB8BE";
   g.setLineDash([4, 5]);
   g.lineWidth = 1;
   g.beginPath();
@@ -772,7 +803,7 @@ function drawCurve(): void {
   g.stroke();
   g.setLineDash([]);
   g.font = "600 12px Consolas,monospace";
-  g.fillStyle = "rgba(255,255,255,.75)";
+  g.fillStyle = "#355564";
   g.fillText(t("stone.black"), 10, 16);
   g.fillText(t("stone.white"), 10, H - 12);
 
@@ -781,8 +812,8 @@ function drawCurve(): void {
   const px = (n: number) => 8 + (n / total) * (W - 16);
   const py = (v: number) => 8 + (1 - v) * (H - 16);
 
-  // 曲线（金色主线）
-  g.strokeStyle = "#d9b96a";
+  // 曲线保持黑方视角，不对缺失段插值。
+  g.strokeStyle = "#006c7a";
   g.lineWidth = 2;
   g.lineJoin = "round";
   g.beginPath();
@@ -794,7 +825,7 @@ function drawCurve(): void {
 
   // 当前手：竖线 + 圆点
   const cx = px(Math.min(curIdx, total));
-  g.strokeStyle = "rgba(201,162,39,.5)";
+  g.strokeStyle = "#163541";
   g.lineWidth = 1;
   g.beginPath();
   g.moveTo(cx, 4);
@@ -802,11 +833,11 @@ function drawCurve(): void {
   g.stroke();
   const pos = analysis.positions[curIdx];
   if (pos) {
-    g.fillStyle = "#e8c860";
+    g.fillStyle = "#163541";
     g.beginPath();
     g.arc(cx, py(pos.winrate_black), 5, 0, 7);
     g.fill();
-    g.strokeStyle = "rgba(0,0,0,.4)";
+    g.strokeStyle = "#fff";
     g.lineWidth = 1;
     g.stroke();
   }

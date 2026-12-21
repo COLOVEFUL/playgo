@@ -1,8 +1,10 @@
 /** 对局和复盘共用的最近落子设置、推荐列表和只读变化图。 */
 import { hintProgress, readAnalysis } from "./api";
+import { badge } from "./board-art";
+import { kit } from "./kit";
 import type { GoBoard } from "./board";
 import {
-  changeTitle, gradeTitle, HINT_LETTERS, MAX_HINTS, playedRate, playedTitle, rateText, winrateChange,
+  changeTitle, gradeTitle, hintWeight, HINT_LETTERS, MAX_HINTS, playedRate, playedTitle, rateText, winrateChange,
 } from "./hint-style";
 import { errText, t } from "./i18n";
 import { coordName, toast } from "./main";
@@ -89,13 +91,13 @@ export class HintPanel {
         <div class="hint-baseline" hidden></div>
         <div class="hint-basis"></div>
         ${prefix ? `<button class="hint-item hint-choice played-row" hidden aria-pressed="false">
-          <b>${t("played.mark")}</b><span class="hint-coordinate"></span><span class="hint-grade"></span>
+          <canvas width="64" height="64" aria-label="${t("played.mark")}"></canvas><span class="hint-coordinate"></span><span class="hint-grade"></span>
           <span class="played-name"></span>
           <span class="hint-rate"></span><span class="hint-delta"></span><span aria-hidden="true">›</span>
         </button>` : ""}
         <div class="hint-rows">${Array.from(HINT_LETTERS, letter => `
           <button class="hint-item hint-choice hint-row" hidden aria-pressed="false">
-            <b>${letter}</b><span class="hint-coordinate"></span><span class="hint-grade"></span>
+            <canvas width="64" height="64" aria-label="${letter}"></canvas><span class="hint-coordinate"></span><span class="hint-grade"></span>
             <span class="hint-rate"></span><span class="hint-delta"></span><span aria-hidden="true">›</span>
           </button>`).join("")}</div>
         <div class="hint-status" id="${prefix}hint-text" role="status"></div>
@@ -150,8 +152,32 @@ export class HintPanel {
     });
     this.slider.oninput = () => this.go(this.slider.valueAsNumber);
     this.bar.querySelector<HTMLButtonElement>("[data-close]")!.onclick = () => this.close();
+    window.addEventListener("playgo-kit", this.paintBadges);
     this.syncRecent();
   }
+
+  dispose(): void {
+    window.removeEventListener("playgo-kit", this.paintBadges);
+    this.close();
+  }
+
+  private paintBadges = () => {
+    const hint = this.snapshot ?? this.latest;
+    if (!hint) return;
+    if (hint.played && this.playedRow) {
+      badge(this.playedRow.querySelector("canvas")!, kit, { label: t("played.mark"), kind: "played" });
+    }
+    this.rows.forEach((row, i) => {
+      const move = hint.moves[i];
+      if (!move || row.hidden) return;
+      const assessment = assessMove(hint, move, move.point, hint.to_play);
+      badge(row.querySelector("canvas")!, kit, {
+        label: HINT_LETTERS[i], kind: assessment?.grade === "preferred" ? "first" : "hint",
+        amount: hintWeight(assessment),
+        shared: hint.played?.point === move.point && hint.played.color === hint.to_play,
+      });
+    });
+  };
 
   syncRecent(): void {
     this.root.querySelectorAll<HTMLButtonElement>("[data-recent]").forEach(button => {
@@ -208,7 +234,8 @@ export class HintPanel {
     const coord = move.point === null ? t("rv.pass_move") : coordName(move.point, this.board.size);
     row.querySelector(".hint-coordinate")!.textContent = coord;
     row.querySelector(".played-name")!.textContent = t("played.name", { n: move.n, color: t(move.color === 1 ? "stone.black" : "stone.white") })
-      + (overlap < 0 ? "" : ` · ${HINT_LETTERS[overlap]}`);
+      + (overlap < 0 ? "" : ` · ${HINT_LETTERS[overlap]}`)
+      + (move.source ? ` · ${t(`review.${move.source}`)}` : "");
     row.querySelector(".hint-rate")!.textContent = playedRate(move);
     displayChange(row, hint.winrate_black, move.winrate_black, move.color);
     row.title = playedTitle(move, hint);
@@ -239,8 +266,8 @@ export class HintPanel {
       }
       const played = this.snapshot.played;
       if (played?.winrate_black === null && hint.played?.n === played.n) {
-        const { winrate_black, score_lead_black, failed } = hint.played;
-        this.snapshot.played = { ...played, winrate_black, score_lead_black, failed };
+        const { winrate_black, score_lead_black, failed, source } = hint.played;
+        this.snapshot.played = { ...played, winrate_black, score_lead_black, failed, source };
         this.showPlayed(this.snapshot);
       }
       this.showBasis(this.snapshot);
@@ -272,6 +299,7 @@ export class HintPanel {
         + "\n" + gradeTitle(result) + "\n" + t("pv.try");
       if (row.matches(":hover")) this.emphasize(i);
     });
+    this.paintBadges();
     if (hint?.recommend_pass) {
       const pass = hint.pass_winrate_black;
       message = t("hint.pass", {
@@ -291,6 +319,7 @@ export class HintPanel {
     this.bar.hidden = false;
     this.root.querySelector<HTMLElement>(".recent-setting")!.inert = true;
     this.root.classList.add("viewing-pv");
+    this.root.scrollTop = 0;
     this.playedRow?.setAttribute("aria-pressed", String(index === "played"));
     this.rows.forEach((row, i) => row.setAttribute("aria-pressed", String(i === index)));
     document.addEventListener("keydown", this.keydown, true);
@@ -366,6 +395,7 @@ export class HintPanel {
   }
 
   private keydown = (event: KeyboardEvent) => {
+    if (document.querySelector("dialog[open]")) return;
     if (event.key === "Escape") this.close();
     else if (event.key === "ArrowLeft") this.go(this.step - 1);
     else if (event.key === "ArrowRight") this.go(this.step + 1);

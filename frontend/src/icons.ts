@@ -18,21 +18,3 @@ export function icon(name: keyof typeof paths) {
   return `<svg class="line-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
-
-/** 首页的局部棋形由落点绘制，在容器内裁切，不响应点击。 */
-export function coverBoard(): string {
-  const stones = [[1,3],[2,3],[3,2],[4,1],[3,5],[4,4],[5,5],[5,6],[6,4],[7,3],[7,6],[8,5],[2,6],[9,2]];
-  return `<svg aria-hidden="true" class="cover-board" viewBox="0 0 560 400">
-    <defs>
-      <linearGradient id="maple" x2="80%" y2="90%"><stop stop-color="#ffe1a2"/><stop offset="1" stop-color="#c98844"/></linearGradient>
-      <radialGradient id="obsidian" cx="30%" cy="23%" r="78%"><stop stop-color="#585a59"/><stop offset=".48" stop-color="#272727"/><stop offset="1" stop-color="#101113"/></radialGradient>
-      <radialGradient id="ivory" cx="35%" cy="24%" r="79%"><stop stop-color="#fff"/><stop offset=".65" stop-color="#f6f2e9"/><stop offset="1" stop-color="#c4bdae"/></radialGradient>
-      <pattern id="mesh" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M0 0h50M0 0v50" stroke="#553217" stroke-width="2"/></pattern>
-    </defs>
-    <rect x="12" y="-50" width="630" height="560" rx="14" fill="url(#maple)"/>
-    ${Array.from({length:90},(_,i)=>`<path d="M${20+i*6} -50q${5+i%11} 215 0 580" fill="none" stroke="#703c1a" opacity=".${i%4+2}5" stroke-width=".32"/>`).join("")}
-    <rect x="50" y="-50" width="550" height="520" fill="url(#mesh)"/>
-    <circle cx="200" cy="100" r="4" fill="#37230f"/><circle cx="500" cy="100" r="4" fill="#37230f"/>
-    ${stones.map(([x,y],i)=>`<g transform="translate(${x*50} ${y*50})"><circle fill="#361b1280" cy="4" r="24"/>
-      <circle fill="url(#${i%2 ? "ivory" : "obsidian"})" r="23.8"/>${i===8?'<circle r="7" fill="none" stroke="#f0c379" stroke-width="2.4"/>':""}</g>`).join("")}</svg>`;
-}

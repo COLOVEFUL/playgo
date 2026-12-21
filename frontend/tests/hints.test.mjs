@@ -375,3 +375,23 @@ test("整谱已有完整一选时直接复用，不额外发起低预算快搜",
   assert.equal(current.previous.before, before);
   assert.equal(assessMove(before, current, 0, 1).grade, "bad");
 });
+
+const { parseKit, presets, signals, signalFill } = await vite.ssrLoadModule("/src/kit.ts");
+const { hintWeight } = await vite.ssrLoadModule("/src/hint-style.ts");
+
+test("棋具偏好容错、分项选择与双损失色阶", () => {
+  for (const raw of [null, "null", "{}", "bad", '{"piece":"__proto__","surface":false}']) {
+    assert.deepEqual(parseKit(raw), presets[0]);
+  }
+  for (const p of presets) assert.deepEqual(parseKit(JSON.stringify(p)), p);
+  assert.deepEqual(parseKit('{"piece":"glass","signal":"old"}'),
+    { surface:"kaya", piece:"glass", signal:"old" });
+  const weight = (winLoss, pointLoss) => hintWeight({winLoss, pointLoss});
+  assert.equal(weight(3, 1), 0);
+  assert.equal(weight(14, 2), 0.5);
+  assert.equal(weight(2, 4), 0.5);
+  assert.equal(weight(25, 1), 1);
+  assert.equal(weight(0, 10), 1);
+  for (const style of signals.filter(s => s !== "old")) assert.doesNotMatch(signalFill(style, 1), /rgba/);
+  assert.equal(signalFill("old", 1), "rgba(20,85,63,0.250)");
+});

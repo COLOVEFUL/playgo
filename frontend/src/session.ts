@@ -64,14 +64,14 @@ export function gameClocks(game: GameState): string {
     t("stone.white") + " " + remaining(game.clocks["2"])].join("  ·  ");
 }
 
-export function savedInfo(saved: PausedGame): string {
+export function savedInfo(saved: PausedGame, showPhase = true): string {
   const date = new Date(saved.saved_at).toLocaleString(lang() === "zh" ? "zh-CN" : "en", {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
   });
   const phase = saved.status === "scoring" ? t("save.scoring")
     : t("save.turn", { color: t(saved.to_play === 1 ? "stone.black" : "stone.white") });
   return [t("board.lines", { n: saved.size }), t("save.move_count", { n: saved.move_count }),
-    phase, t("save.saved_at", { date })].join(" · ");
+    showPhase && phase, t("save.saved_at", { date })].filter(Boolean).join(" · ");
 }
 
 /** 不把 REST 旧快照覆盖到 WS 先到的 AI 回复上。 */

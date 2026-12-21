@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <title>弈 PlayGo 2.0 ｜ 界面设计提案</title>
+  <link rel="stylesheet" href="concepts.css">
+  <script defer src="sample.js"></script>
+  <script defer src="art.js"></script>
+  <script defer src="study.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs id="materials"></defs>
+  </svg>
+  <div id="shell">
+    <header id="mast"></header>
+    <main id="scene"></main>
+  </div>
+  <nav id="deck" aria-label="切换概念设计"></nav>
+  <dialog id="sheet"></dialog>
+  <div id="notice" role="status"></div>
+  <noscript>这是离线交互稿，请在浏览器启用 JavaScript，或阅读同目录的 README.md。</noscript>
+</body>
+</html>

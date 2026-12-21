@@ -1,17 +1,12 @@
 /** 推荐与复盘共用评价文案，金环仅代表引擎一选。 */
 
+import { kit, palette, signalFill } from "./kit";
 import { t } from "./i18n";
 import { assessMove, type Assessment } from "./move-grade";
 import type { HintPosition, PlayedMove } from "./types";
 
 export const HINT_LETTERS = "ABCDE";
 export const MAX_HINTS = HINT_LETTERS.length;
-export const HINT_COLORS = {
-  background: "#14553f",
-  foreground: "#f3fff7",
-  border: "#b9d7c5",
-  preferred: "#efd48b",
-};
 
 export function sideWinrate(black: number, color: number): number {
   return Math.max(0, Math.min(1, color === 1 ? black : 1 - black));
@@ -61,10 +56,13 @@ export function playedTitle(move: PlayedMove, before: HintPosition): string {
   return [tip, gradeTitle(assessMove(before, move, move.point, move.color))].filter(Boolean).join("\n");
 }
 
-export function hintBackground(result: Assessment | null): string {
+export function hintWeight(result: Assessment | null): number {
   // 两种损失取较明显的色阶，胜率已接近极值时也能看出损目较大的落点。
-  const amount = result ? Math.min(1, Math.max(0,
+  return result ? Math.min(1, Math.max(0,
     (result.winLoss - 3) / 22, (result.pointLoss - 1) / 6,
   )) : 0;
-  return `rgba(20, 85, 63, ${(1 - 0.75 * amount).toFixed(3)})`;
+}
+
+export function hintBackground(result: Assessment | null): string {
+  return result?.grade === "preferred" ? palette[kit.signal].base : signalFill(kit.signal, hintWeight(result));
 }

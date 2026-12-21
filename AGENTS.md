@@ -19,14 +19,14 @@ This file provides guidance to AI coding agents (Claude Code, Codex, Gemini CLI,
 | 涉及任务 | 规格 |
 | --- | --- |
 | 普通开局与悔棋、路数、棋盘、最近落子、菜单往返 | [对局](openspec/specs/game-session/spec.md) |
-| 首页、开局预设、键盘及布局 | [界面](openspec/specs/interface-navigation/spec.md) |
+| 棋桌、棋具、开局预设、键盘及布局 | [界面](openspec/specs/interface-navigation/spec.md) |
 | 未完局保护、保存暂离、恢复文件、版本冲突 | [恢复与保护](openspec/specs/game-recovery/spec.md) |
 | 提子、自杀、超级劫、合法性试探 | [棋规](openspec/specs/go-rules/spec.md) |
 | 主时、读秒、超时判负 | [计时](openspec/specs/time-control/spec.md) |
 | 双停、死活改判、计分、恢复与确认 | [点目](openspec/specs/scoring/spec.md) |
 | SGF 读写、导入转换、棋谱库、摆子和先手 | [棋谱](openspec/specs/game-records/spec.md) |
 | 原谱回放、游标、整谱分析、曲线及缓存 | [复盘](openspec/specs/game-review/spec.md) |
-| 终局直达、选题及隔离重下 | [关键手练习](openspec/specs/key-move-practice/spec.md) |
+| 终局直达、选题、隔离重下和双盘对照 | [关键手练习](openspec/specs/key-move-practice/spec.md) |
 | 棋盘点击接管、试下悔棋与返回原谱 | [试下](openspec/specs/trial-play/spec.md) |
 | AI 推荐、快搜、搜索共享与取消、复盘实战下一手 | [AI 推荐](openspec/specs/ai-hints/spec.md) |
 | 上一手、一选、胜率变化、损目、色阶与评级 | [着手评级](openspec/specs/move-grading/spec.md) |
@@ -79,7 +79,7 @@ Windows 批处理文件使用 UTF-8 无 BOM 和 CRLF（`.gitattributes` 固定�
 - **对局与规则**　`game.py` 管回合、计时、点目及悔棋，`rules.py` 管合法性和面积计分。劫历史包含盘面与下一行棋方，0 点和停着须区分。`sgf.py` 管 FF[4] 和棋谱库。预置集中在 `settings.py`。
 - **异步隔离**　先验证再替换对局。AI 回复落地前核对会话与回合，点目回复还须仍在 `scoring`。菜单返回不会停表，不能用退出点目的 `/api/game/resume` 恢复画面。
 - **缓存**　对局快搜与归属按完整着法序列区分，防止悔棋重下同手数串局。复盘快搜按文件和手数复用，依赖棋谱不可变。切换或下载后重启时清空单次缓存。
-- **前端**　`main.ts` 路由到 `screens/menu|play|review`。`board.ts` 用 Canvas 画棋子、动画、推荐和归属。`api.ts` 封装 REST、流式读取及自动重连的 WS 总线。改协议同步后端 DTO 和 `types.ts`。
+- **前端**　`main.ts` 路由至 `screens/menu|play|review`。`board.ts` 与 `board-art.ts` 绘制棋局和棋具。`api.ts` 封装 REST、流和自动重连 WS。改协议同步后端 DTO 和 `types.ts`。
 
 ## 关键约定（易错点）
 
