@@ -1,6 +1,7 @@
 /** 独立的复盘练习。进入时固定题目，后台新增分析只更新待选清单。 */
 import { api } from "./api";
 import { GoBoard } from "./board";
+import { boardScaleControl, collapseScale } from "./board-scale";
 import { errText, t } from "./i18n";
 import { coordName } from "./main";
 import { analysisSource } from "./model-label";
@@ -164,6 +165,8 @@ export class Practice {
           <p id="practice-note" role="status"></p>
           <button class="btn" id="practice-back">${t("practice.back", { n: item.n })}</button>
         </div></div>`;
+    collapseScale();
+    dialog.querySelector(".practice-inner")!.append(boardScaleControl());
     document.body.append(dialog);
     const el = (id: string) => dialog.querySelector<HTMLElement>("#practice-" + id)!;
     const body = el("body"), note = el("note");
@@ -197,8 +200,10 @@ export class Practice {
       dialog.style.setProperty("--board-x", box.x + "px");
       dialog.style.setProperty("--board-y", box.y + "px");
       dialog.style.setProperty("--board-size", box.width + "px");
-      dialog.classList.toggle("practice-stack", innerWidth - box.right < 243);
-      dialog.classList.toggle("practice-compact", box.left < 235);
+      // 按棋盘所在栏判断布局，避免缩小后的两侧留白误把窄窗切回三栏。
+      const column = source.closest(".board-wrap")!.getBoundingClientRect();
+      dialog.classList.toggle("practice-stack", innerWidth - column.right < 243);
+      dialog.classList.toggle("practice-compact", column.left < 235);
     };
     align();
     this.alignment = new ResizeObserver(align);

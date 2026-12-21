@@ -35,7 +35,7 @@ function choices(key: keyof BoardKit, list: readonly BoardKit[keyof BoardKit][])
 
 export function openKit(): void {
   if (document.querySelector("dialog[open]")) return;
-  let draft = kit, size = 9, compare = false;
+  let draft = kit, size = 9;
   const modal = document.createElement("dialog");
   modal.className = "kit-picker";
   modal.setAttribute("aria-labelledby", "kit-title");
@@ -62,7 +62,7 @@ export function openKit(): void {
   document.body.append(modal);
   const sample = modal.querySelector<HTMLCanvasElement>("#kit-sample")!;
   const update = () => {
-    paintSample(sample, compare ? { ...draft, signal: "old" } : draft, size);
+    paintSample(sample, draft, size);
     modal.querySelectorAll<HTMLButtonElement>("button[data-size], .kit-options button").forEach(button=>{
       const { preset, size: boardSize } = button.dataset;
       const selected = preset !== undefined
@@ -116,17 +116,8 @@ export function openKit(): void {
   modal.querySelector<HTMLInputElement>("#kit-gray")!.onchange = e => {
     modal.classList.toggle("grayscale", (e.target as HTMLInputElement).checked);
   };
-  modal.onkeydown = e => {
-    e.stopPropagation();
-    if (e.code === "KeyG" && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) { compare = true; update(); }
-  };
-  const reset = () => { if (compare) { compare = false; update(); } };
-  modal.onkeyup = e => { if (e.code === "KeyG") reset(); };
-  window.addEventListener("blur", reset);
-  modal.onclose = () => {
-    window.removeEventListener("blur", reset);
-    modal.remove();
-  };
+  modal.onkeydown = e => e.stopPropagation();
+  modal.onclose = () => modal.remove();
   update();
   modal.showModal();
 }

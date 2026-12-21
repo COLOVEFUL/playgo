@@ -396,6 +396,11 @@ export class HintPanel {
 
   private keydown = (event: KeyboardEvent) => {
     if (document.querySelector("dialog[open]")) return;
+    // 变化图在捕获阶段监听，先让棋盘大小控件处理方向键与收起操作。
+    if (event.target instanceof Element && (
+      (event.key.startsWith("Arrow") && event.target.matches(".board-scale input"))
+      || (event.key === "Escape" && event.target.closest(".board-scale.expanded"))
+    )) return;
     if (event.key === "Escape") this.close();
     else if (event.key === "ArrowLeft") this.go(this.step - 1);
     else if (event.key === "ArrowRight") this.go(this.step + 1);

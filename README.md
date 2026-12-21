@@ -119,8 +119,14 @@ on your own machine, no account, no network required after setup.
   The default is 1. The board shows actual move numbers with a red ring around
   the last stone. A pass advances the number without using a stone label.
   Captured stones lose their labels. Both screens share the browser setting.
-- **Board style** — preview four presets or mix a board, stones and AI marks. The default is
-  Kaya, Shell and Cobalt. Hold G to compare the original green. Grayscale only affects the
+- **Resize the board** — drag the **Board size** slider in Play or Review, use **−** and **+**
+  for small changes, or select the curved arrow to restore automatic fit. On narrow screens,
+  open the diagonal arrows first. Arrow keys adjust the focused slider. The browser remembers
+  your relative setting, including in practice and side-by-side comparisons. Available space
+  limits enlargement. Resizing keeps the grid size and the clock running as before.
+- **Board style** — preview four presets or mix four boards, four stone styles and four AI
+  marks (Cobalt, Jade, Iris, Ink) for 64 combinations. The default is Kaya, Shell and Cobalt.
+  Original green preferences switch to Jade while keeping your board and stones. Grayscale only affects the
   preview. **Apply** remembers your choices in this browser. The clock keeps running.
 - **AI hints** — up to five markers, A–E, follow the engine ranking.
   The hints panel shows coordinates, grades and win rates for the side to move.
@@ -160,7 +166,7 @@ on your own machine, no account, no network required after setup.
   appear in red with a minus sign. The last move compares the mover's win rate
   before and after that move. Hover over a row or board marker to see both estimates.
 - **Compare the recorded move** — in review, enable hints to see the next move
-  in the record as a red square marked **P** (a green circle in Original). Its separate **Played** row shows
+  in the record as a red square marked **P**. Its separate **Played** row shows
   the move number, coordinate, win rate for the player who made it and grade.
   The same grading scale applies even outside the top five. Only the engine's
   first choice earns **Top pick**. Click the row to preview the next 10 or 20
@@ -257,6 +263,8 @@ on your own machine, no account, no network required after setup.
   the previous complete result.
 - **Review hints** — on desktop the next recorded move and candidates appear on the left.
   The last move stays at the top right above the curve and key moves, even with hints off.
+  The compact curve leaves more room for **All key moves** on taller screens. Long lists
+  scroll independently so you can keep the graph and analysis controls in view.
   The played row identifies the estimate source. Loss in the hints panel uses the live pick,
   while exercises use the full review. Narrow windows have **Moves**, **Key moves** and
   **Graph** tabs below or beside the board. When the next move is on the list, use **Retry**
@@ -364,6 +372,7 @@ Switching languages preserves the board size and position.
 │   └── src/
 │       ├── board-art.ts    Shared board, stone and AI marker drawing
 │       ├── kit-picker.ts   Board style preview and local preferences
+│       ├── board-scale.ts  Board display size and relative preference
 │       ├── practice-lines.ts  Single and synchronized exercise continuations
 │       ├── board.ts        Canvas renderer with selectable boards and stones,
 │       │                   place/capture animations, hover ghost, hint rings,

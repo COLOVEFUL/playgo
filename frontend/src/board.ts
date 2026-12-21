@@ -99,6 +99,11 @@ export class GoBoard {
   private layout(): void {
     const parent = this.canvas.parentElement;
     const w = parent ? Math.min(parent.clientWidth, parent.clientHeight) : 640;
+    if (this.hover !== null) {
+      this.hover = null;
+      this.cb.onHover?.(null);
+      this.updateHintTitle();
+    }
     this.background = null;
     this.cssSize = w;
     if (!w) return; // 屏幕隐藏时不按零尺寸重建画布，重新可见后由观察器布局。

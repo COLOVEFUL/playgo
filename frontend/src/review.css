@@ -18,17 +18,21 @@
 #rv-moveinfo { font-size:13px; line-height:1.5 }
 .rv-hand h3 { font-size:15px; margin:0 auto 0 0 }
 #rv-moveinfo h3 small { display:inline-block; font-weight:450; font-size:12px; color:var(--ink-dim); margin-left:6px }
-.rv-hand .hint-grade { font-weight:600; font-size:13px }
+.rv-hand .hint-grade { margin-left:2px; font-weight:600; font-size:13px }
 .rv-estimate { margin-block:6px 3px; color:var(--ink-dim) }
 .rv-estimate b { color:var(--ink) }
 .rv-change,.rv-loss { font-size:12px; color:var(--ink-dim) }
 .rv-best { margin-top:3px }
 .rv-best b { color:var(--jade) }
 .review-side > :not(.review-move-sec) { border-top:1px solid var(--panel-edge); padding-top:10px }
-.review-side .review-curve-sec { display:flex; flex-direction:column; flex:1 0 auto; gap:6px }
+.review-side .review-curve-sec { display:flex; flex-direction:column; gap:6px }
 .curve-heading h3 { margin:0; font-size:15px }
 #rv-curve-hint,.curve-axis { font-size:12px; color:var(--ink-dim) }
-.review-side .own-canvas-wrap { position:relative; min-height:clamp(78px,11dvh,130px); flex:1 }
+.review-side .own-canvas-wrap {
+  /* 不支持 round() 的浏览器仍按视口高度限幅。 */
+  position:relative; height:clamp(120px,15dvh,180px);
+  height:clamp(120px,round(15dvh,5px),180px);
+}
 #rv-curve { width:100%; height:100%; position:absolute; inset:0; display:block; cursor:crosshair; border-radius:6px }
 .analysis-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 5px; align-items:center; order:5 }
 #rv-analysis-status { font-size:13px; font-weight:600; color:var(--jade) }
@@ -48,10 +52,10 @@
 .pick-sides button:is([aria-pressed=true],:hover) { background:white; color:var(--jade); box-shadow:0 1px 3px #12283618 }
 .key-columns,.key-list button { display:grid; grid-template-columns:minmax(0,1.03fr) minmax(0,1.36fr) minmax(0,.9fr) 38px; align-items:center;
   gap:3px; padding:2px 6px; width:100%; font-size:13px; text-align:right }
-.key-columns { font-size:12px; color:var(--ink-dim) }
+.key-columns { font-size:12px; color:var(--ink-dim); text-wrap:balance }
 .key-columns span:first-child,.key-list button span:first-child { text-align:left }
 .key-picks { --key-height:clamp(34px,5vh,54px) }
-.key-list { max-height:calc(3 * var(--key-height)); overflow:auto; scrollbar-width:thin }
+.key-list { overflow:auto; scrollbar-width:thin }
 .key-list button { min-height:var(--key-height); border-radius:6px; line-height:1.2 }
 .key-list button:hover { background:var(--soft) }
 .key-list button.next-move { background:#cee7ea; box-shadow:inset 3px 0 var(--jade) }
@@ -61,13 +65,33 @@
 .key-delta[data-sign=gain] { color:var(--good) }
 .key-delta[data-sign=loss] { color:var(--red) }
 
+/* 桌面至少给精选留三行，剩余高度用于展开全部关键手。只让行列表滚动。 */
+@media(min-width:1031px) and (min-height:541px) {
+  .review-side .key-picks {
+    --key-height:clamp(34px,4.5dvh,46px);
+    flex:1 0 0; display:grid; grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto auto auto 1fr;
+  }
+  /* 表头可省略。按剩余空间取整行，长清单的内容高度不能撑开网格。 */
+  .review-side .key-list {
+    grid-row:4; contain:size; min-height:calc(3 * var(--key-height));
+    height:round(down,100%,var(--key-height));
+  }
+}
+@media(min-width:1031px) and (min-height:821px) {
+  #rv-moveinfo { line-height:1.65 }
+  .rv-estimate { margin-block:9px 5px; font-size:14px }
+  .rv-estimate b { font-size:16px; font-weight:650 }
+  .rv-change,.rv-loss { font-size:13px }
+  .rv-best { margin-top:7px }
+}
 @media(min-width:1031px) and (max-height:820px) {
   .play-main .review-pane { gap:9px }
   .review-side > :not(.review-move-sec) { padding-top:7px }
+  .review-side .review-curve-sec { gap:3px }
   .review-pane .hint-choice { min-height:33px; padding-block:2px }
   .review-pane .hint-grade small { margin-left:3px }
-  .review-curve-sec .own-canvas-wrap { min-height:65px }
-  .review-pane .key-picks { --key-height:35px }
+  .review-pane .key-picks { --key-height:34px }
   .rv-hand h3 { font-size:14px }
 }
 @media(min-width:1031px) and (max-height:750px) {
@@ -85,17 +109,18 @@
   .review-pane .key-picks { --key-height:28px }
   .review-side .pick-sides { margin:3px 0 }
   .review-side .pick-sides button { padding:2px 0 }
-  .review-curve-sec .own-canvas-wrap { min-height:48px }
+  .review-curve-sec .own-canvas-wrap { height:110px }
   .review-side .review-curve-sec { gap:2px }
   #rv-moveinfo { line-height:1.35 }
   .rv-estimate { margin-block:2px }
 }
 @media(max-width:1030px),(max-height:540px) {
   #screen-review.active { display:grid; grid-template-columns:minmax(0,1fr); grid-auto-rows:max-content; align-content:start;
-    overflow:auto; padding:12px; gap:10px; justify-items:center; --edge:min(100%,max(284px,calc(100dvh - 380px)),680px) }
+    overflow:auto; padding:12px calc(12px - 8px * var(--board-grow)); gap:10px; justify-items:center;
+    --edge:min(100%,calc(min(680px,max(284px,100dvh - 380px)) + 60px * var(--board-grow))) }
   #screen-review .play-main { display:contents }
   #screen-review .board-wrap { container-type:normal; width:var(--edge); margin-bottom:5px }
-  #screen-review .board-frame { width:100% }
+  #screen-review .board-frame { --fit:100% }
   #screen-review :is(.review-pane,footer,.rv-tabs) { width:var(--edge); min-width:0 }
   #screen-review .review-pane { order:3; padding:0; gap:10px; overflow:visible }
   #screen-review footer { order:1; border-radius:10px; padding:6px; gap:5px }
@@ -114,7 +139,7 @@
   #screen-review .review-quiet .bowl { display:none }
   #screen-review .review-quiet { flex:auto }
   #screen-review .hint-choice { min-height:42px }
-  #screen-review .own-canvas-wrap { min-height:142px }
+  #screen-review .own-canvas-wrap { height:142px }
   .review-side .key-list { max-height:270px }
   #screen-review .review-context { order:-1 }
   #screen-review .review-players { order:3 }
@@ -124,9 +149,9 @@
 }
 @media(min-width:790px) and (max-width:1030px) and (min-aspect-ratio:5/4) and (min-height:545px) {
   #screen-review.active {
-    --edge:min(calc(100dvh - 96px),calc(100vw - 370px)); gap:10px 22px;
+    --edge:min(calc(100dvh - 96px + 16px * var(--board-grow)),calc(100vw - 370px + 40px * var(--board-grow))); gap:10px 22px;
     grid-template-columns:var(--edge) minmax(0,390px); grid-template-rows:auto auto minmax(0,1fr) auto;
-    align-content:center; justify-content:center; padding:16px;
+    align-content:center; justify-content:center; padding:calc(16px - 9px * var(--board-grow));
   }
   #screen-review .board-wrap { grid-column:1; grid-row:1/5; align-self:center }
   #screen-review :is(.review-pane,footer,.rv-tabs) { grid-column:2; width:100% }

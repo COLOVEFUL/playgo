@@ -728,8 +728,9 @@ function renderMoveInfo(hint: PositionHints | null): void {
     x: Math.abs(after.score_lead_black).toFixed(1),
   });
   info.innerHTML = `
-    <div class="rv-hand">${heading}<span>${t("rv.move_n_color", { n: curIdx, color: t(color === BLACK ? "stone.black" : "stone.white") })} <b>${coord(point)}</b></span>
-      <b class="hint-grade">${grade}</b></div>
+    <div class="rv-hand">${heading}
+      <span>${t("rv.move_n_color", { n: curIdx, color: t(color === BLACK ? "stone.black" : "stone.white") })} <b>${coord(point)}</b>
+        <b class="hint-grade">${grade}</b></span></div>
     <div class="rv-estimate"><span>${t("rv.pos_winrate", { p: (after.winrate_black * 100).toFixed(1) })}</span><span>${lead}</span></div>
     <div class="rv-change">${t("rv.winrate_drop", { p: change })}</div>
     ${result && result.grade !== "preferred" ? `<div class="rv-loss">${lossText(result)}</div>` : ""}

@@ -87,6 +87,8 @@
 
 首页预设按模式存入 `playgo.start.ai` 或 `playgo.start.pvp`，开局成功后才写入。开局窗聚焦顶部预设或标题，取消替换保护时回到外层可见的取消按钮。棋具偏好独立存于 `playgo.kit`，应用时只重绘。桌面复盘左侧显示下一手，右侧固定本手、曲线和选题。窄窗在盘下或盘旁切换标签，棋盘由实际容器定宽和撑高。练习按原谱画布的实际位置对齐，使用独立局面。键盘走查覆盖弹窗返回、会话二次确认和 Ctrl+Z 的页面边界。
 
+棋盘显示大小由 [board-scale.ts](../../frontend/src/board-scale.ts) 管理。`playgo.boardScale` 只保存相对档位（−8 至 +2），还原时移除。0 沿用自适应，负值按可用边长缩小至六成或 240 CSS 像素的较大值，正值收紧布局间距。容器尺寸变化后由 `GoBoard` 的 `ResizeObserver` 重建画布，落点与绘制共用坐标。重下跟随原谱，双盘分别按所在栏计算。调整不发对局或分析请求。
+
 正式终局的 `saved_file` 只取匹配该局 ID 的成功路径。SGF 私有属性 `PGHC` 表示本机人类执色，导入目录忽略该标记。练习从相邻整谱位置选题，缺原谱版本、预算或完整一选不出题，模型和后端标识均须为非空字符串。`POST /api/review/practice` 在临时 Board 重放并校验着手，推演用 NDJSON。请求带 `basis`，含一选坐标 point 和 before、best、after 三组未舍入的黑方胜率与目差。两条线及评分均按该题面匹配在途或完整分析，缺失或失配返回 409 `practice.unavailable`，避免同参数重算静默换题。练习不走接管接口。
 
 在 `backend/` 执行 `uv sync`，在 `frontend/` 执行 `uv run --no-project --with playwright==1.64.0 python -m playwright install chromium` 安装浏览器，再运行 `npm run test:recovery`。脚本将当前前端构建到临时目录，使用临时后端源码副本、随机本机端口和独立棋谱库。覆盖两个标签页、确认焦点、旧服务、消息乱序、写入失败与重试，不要求下载 KataGo。

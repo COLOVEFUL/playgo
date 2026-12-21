@@ -167,11 +167,6 @@ export function paintMarker(ctx: Brush, signal: BoardKit["signal"], x: number, y
   if (kind === "mine") {
     disc(ctx, 0, 0, 13.5, "#FFF4D7"); outline(ctx, 13, "#48260E", 2);
     ink = "#3D271C";
-  } else if (signal === "old") {
-    disc(ctx, 0, 0, 14.65, played ? "rgba(20,85,63,.55)" : signalFill(signal, amount));
-    outline(ctx, 14.65, first ? "#EFD48B" : "#B9D7C5", first ? 2 : 1.2);
-    if (first) outline(ctx, 12, "#EFD48B", .9);
-    size = played ? 14.5 : 16;
   } else if (played) {
     ctx.beginPath();
     ctx.roundRect(-13.2, -13.2, 26.4, 26.4, 4);
@@ -205,10 +200,6 @@ export function paintMarker(ctx: Brush, signal: BoardKit["signal"], x: number, y
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.font = `700 ${shared ? size * .91 : size}px Arial,"Microsoft YaHei",sans-serif`;
   const top = shared ? -1 : .7;
-  if (signal === "old" && kind !== "mine") {
-    ctx.strokeStyle = "#14553F"; ctx.lineWidth = 1.8;
-    ctx.strokeText(label, 0, top);
-  }
   ctx.fillStyle = ink;
   ctx.fillText(label, 0, top);
   if (shared) disc(ctx, 0, 7.4, 1.8, ink);

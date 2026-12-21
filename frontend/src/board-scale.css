@@ -1,0 +1,62 @@
+/* 调整栏始终占用原来的标题行，拖动时不改变滑杆的位置。 */
+#app:has(#screen-menu.active) header > .board-scale { display:none }
+.board-scale,.scale-tools { display:flex; align-items:center; flex:none }
+.board-scale {
+  padding:1px 3px; background:var(--panel); color:var(--ink-dim);
+  border-radius:10px; border:1px solid var(--panel-edge);
+}
+.scale-tools > span { padding:0 5px 0 9px; font-size:13px; font-weight:550; white-space:nowrap }
+.board-scale button { display:grid; place-items:center; width:32px; height:32px; color:var(--ink) }
+.board-scale .line-icon { width:17px; height:17px }
+.board-scale button:hover:enabled { background:var(--soft); color:var(--jade) }
+.board-scale [data-scale=reset] { margin-left:3px; color:var(--jade) }
+.board-scale [data-scale=toggle] { display:none }
+.board-scale button:disabled { opacity:.35 }
+.scale-tools input {
+  appearance:none; width:clamp(84px,8vw,138px); height:30px; border-radius:5px;
+  cursor:pointer; touch-action:none;
+  /* 轨道上标出自适应位置，滑块中心在两端各留半个直径。 */
+  background:linear-gradient(to right,transparent calc(80% - 1px),var(--jade) calc(80% - 1px) calc(80% + 1px),transparent calc(80% + 1px))
+    center / calc(100% - 14px) 10px no-repeat,
+    linear-gradient(var(--panel-edge),var(--panel-edge)) center / calc(100% - 8px) 4px no-repeat;
+}
+.scale-tools input:focus-visible { outline:2px solid var(--jade); outline-offset:0 }
+.scale-tools input::-webkit-slider-thumb {
+  appearance:none; width:14px; height:14px; border-radius:50%; background:var(--jade);
+  box-shadow:0 0 0 2px var(--panel);
+}
+.scale-tools input::-moz-range-thumb {
+  width:14px; height:14px; border-radius:50%; border:none; background:var(--jade);
+  box-shadow:0 0 0 2px var(--panel);
+}
+.practice-inner > .board-scale { position:absolute; top:7px; right:var(--pad) }
+.practice-stack .practice-guide { padding-right:62px }
+.practice-stack .practice-guide h2 { text-wrap:balance; font-size:clamp(16px,4.4vw,19px) }
+.practice-stack .practice-impact { text-align:right }
+@media(max-width:1040px) {
+  .board-scale { padding:1px }
+  .board-scale:not(.expanded) .scale-tools { display:none }
+  .board-scale [data-scale=toggle] { display:grid }
+  .board-scale.adjusted [data-scale=toggle] { color:var(--jade); background:var(--soft) }
+  .board-scale.expanded { margin-inline:auto; padding-inline:4px }
+  .board-scale.expanded [data-scale=toggle] { margin-left:4px }
+  .scale-tools input { width:clamp(80px,100vw - 265px,195px) }
+  #app header:has(> .board-scale.expanded) > :not(.board-scale),
+  .pair-title:has(> .board-scale.expanded) > :not(.board-scale) { display:none }
+  .practice-stack .practice-inner:has(.expanded) .practice-guide { visibility:hidden }
+}
+@media(max-width:390px) {
+  #app:not(:has(#screen-menu.active)) .navigation #nav-desk { display:none }
+}
+@media(max-width:360px) {
+  .scale-tools > span { display:none }
+  .scale-tools input { width:calc(100vw - 202px) }
+}
+@media(max-height:420px) {
+  /* 顶栏、上边距和底边阴影占 68px。先保证默认档仍有缩小余量，再按剩余高度放大。 */
+  #screen-play.active,#screen-review.active {
+    --normal:clamp(248px,100dvh - 72px,280px);
+    --room:clamp(4px,100dvh - 68px - var(--normal),52px);
+    --edge:min(100%,calc(var(--normal) + var(--room) * var(--board-grow)));
+  }
+}

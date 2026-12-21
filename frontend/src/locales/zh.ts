@@ -1,6 +1,14 @@
 /** 中文词典 —— 键的唯一权威样本；en.ts 必须逐键对应（tsc 校验）。 */
 
 export const zh = {
+  "scale.title": "棋盘大小",
+  "scale.less": "缩小棋盘",
+  "scale.more": "放大棋盘",
+  "scale.reset": "恢复自适应大小",
+  "scale.close": "收起棋盘大小调节",
+  "scale.auto": "自适应",
+  "scale.smaller": "缩小 {n} 档",
+  "scale.larger": "放大 {n} 档",
   "kit.title": "棋具",
   "kit.settings": "棋盘与棋子",
   "kit.preset": "整套搭配",
@@ -19,12 +27,11 @@ export const zh = {
   "kit.pine": "松青",
   "kit.iris": "藤紫",
   "kit.ink": "墨字",
-  "kit.old": "原绿",
   "kit.reset": "还原默认",
   "kit.apply": "应用棋具",
   "kit.cancel": "取消",
   "kit.gray": "灰度检查",
-  "kit.tip": "样式示意，按住 G 对比原绿。对局仍照常计时。",
+  "kit.tip": "灰度检查只影响预览。对局仍照常计时。",
   "kit.unsaved": "本页已应用，浏览器未保存偏好。",
   "kit.preview": "预览",
   "nav.desk": "棋桌",

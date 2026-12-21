@@ -19,7 +19,7 @@ This file provides guidance to AI coding agents (Claude Code, Codex, Gemini CLI,
 | 涉及任务 | 规格 |
 | --- | --- |
 | 普通开局与悔棋、路数、棋盘、最近落子、菜单往返 | [对局](openspec/specs/game-session/spec.md) |
-| 棋桌、棋具、开局预设、键盘及布局 | [界面](openspec/specs/interface-navigation/spec.md) |
+| 棋桌、棋具、棋盘大小、开局预设、键盘及布局 | [界面](openspec/specs/interface-navigation/spec.md) |
 | 未完局保护、保存暂离、恢复文件、版本冲突 | [恢复与保护](openspec/specs/game-recovery/spec.md) |
 | 提子、自杀、超级劫、合法性试探 | [棋规](openspec/specs/go-rules/spec.md) |
 | 主时、读秒、超时判负 | [计时](openspec/specs/time-control/spec.md) |

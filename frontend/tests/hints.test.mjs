@@ -12,6 +12,14 @@ after(() => vite.close());
 const { trimTrend, acceptPoint, curvePoints, scoreParts } = await vite.ssrLoadModule("/src/analysis-view.ts");
 const { keyMoves, keyMoveChange } = await vite.ssrLoadModule("/src/key-moves.ts");
 const { bus } = await vite.ssrLoadModule("/src/api.ts");
+const { parseScale } = await vite.ssrLoadModule("/src/board-scale.ts");
+
+test("棋盘显示偏好只接受范围内的整数档位，缺失或损坏时使用自适应", () => {
+  for (let level = -8; level <= 2; level++) assert.equal(parseScale(String(level)), level);
+  for (const invalid of [null, "", "-9", "3", "0.5", "NaN", "large", "Infinity"]) {
+    assert.equal(parseScale(invalid), 0);
+  }
+});
 
 test("关键手按严重程度精选，精选和全部按手数升序，缺失数据不出题", async () => {
   const { readFile } = await import("node:fs/promises");
@@ -376,7 +384,7 @@ test("整谱已有完整一选时直接复用，不额外发起低预算快搜",
   assert.equal(assessMove(before, current, 0, 1).grade, "bad");
 });
 
-const { parseKit, presets, signals, signalFill } = await vite.ssrLoadModule("/src/kit.ts");
+const { boards, pieces, parseKit, presets, signals, signalFill } = await vite.ssrLoadModule("/src/kit.ts");
 const { hintWeight } = await vite.ssrLoadModule("/src/hint-style.ts");
 
 test("棋具偏好容错、分项选择与双损失色阶", () => {
@@ -384,14 +392,27 @@ test("棋具偏好容错、分项选择与双损失色阶", () => {
     assert.deepEqual(parseKit(raw), presets[0]);
   }
   for (const p of presets) assert.deepEqual(parseKit(JSON.stringify(p)), p);
-  assert.deepEqual(parseKit('{"piece":"glass","signal":"old"}'),
-    { surface:"kaya", piece:"glass", signal:"old" });
+  assert.deepEqual(signals, ["blue", "pine", "iris", "ink"]);
+  assert.equal(boards.length * pieces.length * signals.length, 64);
+  assert.deepEqual(parseKit('{"piece":"glass","signal":"unknown"}'),
+    { surface:"kaya", piece:"glass", signal:"blue" });
   const weight = (winLoss, pointLoss) => hintWeight({winLoss, pointLoss});
   assert.equal(weight(3, 1), 0);
   assert.equal(weight(14, 2), 0.5);
   assert.equal(weight(2, 4), 0.5);
   assert.equal(weight(25, 1), 1);
   assert.equal(weight(0, 10), 1);
-  for (const style of signals.filter(s => s !== "old")) assert.doesNotMatch(signalFill(style, 1), /rgba/);
-  assert.equal(signalFill("old", 1), "rgba(20,85,63,0.250)");
+  for (const style of signals) assert.doesNotMatch(signalFill(style, 1), /rgba/);
+});
+
+test("原绿只迁移一次，保留自定义盘材和棋子，其他偏好不改写", () => {
+  const saved = [];
+  const write = value => saved.push(value);
+  const mapped = { surface: "slate", piece: "glass", signal: "pine" };
+  assert.deepEqual(parseKit('{"surface":"slate","piece":"glass","signal":"old"}', write), mapped);
+  for (const surface of boards) for (const piece of pieces) for (const signal of signals) {
+    const kit = { surface, piece, signal };
+    assert.deepEqual(parseKit(JSON.stringify(kit), write), kit);
+  }
+  assert.deepEqual(saved, [mapped]);
 });

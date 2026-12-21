@@ -105,7 +105,21 @@ def move_count(page, count):
 def kit_and_library(ctx, url):
     page = ctx.new_page()
     menu(page, url)
+    legacy = {"surface": "maple", "piece": "print", "signal": "old"}
+    page.evaluate("kit => localStorage.setItem('playgo.kit', JSON.stringify(kit))", legacy)
+    page.reload(wait_until="networkidle")
+    assert page.evaluate("JSON.parse(localStorage.getItem('playgo.kit'))") == {
+        **legacy, "signal": "pine",
+    }
     page.click("#nav-kit")
+    expect(page.locator(".kit-options.signal button")).to_have_count(4)
+    expect(page.locator('[data-signal="old"]')).to_have_count(0)
+    expect(page.locator('[data-signal="pine"]')).to_have_attribute("aria-pressed", "true")
+    preview = page.locator("#kit-sample")
+    image = preview.evaluate("el => el.toDataURL()")
+    page.keyboard.down("g")
+    assert preview.evaluate("el => el.toDataURL()") == image
+    page.keyboard.up("g")
     for idx in range(4):
         page.click(f'[data-preset="{idx}"]')
     page.click('[data-piece="glass"]')
@@ -129,6 +143,7 @@ def kit_and_library(ctx, url):
     page.set_viewport_size({"width": 390, "height": 844})
     page.click("#nav-kit")
     page.click('[data-layer-choice="signal"]')
+    expect(page.locator(".kit-options.signal button:visible")).to_have_count(4)
     expect(page.locator('[data-signal="pine"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator('[data-signal="pine"]')).to_be_in_viewport()
     expect(page.locator("#kit-sample")).to_be_in_viewport()
@@ -136,6 +151,80 @@ def kit_and_library(ctx, url):
     page.click("#kit-apply")
     page.close()
     print("通过：棋具分项选择、持久化、取消、独立棋谱库和开局路数预览")
+
+
+def board_box(page, selector):
+    # 原谱先重绘，重下画布随后跟随原谱。等两层观察器和实际绘制完成。
+    page.evaluate("""() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))""")
+    box = page.locator(selector).bounding_box()
+    assert box["width"] == box["height"] and box["width"] >= 240
+    return box
+
+
+def board_size(ctx, url):
+    # 复用已有的非空正式局，不改变其他标签的界面和对局。
+    page = ctx.new_page()
+    menu(page, url)
+    scale = page.locator("header .board-scale")
+    expect(scale).to_be_hidden()
+    page.click("#card-resume")
+    move_count(page, 2)
+    initial = ctx.request.get(url + "/api/state").json()
+    board = "#play-canvas"
+    auto = board_box(page, board)
+    slider = scale.get_by_role("slider")
+    reset = scale.locator('[data-scale="reset"]')
+    expect(reset).to_be_disabled()
+    scale.locator('[data-scale="less"]').click()
+    assert board_box(page, board)["width"] < auto["width"]
+    slider.press("Home")
+    small = board_box(page, board)
+    expect(scale.locator('[data-scale="less"]')).to_be_disabled()
+    page.click("#nav-lang")
+    expect(slider).to_have_accessible_name("Board size")
+    assert board_box(page, board) == small
+    page.reload(wait_until="networkidle")
+    page.click("#card-resume")
+    move_count(page, 2)
+    assert board_box(page, board) == small
+    page.set_viewport_size({"width": 390, "height": 844})
+    toggle = scale.locator('[data-scale="toggle"]')
+    toggle.click()
+    narrow = board_box(page, board)
+    assert narrow["width"] < small["width"]
+    slider.press("End")
+    expect(scale.locator('[data-scale="more"]')).to_be_disabled()
+    large = board_box(page, board)
+    assert narrow["width"] < large["width"] <= 390
+    assert large["y"] + large["height"] <= page.locator("#screen-play .controls").bounding_box()["y"]
+    assert page.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
+    slider.press("Escape")
+    expect(toggle).to_be_focused()
+    expect(slider).to_be_hidden()
+    # 低高度横屏的自适应档也要能向两侧调整，棋钟不能把底边挤出视口。
+    page.set_viewport_size({"width": 568, "height": 320})
+    toggle.click()
+    wide = board_box(page, board)
+    assert wide["y"] + wide["height"] <= 320
+    reset.click()
+    normal = board_box(page, board)
+    slider.press("Home")
+    assert board_box(page, board)["width"] < normal["width"] < wide["width"]
+    slider.press("End")
+    slider.press("Escape")
+    page.click("#nav-lang")
+    page.set_viewport_size({"width": 1366, "height": 768})
+    assert board_box(page, board)["width"] > auto["width"]
+    reset.click()
+    assert board_box(page, board) == auto
+    assert page.evaluate("localStorage.getItem('playgo.boardScale')") is None
+    final = ctx.request.get(url + "/api/state").json()
+    assert final["session"]["revision"] == initial["session"]["revision"]
+    for field in ("id", "size", "moves", "to_play", "status"):
+        assert final["game"][field] == initial["game"][field]
+    page.close()
+    print("通过：棋盘缩放、边界与还原、刷新及双语窄屏、棋局版本和着法保持")
 
 
 def dialog_navigation(a):
@@ -395,14 +484,14 @@ def analysis_accuracy(ctx, url):
     print("通过：未分析、换手清空、盘面贴目与半目终局")
 
 
-def practice_cache(record, total, picks, *, rates=None, model="test"):
+def practice_cache(record, total, picks, *, rates=None, model="test", size=9):
     version = hashlib.sha256(record.read_bytes()).hexdigest()
     positions = [
         {
             "n": i,
             "winrate_black": (rates or {}).get(i, 0.5),
             "score_lead_black": 0,
-            "ownership": [0] * 81,
+            "ownership": [0] * (size * size),
             "best": picks.get(i + 1),
         }
         for i in range(total + 1)
@@ -425,6 +514,77 @@ def practice_cache(record, total, picks, *, rates=None, model="test"):
         encoding="utf-8",
     )
     return cache
+
+
+def review_curve_layout(ctx, url, folder):
+    # 用固定六题覆盖长清单，避免依赖引擎得出某个精确胜率。
+    record = folder / "curve.sgf"
+    shutil.copyfile(FRONTEND.parent / "docs/product/sample.sgf", record)
+    picks = {
+        n: {"point": i, "winrate_black": 0.5, "score_lead_black": 7 if n % 2 else -7}
+        for i, n in enumerate([9, 14, 22, 30, 44, 59])
+    }
+    practice_cache(record, 60, picks, size=19)
+    page = ctx.new_page()
+    menu(page, url)
+    page.click("#card-records")
+    page.click('[data-f="curve.sgf"]')
+    curve = page.locator("#rv-curve")
+    rows = page.locator("#rv-keys .key-list")
+    side = page.locator(".review-side")
+    expect(rows.locator("button")).to_have_count(3)
+
+    def jump(fraction, move):
+        box = curve.bounding_box()
+        curve.click(position={"x": 1 + (box["width"] - 2) * fraction, "y": box["height"] / 2})
+        expect(page.locator("#rv-label")).to_have_text(f"{move} / 60")
+        expect(page.locator("#rv-curve-position")).to_have_text(f"{move} / 60")
+
+    for _ in range(2):
+        jump(0.5, 30)
+        expect(page.locator("#rv-moveinfo .rv-loss")).to_be_visible()
+        # 821px 高度下，三行精选合计为小数像素，向下取整不能吃掉第三行。
+        for w, h, target in [
+            (1366, 768, 120), (1280, 821, 125), (1440, 900, 135),
+            (2560, 1440, 180), (1920, 1080, 160),
+        ]:
+            page.set_viewport_size({"width": w, "height": h})
+            box = curve.bounding_box()
+            assert 110 <= box["height"] <= 180 and abs(box["height"] - target) <= 3, (w, h, box)
+            assert box["width"] > box["height"]
+            assert side.evaluate("s => s.scrollHeight <= s.clientHeight + 1"), (w, h)
+            assert rows.evaluate("s => s.scrollHeight <= s.clientHeight + 1")
+        page.click("#key-all")
+        expect(rows.locator("button")).to_have_count(6)
+        assert rows.evaluate("s => s.scrollHeight <= s.clientHeight + 1")
+        assert side.evaluate("s => s.scrollHeight <= s.clientHeight + 1")
+        expect(page.locator("#rv-analyze")).to_be_in_viewport()
+        page.locator("header .board-scale input").press("Home")
+        assert curve.bounding_box()["height"] == box["height"]
+        page.click("header [data-scale=reset]")
+        page.set_viewport_size({"width": 1366, "height": 768})
+        assert rows.evaluate("s => s.scrollHeight > s.clientHeight")
+        assert rows.evaluate("""s => {
+            const h = s.firstElementChild.getBoundingClientRect().height;
+            return Math.abs(s.clientHeight - Math.round(s.clientHeight / h) * h) < 1;
+        }""")
+        rows.locator("button").last.focus()
+        assert rows.evaluate("s => s.scrollTop > 0")
+        assert side.evaluate("s => s.scrollTop === 0")
+        page.click("#key-all")
+        expect(rows.locator("button")).to_have_count(3)
+        jump(0, 0)
+        jump(1, 60)
+        page.click("#nav-lang")
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click('.rv-tabs [data-tab="chart"]')
+    assert curve.bounding_box()["height"] == 142
+    for x, n in [(0, 0), (0.5, 30), (1, 60)]:
+        jump(x, n)
+    assert page.locator("#screen-review").evaluate("s => s.scrollWidth === s.clientWidth")
+    page.close()
+    print("通过：双语复盘曲线高度、六手清单、局部滚动和桌面及窄屏曲线跳转")
 
 
 def practice_order(ctx, url, folder):
@@ -505,6 +665,7 @@ def review_panes(page):
     page.click("#rv-hint")
     expect(page.locator("#rv-hint-sec .hint-row:visible")).to_have_count(5)
     assert before == board.bounding_box()
+    variation_size(page, before)
     for retry in ("重试整盘分析", "Retry full analysis"):
         expect(page.locator(".review-live .played-row")).to_be_visible()
         expect(page.locator(".review-side #rv-moveinfo")).to_be_visible()
@@ -524,6 +685,40 @@ def review_panes(page):
         expect(redo).to_be_visible()
         page.click("#nav-lang")
     print("通过：双栏、五个候选、落子方胜率变化、模型名称和双语重试")
+
+
+def variation_size(page, before):
+    # 原谱、变化图和大小滑杆都使用左右键。调整时只应改变焦点所在的控件。
+    path = "**/api/hint/variation"
+    line = [{"point": p, "color": 2 - i % 2, "captured": []} for i, p in enumerate([0, 1, 2])]
+    page.route(path, lambda r: r.fulfill(
+        content_type="application/x-ndjson", body=json.dumps({"moves": line, "done": True}) + "\n",
+    ))
+    slider = page.locator("header .board-scale input")
+    slider.press("ArrowLeft")
+    assert board_box(page, "#rv-canvas")["width"] < before["width"]
+    expect(page.locator("#rv-label")).to_have_text("9 / 10")
+    page.locator("#rv-hint-sec .hint-row").first.click()
+    step = page.locator("#screen-review .variation-bar output")
+    expect(step).to_contain_text("2 / 2")
+    slider.press("ArrowLeft")
+    expect(step).to_contain_text("2 / 2")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("header [data-scale=toggle]")
+    slider.press("ArrowLeft")
+    slider.press("Escape")
+    expect(step).to_contain_text("2 / 2")
+    page.keyboard.press("ArrowLeft")
+    expect(step).to_contain_text("1 / 2")
+    page.keyboard.press("Escape")
+    expect(step).to_be_hidden()
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.click("header [data-scale=reset]")
+    assert board_box(page, "#rv-canvas") == before
+    expect(page.locator("#rv-label")).to_have_text("9 / 10")
+    expect(page.locator("#rv-hint-sec .hint-row:visible")).to_have_count(5)
+    page.unroute(path)
+    print("通过：调节大小时原谱、推荐和变化图步数保持，收起后方向键和退出恢复")
 
 
 def paired_review(page):
@@ -560,6 +755,13 @@ def paired_review(page):
         page.keyboard.press("ArrowRight")
         expect(page.locator(".pair-controls output")).to_contain_text("1/1")
         expect(page.locator('[data-jump="next"]')).to_be_disabled()
+        original = board_box(page, "#pair-played")
+        page.locator(".pair-title input").press("ArrowLeft")
+        left = board_box(page, "#pair-played")
+        right = board_box(page, "#pair-top")
+        assert left["width"] == right["width"] < original["width"]
+        assert left["y"] == right["y"]
+        expect(page.locator(".pair-controls output")).to_contain_text("1/1")
         page.set_viewport_size({"width": 390, "height": 844})
         page.click('[data-switch-line="top"]')
         expect(page.locator("#pair-top")).to_be_visible()
@@ -569,6 +771,7 @@ def paired_review(page):
         page.keyboard.press("Escape")
         expect(page.locator("#practice-canvas")).to_be_visible()
         expect(page.locator("#practice-pair")).to_be_visible()
+        assert board_box(page, "#practice-canvas") == board_box(page, "#rv-canvas")
         page.set_viewport_size({"width": 1366, "height": 768})
         failed = True
         page.click("#practice-pair")
@@ -612,6 +815,12 @@ def practice_review(ctx, url, folder):
     expect(page.locator(".compare-list")).to_have_count(0)
     board = page.locator("#practice-canvas")
     assert before_box == board.bounding_box()
+    page.click(".practice-inner [data-scale=more]")
+    enlarged = board_box(page, "#practice-canvas")
+    assert enlarged == board_box(page, "#rv-canvas")
+    assert enlarged["width"] > before_box["width"]
+    page.click(".practice-inner [data-scale=reset]")
+    assert board_box(page, "#practice-canvas") == before_box
     size = board.bounding_box()["width"]
     board.click(position={"x": size / 10, "y": size / 10})
     expect(page.locator(".compare-list")).to_contain_text("命中一选")
@@ -635,6 +844,9 @@ def practice_review(ctx, url, folder):
     expect(page.locator(".compare-list .key-delta")).to_have_count(2)
     page.click("#practice-back")
     expect(page.locator("#rv-label")).to_have_text("2 / 2")
+    assert board_box(page, "#rv-canvas")["width"] < before_box["width"]
+    page.click("header [data-scale=reset]")
+    assert board_box(page, "#rv-canvas") == before_box
     assert [p.read_bytes() for p in files] == before
     with page.expect_response("**/api/records/cursor") as cursor:
         page.click("#rv-back")
@@ -796,6 +1008,10 @@ def trial_start(page, current, folder):
     move_count(page, 1)
     paused = (folder / ".unfinished.json").read_bytes()
     second = current()["game"]["id"]
+    page.click("header [data-scale=more]")
+    assert current()["game"]["id"] == second
+    assert (folder / ".unfinished.json").read_bytes() == paused
+    page.click("header [data-scale=reset]")
     page.click("#btn-pass")
     move_count(page, 2)
     return first, formal, paused, second
@@ -931,10 +1147,12 @@ def main():
                 kit_and_library(ctx, url)
                 recent_polling(ctx, url)
                 page = two_tabs(ctx, url)
+                board_size(ctx, url)
                 save_retry(page, folder)
                 analysis_accuracy(ctx, url)
                 practice_review(ctx, url, folder)
                 practice_order(ctx, url, folder)
+                review_curve_layout(ctx, url, folder)
                 ordered_update(ctx, url, legacy=False)
                 ordered_update(ctx, url, legacy=True)
                 terminal_retry(page, folder)

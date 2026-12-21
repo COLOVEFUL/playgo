@@ -5,6 +5,8 @@ import "./practice.css";
 import "./layout.css";
 import "./review.css";
 import "./kit.css";
+import "./board-scale.css";
+import { boardScaleControl, collapseScale } from "./board-scale";
 import { openKit } from "./kit-picker";
 import { icon } from "./icons";
 import { api, connectWs, onWs } from "./api";
@@ -17,6 +19,7 @@ import { currentReview, hasReviewSource, initReview, activateReview, deactivateR
 
 // 语言须在首次渲染前就位（跟随浏览器 / localStorage）
 initLang();
+window.matchMedia("(max-width:1040px)").addEventListener("change", collapseScale);
 
 // ── 骨架 ──
 const app = document.getElementById("app")!;
@@ -50,6 +53,8 @@ function updateHeader(): void {
   document.getElementById("nav-review")!.textContent = t("nav.review");
   document.getElementById("nav-records")!.textContent = t("menu.card_review");
   const kitButton = document.getElementById("nav-kit")!;
+  document.querySelector("header .board-scale")?.remove();
+  kitButton.before(boardScaleControl());
   kitButton.querySelector("span")!.textContent = t("kit.title");
   kitButton.title = t("kit.settings");
   kitButton.setAttribute("aria-label", t("kit.settings"));
@@ -133,6 +138,7 @@ export function refreshNav(): void {
 }
 
 export function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "records"): void {
+  collapseScale();
   document.querySelectorAll<HTMLElement>(".screen").forEach((s) => s.classList.remove("active"));
   document.getElementById(`screen-${name}`)!.classList.add("active");
   if (name === "play") activatePlay();

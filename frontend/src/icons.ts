@@ -13,6 +13,10 @@ const paths = {
   last: "M19 5v14M7 5l7 7-7 7", play: "M6 4v16l13-8z", pause: "M8 4v16M16 4v16",
   home: "M3 10 12 3l9 7v11h-7v-7h-4v7H3z", more: "M5 9l7 7 7-7",
   close: "M5 5l14 14M5 19 19 5",
+  resize: "M4 10V4h6m4 16h6v-6M4 4l6.5 6.5M20 20l-6.5-6.5",
+  minus: "M5 12h14",
+  plus: "M5 12h14M12 5v14",
+  reset: "M4 10a8.5 8.5 0 1 1 1.6 7M4 4v6h6",
 };
 export function icon(name: keyof typeof paths) {
   return `<svg class="line-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"

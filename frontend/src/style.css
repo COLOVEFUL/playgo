@@ -6,6 +6,7 @@
   --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
   --serif:Georgia,"STKaiti","KaiTi",serif; --kai:"STKaiti","KaiTi",serif;
   --pad:clamp(14px,2.35vw,52px);
+  --board-shrink:0; --board-grow:0;
   color-scheme:light;
 }
 * { margin:0; padding:0; box-sizing:border-box }
@@ -110,9 +111,23 @@ header .spacer { flex:1 }
 }
 
 /* 对弈和复盘共用的盘面与分析区 */
-.play-main { display:flex; flex:1; justify-content:center; align-items:stretch; min-height:0; width:100%; max-width:1840px; margin:auto; gap:clamp(12px,2vw,42px); padding:18px var(--pad) }
+.play-main {
+  --v-pad:18px; --h-pad:var(--pad); --panel-gap:clamp(12px,2vw,42px);
+  --panel-size:clamp(264px,calc(50vw - 50dvh + 6px),402px);
+  display:flex; flex:1; justify-content:center; align-items:stretch; min-height:0; width:100%; margin:auto;
+  max-width:calc(1840px + 500px * var(--board-grow));
+  gap:calc(var(--panel-gap) - (var(--panel-gap) - 10px) * var(--board-grow));
+  padding:calc(var(--v-pad) - (var(--v-pad) - 7px) * var(--board-grow))
+    calc(var(--h-pad) - (var(--h-pad) - 10px) * var(--board-grow));
+}
 .board-wrap { display:flex; align-items:center; justify-content:center; flex:1; min-width:0; min-height:0; container-type:size }
-.board-frame { position:relative; width:min(100cqw,100cqh); aspect-ratio:1; line-height:0 }
+.board-frame { position:relative; aspect-ratio:1; line-height:0 }
+/* 在完整可用边长和可读下限间插值。窄窗由父栏给出宽度，双盘按每盘自己的空间计算。 */
+.board-wrap .board-frame,.pair-panel .board-frame {
+  --fit:min(100cqw,100cqh);
+  width:calc(var(--fit) - var(--board-shrink) * min(var(--fit) * .4,max(0px,var(--fit) - 240px)));
+  flex:none; min-width:0; min-height:0;
+}
 .board-frame canvas {
   width:100%; height:100%; display:block; border-radius:1.2%; cursor:pointer;
   box-shadow:0 2px #bd844d,0 4px #98612c,0 9px 17px -7px #54342059,0 19px 40px -13px #24322844;
@@ -121,7 +136,7 @@ header .spacer { flex:1 }
 .board-frame canvas[data-surface=slate] { box-shadow:0 3px #182c3a,0 13px 33px -5px #11233355 }
 .board-frame canvas[data-surface=paper] { border-radius:2px; box-shadow:0 1px 4px #18232a33,0 8px 30px -5px #101b2c2b }
 .panel { display:flex; flex-direction:column; min-width:0 }
-.play-main .panel { min-height:0; overflow:auto; scrollbar-width:thin; flex:0 0 clamp(264px,calc(50vw - 50dvh + 6px),402px); padding:2px 5px; gap:clamp(10px,1.6vh,18px) }
+.play-main .panel { min-height:0; overflow:auto; scrollbar-width:thin; flex:0 0 calc(var(--panel-size) - 16px * var(--board-grow)); padding:2px 5px; gap:clamp(10px,1.6vh,18px) }
 .panel > * { flex:none; min-width:0 }
 .sec { min-width:0 }
 .sec h3 { margin-bottom:9px }
@@ -176,9 +191,13 @@ header .spacer { flex:1 }
 .rules-note { border-top:1px solid var(--panel-edge); padding-top:10px; margin-top:auto }
 .rules-note b { color:var(--ink) }
 .controls,.review-bar,.variation-bar {
+  --bar-pad:10px; --bar-height:62px;
   flex:none; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:9px;
-  padding:10px 14px; min-height:62px; background:var(--panel); border-top:1px solid var(--panel-edge);
+  padding:calc(var(--bar-pad) - (var(--bar-pad) - 4px) * var(--board-grow)) 14px;
+  min-height:calc(var(--bar-height) - (var(--bar-height) - 46px) * var(--board-grow));
+  background:var(--panel); border-top:1px solid var(--panel-edge);
 }
+footer :is(.nav-btn,.btn) { min-height:calc(40px - 4px * var(--board-grow)); padding-block:calc(8px - 2px * var(--board-grow)) }
 .viewing-pv > :is(.review-bar,.controls) { display:none }
 .viewing-pv .board-frame canvas { cursor:default }
 .viewing-pv .recent-setting { opacity:.6 }
@@ -189,13 +208,13 @@ header .spacer { flex:1 }
 @media(max-width:1250px) {
   .controls,.review-bar,.variation-bar { gap:6px }
   footer .btn { font-size:13px; padding:8px 10px }
-  .play-main { padding-inline:14px; gap:14px }
+  .play-main { --h-pad:14px; --panel-gap:14px }
   .kbd,.divider { display:none }
 }
 @media(max-height:720px) {
-  .play-main { padding-block:11px }
+  .play-main { --v-pad:11px }
   .play-main .panel { gap:7px }
-  .controls,.review-bar,.variation-bar { padding-block:6px; min-height:52px }
+  .controls,.review-bar,.variation-bar { --bar-pad:6px; --bar-height:52px }
   .hint-choice { min-height:28px; padding-block:1px }
   .hint-choice canvas { width:22px; height:22px }
   .hint-panel { padding-top:6px }

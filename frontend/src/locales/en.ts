@@ -3,6 +3,14 @@
 import type { MsgKey } from "./zh";
 
 export const en: Record<MsgKey, string> = {
+  "scale.title": "Board size",
+  "scale.less": "Shrink board",
+  "scale.more": "Enlarge board",
+  "scale.reset": "Restore automatic fit",
+  "scale.close": "Close board size controls",
+  "scale.auto": "Automatic fit",
+  "scale.smaller": "Smaller by {n}",
+  "scale.larger": "Larger by {n}",
   "kit.title": "Board style",
   "kit.settings": "Board & stones",
   "kit.preset": "Presets",
@@ -21,12 +29,11 @@ export const en: Record<MsgKey, string> = {
   "kit.pine": "Jade",
   "kit.iris": "Iris",
   "kit.ink": "Ink",
-  "kit.old": "Original",
   "kit.reset": "Reset",
   "kit.apply": "Apply",
   "kit.cancel": "Cancel",
   "kit.gray": "Grayscale",
-  "kit.tip": "Preview only. Hold G for original green. Game clocks keep running.",
+  "kit.tip": "Grayscale only affects the preview. Game clocks keep running.",
   "kit.unsaved": "Applied for this page. The browser could not save your preferences.",
   "kit.preview": "Preview",
   "nav.desk": "Home",

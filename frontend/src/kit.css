@@ -27,7 +27,6 @@
 .kit-options canvas { width:100%; display:block; border-radius:4px }
 .kit-options.surface canvas,.kit-options.piece canvas { max-height:43px; object-fit:contain }
 .kit-options.surface canvas { object-fit:cover }
-.kit-options [data-signal=old] canvas { background:#e8bc7f }
 .kit-tabs { display:none }
 .kit-size { margin-top:16px; justify-content:center; flex-wrap:wrap; gap:7px }
 .kit-size button { padding:6px 11px }
@@ -56,7 +55,7 @@
   .kit-preview canvas { width:min(100%,max(155px,calc(91dvh - 410px))) }
   .kit-options.preset { grid-template-columns:repeat(4,minmax(0,1fr)) }
   .kit-fields { gap:6px; min-height:148px }
-  .kit-options.signal { grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px }
+  .kit-options.signal { grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px }
   .kit-options button,.kit-size button { padding:4px; font-size:12px }
   .kit-options.signal button { grid-template-columns:minmax(0,1fr); padding:4px 2px; font-size:12px }
   .kit-picker { scroll-padding-block:68px }
