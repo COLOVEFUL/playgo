@@ -157,7 +157,7 @@ def exercise(root, cold):
         wait(complete, 90)
         assert len(call("records/" + quote(file))["analysis"]["positions"]) == job["total"]
         call("game/new", {"size": 13})
-        call("game/move", {"point": 0})
+        call("game/move", {"point": 0, "revision": call()["session"]["revision"]})
         saved = call()["game"]["id"]
         call(
             "session/takeover",
@@ -195,7 +195,7 @@ def exercise(root, cold):
         assert info["paused"]["id"] == saved and info["trials"][0]["id"] == trial
         call("game/restore", {"revision": info["revision"]})
         assert call()["game"]["last_move"] == 0
-        call("game/move", {"point": 1})
+        call("game/move", {"point": 1, "revision": call()["session"]["revision"]})
     damaged = second / "frontend/dist/index.html"
     original = damaged.read_bytes()
     damaged.write_bytes(b"broken")

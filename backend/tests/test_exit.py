@@ -76,7 +76,7 @@ def test_exit_requires_local_origin(local, options, status):
 
 def test_exit_guards(local):
     async def run():
-        local.game = GameSession(GameConfig(size=9))
+        local.sessions.game = GameSession(GameConfig(size=9))
         revision = local.revision
         for stale in (None, "previous"):
             assert (await post(stale))[1]["detail"]["code"] == "game.stale"
@@ -113,12 +113,12 @@ def test_shutdown_stops_index_scan_and_finishes_writes(local, tmp_path):
 @pytest.mark.parametrize("trial", [False, True])
 def test_save_failure_keeps_session_then_retry(local, trial, monkeypatch, tmp_path):
     async def run():
-        game = local.game = GameSession(GameConfig(size=9))
+        game = local.sessions.game = GameSession(GameConfig(size=9))
         saved = local.recovery.write(game)
         original = local.recovery.path.read_bytes()
         if trial:
             local.recovery.paused = saved
-            game = local.game = GameSession(
+            game = local.sessions.game = GameSession(
                 GameConfig(
                     size=9,
                     takeover=True,
@@ -131,7 +131,7 @@ def test_save_failure_keeps_session_then_retry(local, trial, monkeypatch, tmp_pa
             saved_trial = local.trials.path.read_bytes()
         game.play(BLACK, 0)
         revision = local.revision
-        ai = local._ai_task = asyncio.create_task(asyncio.sleep(60))
+        ai = local.sessions.ai_task = asyncio.create_task(asyncio.sleep(60))
         with monkeypatch.context() as patch:
             patch.setattr("playgo.recovery.os.fsync", Mock(side_effect=OSError))
             status, reply = await post(revision)
@@ -177,7 +177,7 @@ def load_paused(folder):
 @pytest.mark.parametrize("scoring", [False, True])
 def test_exit_keeps_clock_and_scoring_even_after_disconnect(local, tmp_path, scoring):
     async def run():
-        game = local.game = GameSession(GameConfig(size=9))
+        game = local.sessions.game = GameSession(GameConfig(size=9))
         game.play(BLACK, 0)
         game._turn_started -= 12
         if scoring:

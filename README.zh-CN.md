@@ -236,8 +236,10 @@
 │   │   │                   归属天然黑方视角，无需翻转）、
 │   │   │                   段级位 = 快速估计 / Human SL；最强 = 主模型搜索
 │   │   ├── variations.py   只读重放推荐主线，按需续算和逐批返回变化图
-│   │   ├── main.py         FastAPI 入口：REST + /ws、AI 行棋编排、
-│   │   │                   自动死活判定、复盘批量分析、复盘推荐与接管试下
+│   │   ├── main.py            FastAPI 工厂及路由装配
+│   │   ├── api/               HTTP 和 WS 接入
+│   │   ├── application.py     资源装配和后台生命周期
+│   │   ├── sessions.py        人类、AI、时钟、点目和持久化的统一入口
 │   │   ├── downloader.py   引擎/模型按需下载（进度回调 → WS）
 │   │   ├── sgf.py          SGF（FF4）写入/解析 + 棋谱库
 │   │   ├── record_import.py  GIB、NGF、UGF、UGI 主线转换和导入
@@ -272,7 +274,7 @@
 
 ### 一手棋的完整路径
 
-1. 点击交叉点 → `POST /api/game/move {point}`
+1. 点击交叉点 → `POST /api/game/move {point, revision}`
 2. `GameSession.play` 经 `rules.py` 校验轮次与合法性（提子/自杀/超级劫），
    结算行棋方时钟，记录本手
 3. 新状态经 `/ws` 广播；前端播放落子/提子动画与音效
@@ -296,6 +298,8 @@
 用当前 `revision` 调用 `POST /api/game/suspend`、`/api/game/restore` 或 `/api/game/retry-save`。
 `POST /api/app/exit` 仅接受本机同源 JSON 请求，携带确认时的 `revision`。收到 `exiting` 事件的页面会停止自动重连。
 认输和确认点目也必须提供当前 `revision`。接管需同时传入棋谱详情中的 `record_version` 和有效手数。
+
+HTTP 落子、停着、悔棋、点目、改判、恢复行棋、认输及确认请求均需携带当前 `revision`。缺失或过期返回 409。
 
 同名棋谱被替换后，请重新打开再查看 AI 推荐与变化图。过期报告不会更新新局面。
 

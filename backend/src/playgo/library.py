@@ -10,6 +10,7 @@ import time
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from playgo import runtime
 from playgo.errors import RecordError
 from playgo.review_cache import read_analysis, review_opening
 from playgo.sgf import parse_sgf
@@ -354,3 +355,10 @@ class RecordIndex:
             "scanning": self.task is not None and not self.task.done(),
             "error": self.failed,
         }
+
+
+def library_index() -> RecordIndex:
+    local = runtime.current_state()
+    if local.library is None or local.library.root != runtime.records_dir():
+        local.library = RecordIndex(runtime.records_dir())
+    return local.library

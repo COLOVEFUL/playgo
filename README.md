@@ -360,9 +360,10 @@ Switching languages preserves the board size and position.
 │   │   │                   ownership arrive black-viewpoint, no flipping),
 │   │   │                   ranks = Human SL policy; Maximum = main-model search
 │   │   ├── variations.py   Replay candidate lines and stream additional replies
-│   │   ├── main.py         FastAPI app: REST + /ws, AI move orchestration,
-│   │   │                   auto dead-stone detection, review batch analysis,
-│   │   │                   review hints & position takeover
+│   │   ├── main.py            FastAPI factory and route assembly
+│   │   ├── api/               HTTP and WebSocket endpoints
+│   │   ├── application.py     Application resources and background tasks
+│   │   ├── sessions.py        Game commands, AI, timers, scoring and persistence
 │   │   ├── downloader.py   On-demand engine/model download with progress callbacks
 │   │   ├── sgf.py          SGF (FF4) writer/parser + records library
 │   │   ├── record_import.py  GIB, NGF, UGF and UGI main line conversion and import
@@ -399,7 +400,7 @@ Switching languages preserves the board size and position.
 
 ### How a move travels
 
-1. Player clicks an intersection → `POST /api/game/move {point}`.
+1. Player clicks an intersection → `POST /api/game/move {point, revision}`.
 2. `GameSession.play` validates turn, legality (captures / suicide / superko)
    via `rules.py`, settles the mover's clock, records the move.
 3. The new state is broadcast on `/ws`; the frontend animates the stone and
@@ -436,6 +437,8 @@ pending result in `records/.pending-result`. The UI posts new games and takeover
 `/api/session/new` and `/api/session/takeover` with a mandatory revision. An older server
 cannot execute these requests. See the
 [recovery protocol](docs/engineering/game-state.md#恢复与并发).
+
+Send the current `revision` with moves, passes, undo, scoring, adjudication, resuming play, resignation and score confirmation. Missing or stale versions return HTTP 409.
 
 Reopen a replaced game record to start a fresh recommendation stream or variation. Outdated reports cannot update the new position.
 

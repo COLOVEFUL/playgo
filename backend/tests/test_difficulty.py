@@ -13,6 +13,7 @@ from playgo import katago, main, settings
 from playgo.game import GameConfig, GameSession
 from playgo.katago import Analysis, EngineError, KataGoEngine
 from playgo.rules import BLACK, WHITE
+from playgo.sgf import from_session
 
 
 def analysis(**kwargs):
@@ -151,10 +152,10 @@ def test_human_query_has_per_request_settings_and_does_not_bias_hint():
 )
 def test_invalid_new_game_preserves_current_game_and_ai(monkeypatch, difficulty, code):
     app_state = main.AppState()
-    app_state.game = GameSession(GameConfig())
+    app_state.sessions.game = GameSession(GameConfig())
     old = app_state.game
-    app_state._ai_task = Mock()
-    app_state._ai_task.done.return_value = False
+    app_state.sessions.ai_task = Mock()
+    app_state.sessions.ai_task.done.return_value = False
     app_state.engine.status = Mock(return_value={"human_sl": {"installed": False}})
     monkeypatch.setattr(main, "state", app_state)
     with pytest.raises(HTTPException) as exc:
@@ -164,20 +165,20 @@ def test_invalid_new_game_preserves_current_game_and_ai(monkeypatch, difficulty,
     assert isinstance(exc.value.detail, dict)
     assert exc.value.detail["code"] == code
     assert app_state.game is old
-    app_state._ai_task.cancel.assert_not_called()
+    app_state.sessions.ai_task.cancel.assert_not_called()
 
 
 def test_new_game_alias_normalizes_snapshot_and_sgf(monkeypatch):
     app_state = main.AppState()
     app_state.emit_state = Mock()
-    app_state.schedule_ai = Mock()
+    app_state.sessions.schedule_ai = Mock()
     app_state.engine.status = Mock(return_value={"human_sl": {"installed": True}})
     monkeypatch.setattr(main, "state", app_state)
     snap = asyncio.run(main.new_game(main.NewGameReq(mode="ai", difficulty="easy")))
     assert snap["difficulty"] == "15k"
     assert app_state.game is not None
     assert snap["ai_style"] == "human"
-    assert app_state.game.to_sgf().white_name == "KataGo (15k, human)"
+    assert from_session(app_state.game).white_name == "KataGo (15k, human)"
 
 
 @pytest.mark.parametrize(
@@ -192,7 +193,7 @@ def test_new_game_alias_normalizes_snapshot_and_sgf(monkeypatch):
 def test_rank_source_decided_once_at_game_start(monkeypatch, installed, requested, actual):
     app_state = main.AppState()
     app_state.emit_state = Mock()
-    app_state.schedule_ai = Mock()
+    app_state.sessions.schedule_ai = Mock()
     monkeypatch.setattr(main, "state", app_state)
     monkeypatch.setattr(katago, "installed", lambda _key: installed)
     assert app_state.engine.status()["default_ai_style"] == ("human" if installed else "rank")
@@ -205,7 +206,7 @@ def test_rank_source_decided_once_at_game_start(monkeypatch, installed, requeste
     monkeypatch.setattr(katago, "installed", lambda _key: not installed)
     assert app_state.game is not None
     assert app_state.game.snapshot()["ai_style"] == actual
-    assert app_state.game.to_sgf().white_name == f"KataGo (10k, {actual})"
+    assert from_session(app_state.game).white_name == f"KataGo (10k, {actual})"
 
 
 def test_download_progress_from_worker_thread(monkeypatch):
@@ -213,7 +214,7 @@ def test_download_progress_from_worker_thread(monkeypatch):
         app_state = main.AppState()
         app_state.broadcast = AsyncMock()
         app_state.engine.restart = AsyncMock()
-        app_state.schedule_ai = Mock()
+        app_state.sessions.schedule_ai = Mock()
         monkeypatch.setattr(main, "state", app_state)
 
         def start(ids, cb):

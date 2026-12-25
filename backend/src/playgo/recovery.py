@@ -17,7 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, f
 from playgo import runtime, settings
 from playgo.game import STATUS_SCORING, GameConfig, GameSession
 from playgo.rules import BLACK, WHITE, IllegalMove
-from playgo.sgf import RecordFile
+from playgo.sgf import RecordFile, from_session
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -289,7 +289,7 @@ class RecoveryStore:
             assert game.result
             assert not game.cfg.takeover
             self.pending = PendingResult(
-                game_id=game.id, record=RecordFile.prepare(game.to_sgf(), folder)
+                game_id=game.id, record=RecordFile.prepare(from_session(game), folder)
             )
         if self.journal is not None:
             data = self.pending.encode()

@@ -117,10 +117,10 @@ def test_invalid_takeover_keeps_current_game_and_ai(
     review_env, tmp_path, *, file, moves, point, code
 ):
     current = GameSession(GameConfig())
-    review_env.game = current
+    review_env.sessions.game = current
     ai_task = Mock()
     ai_task.done.return_value = False
-    review_env._ai_task = ai_task
+    review_env.sessions.ai_task = ai_task
     invalid = SgfGame(moves=[(BLACK, 0), (WHITE, 0)])
     (tmp_path / "invalid.sgf").write_text(invalid.to_sgf(), encoding="utf-8")
     (tmp_path / "ko.sgf").write_bytes(b"(;SZ[9]AB[ab][ba][bc]AW[bb][db][ca][cc]PL[B];B[cb])")
@@ -139,17 +139,17 @@ def test_takeover_passes_allow_play_until_manual_scoring(review_env, moves, poin
     async def scenario():
         await main.review_takeover(_takeover("sample.sgf", moves, point))
         game = review_env.game
-        review_env.auto_scoring = AsyncMock()
+        review_env.sessions.auto_scoring = AsyncMock()
         color = game.to_play
         for _ in range(2):
-            await main.pass_move()
+            await main.pass_move(main.GameAction())
             assert game.status == "playing"
-        review_env.auto_scoring.assert_not_awaited()
+        review_env.sessions.auto_scoring.assert_not_awaited()
         assert game.to_play == color
         assert [m.point for m in game.moves[-2:]] == [None, None]
         # 按钮接管的原谱末手也是停一手，应跨过它撤回第 3 手的提子。
         expected = 3 if point is not None else 4
-        assert (await main.undo()) == {"ok": True, "undid": expected}
+        assert (await main.undo(main.GameAction())) == {"ok": True, "undid": expected}
         assert game.cfg.review_source == ("sample.sgf", moves)
         assert len(game.moves) == (1 if point is not None else 2)
         if point is None:
@@ -157,13 +157,13 @@ def test_takeover_passes_allow_play_until_manual_scoring(review_env, moves, poin
             assert game.board.captures[BLACK] == 0
         else:
             assert game.board.grid[point] == 0
-        await main.pass_move()
+        await main.pass_move(main.GameAction())
         mover = game.to_play
         await main.play_move(main.MoveReq(point=41))
         assert game.board.grid[41] == mover
-        await main.request_score()
+        await main.request_score(main.GameAction())
         assert game.status == "scoring"
-        review_env.auto_scoring.assert_awaited_once()
+        review_env.sessions.auto_scoring.assert_awaited_once()
 
     asyncio.run(scenario())
 
@@ -627,7 +627,7 @@ def test_inflight_analysis_keeps_original_position_and_does_not_cache(
 ):
     async def scenario():
         original = GameSession(GameConfig(size=9, komi=6.5))
-        review_env.game = original
+        review_env.sessions.game = original
         started, release = asyncio.Event(), asyncio.Event()
 
         async def analyze(moves, **kwargs):
@@ -645,7 +645,7 @@ def test_inflight_analysis_keeps_original_position_and_does_not_cache(
         task = asyncio.create_task(endpoint())
         await started.wait()
         if change == "takeover":
-            review_env.game = GameSession(GameConfig(size=13, komi=0.5))
+            review_env.sessions.game = GameSession(GameConfig(size=13, komi=0.5))
         elif change == "engine":
             review_env.engine.engine = SimpleNamespace(is_gpu=False)
         else:
@@ -743,7 +743,7 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, move
 def test_practice_estimate_isolated_and_versioned(review_env, tmp_path):
     async def run():
         engine, calls = setup_review_engine(review_env)
-        game = review_env.game = GameSession(GameConfig())
+        game = review_env.sessions.game = GameSession(GameConfig())
         raw = (tmp_path / "sample.sgf").read_bytes()
         detail = await main.record_detail("sample.sgf")
         file = detail["file"]

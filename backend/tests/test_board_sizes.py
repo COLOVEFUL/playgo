@@ -38,7 +38,7 @@ def test_unsupported_size_preserves_game_and_pending_ai(app_state, size):
     old = asyncio.run(main.new_game(main.NewGameReq(mode="ai", size=13)))
     pending = Mock()
     pending.done.return_value = False
-    app_state._ai_task = pending
+    app_state.sessions.ai_task = pending
     with pytest.raises(HTTPException) as exc:
         asyncio.run(main.new_game(main.NewGameReq(size=size)))
     assert exc.value.status_code == 400
@@ -69,7 +69,7 @@ def test_capture_undo_score_save_and_takeover(app_state, size, corner, sgf):
             await main.play_move(main.MoveReq(point=p))
         g = app_state.game
         assert g.moves[-1].captured == [0]
-        assert (await main.undo())["undid"] == 1
+        assert (await main.undo(main.GameAction()))["undid"] == 1
         assert g.board.size == size
         assert g.board.grid[0] == WHITE
         with pytest.raises(HTTPException) as exc:
@@ -83,8 +83,8 @@ def test_capture_undo_score_save_and_takeover(app_state, size, corner, sgf):
         ownership[last] = 0.8
         analyze = AsyncMock(return_value=Analysis(BLACK, 0.7, 1.5, ownership))
         app_state.engine.analyze = analyze
-        await main.pass_move()
-        await main.pass_move()
+        await main.pass_move(main.GameAction())
+        await main.pass_move(main.GameAction())
         assert g.status == "scoring"
         assert g.dead_stones == {last}
         assert len(g.score_preview["ownership"]) == size**2
@@ -149,11 +149,11 @@ def test_ai_first_move_and_new_board_clear_cached_positions(app_state, size):
                 revision=app_state.revision,
             )
         )
-        await app_state._ai_task
+        await app_state.sessions.ai_task
         pick.assert_awaited_once_with([], BLACK, "10k", size=size, komi=0.5, style="rank")
         assert app_state.game.board.grid[last] == BLACK
         await main.play_move(main.MoveReq(point=0))
-        assert (await main.undo())["undid"] == 1
+        assert (await main.undo(main.GameAction()))["undid"] == 1
         assert app_state.game.board.size == size
         assert app_state.game.board.grid[last] == BLACK
 

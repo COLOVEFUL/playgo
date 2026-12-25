@@ -11,7 +11,7 @@
 
 ## 请求与预算
 
-后端入口见 [main.py](../../backend/src/playgo/main.py)，预算集中在 [settings.py](../../backend/src/playgo/settings.py)。以下 N 为已落子手数，含停一手。
+对局分析接口见 [api/analysis.py](../../backend/src/playgo/api/analysis.py)，预算集中在 [settings.py](../../backend/src/playgo/settings.py)。以下 N 为已落子手数，含停一手。
 
 | 请求 | 局面与返回 |
 | --- | --- |
@@ -99,7 +99,7 @@ N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)
 
 两个推荐流都把 `ownership` 保留三位小数，独立形势接口返回原精度。对局按完整局面复用，独立请求晚到时不能覆盖先到的流式归属。悔棋由 WS 新状态刷新。复盘优先用整谱当前手归属，尚未算到才取实时值。换手、换谱和引擎重启时丢弃旧实时值。
 
-空点绝对值小于 0.12 时隐藏，推荐和实战点不叠色。对方方块画在预判死子上层，有落子编号时移至右下角。与 `AppState.auto_scoring` 同用严格阈值，黑子低于 −0.25、白子高于 +0.25。阈值相同，流式显示与点目输入的精度和搜索预算可能不同。预览不改 `dead_stones`，点目继续使用叉号和手动改判。
+空点绝对值小于 0.12 时隐藏，推荐和实战点不叠色。对方方块画在预判死子上层，有落子编号时移至右下角。与 `SessionCoordinator.auto_scoring` 同用严格阈值，黑子低于 −0.25、白子高于 +0.25。阈值相同，流式显示与点目输入的精度和搜索预算可能不同。预览不改 `dead_stones`，点目继续使用叉号和手动改判。
 
 ## 回归检查
 

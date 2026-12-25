@@ -13,7 +13,7 @@ import { t } from "./i18n";
 
 const BLACK = 1;
 const WHITE = 2;
-const DEAD_THRESHOLD = 0.25; // 与后端 AppState.auto_scoring 的死子判定一致
+const DEAD_THRESHOLD = 0.25; // 与后端 SessionCoordinator.auto_scoring 的死子判定一致
 
 export interface BoardCallbacks {
   onPlay?: (point: number) => void;

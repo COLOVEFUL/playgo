@@ -10,7 +10,7 @@
 - `POST /api/records/cursor` 提交 file、record_version 和 moves。只对匹配的版本记录查看时间与位置，页面换谱、离开或停止移动游标时提交。最近位置为同一台服务共用。标签页入口带版本，每次重新读取详情，版本缺失或变化从第 0 手开始，删除源谱后清除无效入口。
 - 索引与详情共用 `review_cache.read_analysis` 核对视角、开局和完整局面。已结束任务的旧状态不能替代有效的缓存。扫描失败与写入失败独立记录，持久化失败后即使目录没有变化也在下次扫描重试，写入成功才清除该告警。
 
-[main.py](../../backend/src/playgo/main.py) 的 `finalize_game` 对普通终局调用 `save_record`，写入 `records/YYYY-MM-DD/NNN-结果.sgf`，文件冲突时另取名称，随后广播 `saved`。试下跳过存谱。列表按相对文件路径提供元数据，跳过不可读或无法解析的文件。详情限制为库内已存在的 SGF。
+[sessions.py](../../backend/src/playgo/sessions.py) 的 `SessionCoordinator.finalize` 对普通终局调用 `save_record`，写入 `records/YYYY-MM-DD/NNN-结果.sgf`，文件冲突时另取名称，随后广播 `saved`。试下跳过存谱。列表按相对文件路径提供元数据，跳过不可读或无法解析的文件。详情限制为库内已存在的 SGF。
 
 正式终局先原子写入带校验值的 `records/.pending-result`，固定对局 ID、日期、文件名与完整 SGF。再将刷盘后的棋谱以不覆盖方式发布，核对恢复文件所属对局后清理进度，最后删除待写记录。启动优先处理待写终局，失败时保留重试入口并阻止换局。同名同内容可以继续清理，同名异内容保留原件并报错。若连待写记录也无法写入，结果暂留内存，须在退出前重试。回归见 `backend/tests/test_result_recovery.py`。
 

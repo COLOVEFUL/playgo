@@ -208,7 +208,7 @@ def test_protect_unguarded_stale_and_duplicate_replacements(app_state):
         await main.play_move(main.MoveReq(point=0, revision=first))
         # 同手数重下也不能继续使用旧版本。
         old = app_state.revision
-        await main.undo()
+        await main.undo(main.GameAction())
         await main.play_move(main.MoveReq(point=1))
         for req in [
             main.NewGameReq(),
@@ -242,7 +242,7 @@ def test_trial_never_replaces_formal_save(app_state, point):
     async def run():
         original = await main.new_game(main.NewGameReq(size=13, time_preset="free"))
         await main.play_move(main.MoveReq(point=0))
-        await main.pass_move()
+        await main.pass_move(main.GameAction())
         req = main.TakeoverReq(
             record_version=(await main.record_detail("test.sgf"))["record_version"],
             revision=app_state.revision,
@@ -263,8 +263,8 @@ def test_trial_never_replaces_formal_save(app_state, point):
         raw = app_state.recovery.path.read_bytes()
         with pytest.raises(HTTPException, match=r"game\.stale"):
             await main.review_takeover(req)
-        await main.pass_move()
-        await main.undo()
+        await main.pass_move(main.GameAction())
+        await main.undo(main.GameAction())
         # 试下已自动保留，另开正式棋仍不能静默放弃暂停中的原局。
         with pytest.raises(HTTPException, match=r"game\.conflict"):
             await main.new_game(main.NewGameReq(revision=app_state.revision))
@@ -337,11 +337,11 @@ def test_restart_and_resume_ai_only_once(app_state, tmp_path, monkeypatch):
         await main.new_game(main.NewGameReq(mode="ai", size=9, ai_style="rank", difficulty="5k"))
         await main.play_move(main.MoveReq(point=0))
         await asyncio.wait_for(waiting.wait(), 1)
-        old_ai = app_state._ai_task
+        old_ai = app_state.sessions.ai_task
         await main.suspend_game(main.GameAction(revision=app_state.revision))
         await old_ai
         assert app_state.game is None
-        assert app_state._ai_task is None
+        assert app_state.sessions.ai_task is None
         restarted = main.AppState()
         restarted.recovery.load(tmp_path)
         monkeypatch.setattr(main, "state", restarted)
@@ -350,12 +350,12 @@ def test_restart_and_resume_ai_only_once(app_state, tmp_path, monkeypatch):
         assert view["game"] is None
         assert view["session"]["recovered"]
         assert view["session"]["paused"]["move_count"] == 1
-        assert not restarted._ai_needs_move()
+        assert not restarted.sessions.needs_move()
         req = main.SwitchReq(revision=restarted.revision)
         await main.restore_game(req)
         with pytest.raises(HTTPException, match=r"game\.stale"):
             await main.restore_game(req)
-        await restarted._ai_task
+        await restarted.sessions.ai_task
         restarted.engine.pick_move.assert_awaited_once()
         assert restarted.game.cfg.difficulty == "5k"
         assert restarted.game.cfg.ai_style == "rank"
@@ -378,14 +378,14 @@ def test_scoring_preserves_manual_decision_even_if_empty(app_state, dead):
         assert saved.status == "scoring"
         expected = app_state.game.score_preview
         await main.suspend_game(main.GameAction(revision=app_state.revision))
-        app_state.auto_scoring = AsyncMock()
+        app_state.sessions.auto_scoring = AsyncMock()
         restored = await main.restore_game(main.SwitchReq(revision=app_state.revision))
         await asyncio.sleep(0)
-        app_state.auto_scoring.assert_not_called()
+        app_state.sessions.auto_scoring.assert_not_called()
         assert restored["score_preview"] == expected
         assert restored["dead_stones"] == dead
         assert restored["status"] == "scoring"
-        await main.resume_game()
+        await main.resume_game(main.GameAction())
         assert app_state.game.status == "playing"
         assert len(app_state.game.moves) == 1
 
@@ -397,10 +397,10 @@ def test_pending_scoring_starts_again_only_after_restore(app_state):
         await main.new_game(main.NewGameReq(size=9))
         app_state.game.request_scoring()
         await main.suspend_game(main.GameAction(revision=app_state.revision))
-        app_state.auto_scoring = AsyncMock()
+        app_state.sessions.auto_scoring = AsyncMock()
         await main.restore_game(main.SwitchReq(revision=app_state.revision))
         await asyncio.sleep(0)
-        app_state.auto_scoring.assert_awaited_once_with(app_state.game)
+        app_state.sessions.auto_scoring.assert_awaited_once_with(app_state.game)
         assert app_state.game.status == "scoring"
 
     asyncio.run(run())
@@ -412,18 +412,18 @@ def test_rolling_clock_and_crash_checkpoint(app_state, tmp_path):
         g = app_state.game
         rev = app_state.revision
         g._turn_started -= 12
-        app_state.periodic_save(g, app_state.recovery.last_write + 11)
+        app_state.sessions.periodic_save(g, app_state.recovery.last_write + 11)
         assert app_state.revision == rev
         store = RecoveryStore()
         store.load(tmp_path)
         assert 287 < store.paused.clocks[0].main <= 288
         g._turn_started -= 290
         assert g.tick()
-        app_state.changed(g)
+        app_state.sessions.changed(g)
         assert g.clocks[BLACK].in_byo
         assert app_state.revision != rev
         g._turn_started -= 3
-        app_state.periodic_save(g, app_state.recovery.last_write + 1.1)
+        app_state.sessions.periodic_save(g, app_state.recovery.last_write + 1.1)
         recovered = RecoveryStore()
         recovered.load(tmp_path)
         saved = recovered.paused.clocks[0]
@@ -467,7 +467,7 @@ def test_pause_while_scoring_drops_old_reply(app_state):
 
         app_state.engine.ensure_started = AsyncMock()
         app_state.analyze_current = delayed
-        old = asyncio.create_task(main.request_score())
+        old = asyncio.create_task(main.request_score(main.GameAction()))
         await asyncio.wait_for(started.wait(), 1)
         await main.suspend_game(main.GameAction(revision=app_state.revision))
         app_state.analyze_current = AsyncMock(return_value=Analysis(BLACK, 0.5, 0, [1.0] * 81))
@@ -518,7 +518,7 @@ def test_recovery_crosses_clock_boundary_while_stopping_trial_hint(
                 assert g is not trial
                 g._turn_started -= g.clocks[g.to_play].main + 0.1
                 assert g.tick()
-                app.changed(g)
+                app.sessions.changed(g)
                 if cancel_request:
                     stopping.set()
                     await asyncio.Event().wait()
@@ -539,7 +539,7 @@ def test_recovery_crosses_clock_boundary_while_stopping_trial_hint(
             assert snap["session"]["revision"] == app.revision
             assert snap["clocks"]["1"]["in_byo"]
         assert app.game.id == original["id"]
-        await app._ai_task
+        await app.sessions.ai_task
         app.engine.pick_move.assert_awaited_once()
         assert [m.point for m in app.game.moves] == [1]
 
@@ -569,7 +569,7 @@ def test_ai_reply_from_undone_branch_is_ignored(app_state):
         await main.new_game(main.NewGameReq(mode="ai", ai_style="rank", size=9))
         await main.play_move(main.MoveReq(point=0))
         await old_started.wait()
-        old = app_state._ai_task
+        old = app_state.sessions.ai_task
         await main.undo(main.GameAction(revision=app_state.revision))
         await main.play_move(main.MoveReq(point=1))
         await new_started.wait()
@@ -579,7 +579,7 @@ def test_ai_reply_from_undone_branch_is_ignored(app_state):
         assert app_state.game.ai_thinking
         assert app_state.recovery.path.read_bytes() == before
         release_new.set()
-        await app_state._ai_task
+        await app_state.sessions.ai_task
         assert [m.point for m in app_state.game.moves] == [1, 3]
 
     asyncio.run(asyncio.wait_for(run(), 3))
@@ -618,7 +618,7 @@ def test_no_human_action_or_failed_switch_interrupts_ai_first_turn(app_state, mo
         await main.suspend_game(main.GameAction(revision=app_state.revision))
         await main.restore_game(main.SwitchReq(revision=app_state.revision))
         await asyncio.wait_for(waiting.wait(), 1)
-        ai = app_state._ai_task
+        ai = app_state.sessions.ai_task
         rev = app_state.revision
         action = main.GameAction(revision=rev)
         original = app_state.recovery.path.read_bytes()
@@ -635,13 +635,13 @@ def test_no_human_action_or_failed_switch_interrupts_ai_first_turn(app_state, mo
                 await main.suspend_game(action)
         assert app_state.revision == rev
         assert app_state.recovery.path.read_bytes() == original
-        assert app_state._ai_task is ai
+        assert app_state.sessions.ai_task is ai
         assert not ai.done()
         release.set()
         await ai
         assert [m.point for m in app_state.game.moves] == [15]
         await main.play_move(main.MoveReq(point=7))
-        assert (await main.undo())["undid"] == 1
+        assert (await main.undo(main.GameAction()))["undid"] == 1
         assert app_state.game.to_play == WHITE
 
     asyncio.run(run())

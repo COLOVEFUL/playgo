@@ -180,14 +180,14 @@ def takeover_req(app, moves=1, point=None, decision=None):
 def test_live_trials_and_restart(app, tmp_path, monkeypatch):
     async def run():
         a = await main.guarded_takeover(takeover_req(app, point=1))
-        await main.pass_move()
+        await main.pass_move(main.GameAction())
         await main.play_move(main.MoveReq(point=3))
         saved_a = app.game.snapshot()
         b = await main.guarded_takeover(takeover_req(app, point=1))
         assert [r["id"] for r in b["session"]["trials"]] == [b["id"], a["id"]]
         assert a["id"] != b["id"]
         stale = main.RestoreTrialReq(id=a["id"], revision=app.revision)
-        await main.undo()
+        await main.undo(main.GameAction())
         saved_b = app.game.snapshot()
         with pytest.raises(HTTPException, match=r"game\.stale"):
             await main.restore_trial(stale)
@@ -304,7 +304,7 @@ def test_trial_update_retry_and_failed_handoff(app, monkeypatch):
         old_request = takeover_req(app)
         with monkeypatch.context() as patch:
             patch.setattr("playgo.trials.replace_snapshot", fail_save)
-            await main.pass_move()
+            await main.pass_move(main.GameAction())
             assert app.session_info()["trial_error"] == "trial.save_failed"
             with pytest.raises(HTTPException, match=r"trial\.save_failed"):
                 await main.guarded_takeover(takeover_req(app))
@@ -336,11 +336,11 @@ def test_failed_trial_does_not_pause_formal_or_cancel_ai(app, monkeypatch):
         await main.new_game(main.NewGameReq(time_preset="free"))
         original = app.game
         revision = app.revision
-        app.stop_ai = Mock()
+        app.sessions.stop_ai = Mock()
         monkeypatch.setattr("playgo.trials.replace_snapshot", fail_save)
         with pytest.raises(HTTPException, match=r"trial\.save_failed"):
             await main.guarded_takeover(takeover_req(app, decision="suspend"))
-        app.stop_ai.assert_not_called()
+        app.sessions.stop_ai.assert_not_called()
         assert app.game is original
         assert app.revision == revision
         assert app.recovery.paused is None

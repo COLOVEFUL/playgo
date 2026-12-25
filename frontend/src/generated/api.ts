@@ -250,10 +250,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Resume Game
-         * @description 拒绝点目结果，返回对弈（手数不动；若轮到 AI 则重新驱动行棋）。
-         */
+        /** Resume Game */
         post: operations["resume_game_api_game_resume_post"];
         delete?: never;
         options?: never;
@@ -287,10 +284,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Request Score
-         * @description 对弈中主动点目：引擎判定死活并给出预览（已在点目则幂等返回）。
-         */
+        /** Request Score */
         post: operations["request_score_api_game_score_post"];
         delete?: never;
         options?: never;
@@ -537,12 +531,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Review Takeover
-         * @description 复盘接管：从棋谱第 moves 手的局面起，开一盘黑白皆由玩家执的试下对局。
-         *
-         *     不限时、沿用棋谱贴目/棋盘尺寸/对局者名，终局不保存棋谱（cfg.takeover）。
-         */
+        /** Review Takeover */
         post: operations["review_takeover_api_review_takeover_post"];
         delete?: never;
         options?: never;
@@ -559,10 +548,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Guarded New Game
-         * @description 专用入口避免在确认期间服务退回旧协议时无条件创建新局。
-         */
+        /** Guarded New Game */
         post: operations["guarded_new_game_api_session_new_post"];
         delete?: never;
         options?: never;
@@ -596,10 +582,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Restore Trial
-         * @description 按稳定 ID 恢复，不能让另一页刷新后的第 2 个位置代替原来选中的棋局。
-         */
+        /** Restore Trial */
         post: operations["restore_trial_api_session_trial_post"];
         delete?: never;
         options?: never;
@@ -686,13 +669,6 @@ export interface components {
             moves: number;
             /** Record Version */
             record_version: string;
-        };
-        /** DeadStonesReq */
-        DeadStonesReq: {
-            /** Points */
-            points: number[];
-            /** Revision */
-            revision?: string | null;
         };
         /** DoneEvent */
         DoneEvent: {
@@ -923,13 +899,6 @@ export interface components {
             /** Point */
             point: number | null;
         };
-        /** MoveReq */
-        MoveReq: {
-            /** Point */
-            point: number;
-            /** Revision */
-            revision?: string | null;
-        };
         /** Names */
         Names: {
             /** Black */
@@ -1108,13 +1077,6 @@ export interface components {
              * @enum {string}
              */
             type: "review_progress";
-        };
-        /** ResignReq */
-        ResignReq: {
-            /** Color */
-            color: number;
-            /** Revision */
-            revision?: string | null;
         };
         /** RestoreTrialReq */
         RestoreTrialReq: {
@@ -1417,6 +1379,32 @@ export interface components {
             /** Record Version */
             record_version?: string | null;
         };
+        /** VersionedAction */
+        VersionedAction: {
+            /** Revision */
+            revision: string;
+        };
+        /** VersionedDeadStones */
+        VersionedDeadStones: {
+            /** Points */
+            points: number[];
+            /** Revision */
+            revision: string;
+        };
+        /** VersionedMove */
+        VersionedMove: {
+            /** Point */
+            point: number;
+            /** Revision */
+            revision: string;
+        };
+        /** VersionedResign */
+        VersionedResign: {
+            /** Color */
+            color: number;
+            /** Revision */
+            revision: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -1582,9 +1570,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["GameAction"] | null;
+                "application/json": components["schemas"]["VersionedAction"];
             };
         };
         responses: {
@@ -1619,7 +1607,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeadStonesReq"];
+                "application/json": components["schemas"]["VersionedDeadStones"];
             };
         };
         responses: {
@@ -1719,7 +1707,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MoveReq"];
+                "application/json": components["schemas"]["VersionedMove"];
             };
         };
         responses: {
@@ -1787,9 +1775,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["GameAction"] | null;
+                "application/json": components["schemas"]["VersionedAction"];
             };
         };
         responses: {
@@ -1824,7 +1812,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ResignReq"];
+                "application/json": components["schemas"]["VersionedResign"];
             };
         };
         responses: {
@@ -1892,9 +1880,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["GameAction"] | null;
+                "application/json": components["schemas"]["VersionedAction"];
             };
         };
         responses: {
@@ -1962,9 +1950,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["GameAction"] | null;
+                "application/json": components["schemas"]["VersionedAction"];
             };
         };
         responses: {
@@ -2065,9 +2053,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["GameAction"] | null;
+                "application/json": components["schemas"]["VersionedAction"];
             };
         };
         responses: {

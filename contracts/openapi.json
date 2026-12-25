@@ -83,33 +83,6 @@
         "title": "CursorReq",
         "type": "object"
       },
-      "DeadStonesReq": {
-        "properties": {
-          "points": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Points",
-            "type": "array"
-          },
-          "revision": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Revision"
-          }
-        },
-        "required": [
-          "points"
-        ],
-        "title": "DeadStonesReq",
-        "type": "object"
-      },
       "DownloadReq": {
         "properties": {
           "ids": {
@@ -599,30 +572,6 @@
         "title": "MoveInfo",
         "type": "object"
       },
-      "MoveReq": {
-        "properties": {
-          "point": {
-            "title": "Point",
-            "type": "integer"
-          },
-          "revision": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Revision"
-          }
-        },
-        "required": [
-          "point"
-        ],
-        "title": "MoveReq",
-        "type": "object"
-      },
       "Names": {
         "additionalProperties": false,
         "properties": {
@@ -1055,32 +1004,6 @@
           "positions"
         ],
         "title": "Prefix",
-        "type": "object"
-      },
-      "ResignReq": {
-        "properties": {
-          "color": {
-            "maximum": 2.0,
-            "minimum": 1.0,
-            "title": "Color",
-            "type": "integer"
-          },
-          "revision": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Revision"
-          }
-        },
-        "required": [
-          "color"
-        ],
-        "title": "ResignReq",
         "type": "object"
       },
       "RestoreTrialReq": {
@@ -1960,6 +1883,82 @@
         ],
         "title": "VariationReq",
         "type": "object"
+      },
+      "VersionedAction": {
+        "properties": {
+          "revision": {
+            "minLength": 1,
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "VersionedAction",
+        "type": "object"
+      },
+      "VersionedDeadStones": {
+        "properties": {
+          "points": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "revision": {
+            "minLength": 1,
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "points"
+        ],
+        "title": "VersionedDeadStones",
+        "type": "object"
+      },
+      "VersionedMove": {
+        "properties": {
+          "point": {
+            "title": "Point",
+            "type": "integer"
+          },
+          "revision": {
+            "minLength": 1,
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "point"
+        ],
+        "title": "VersionedMove",
+        "type": "object"
+      },
+      "VersionedResign": {
+        "properties": {
+          "color": {
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Color",
+            "type": "integer"
+          },
+          "revision": {
+            "minLength": 1,
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "color"
+        ],
+        "title": "VersionedResign",
+        "type": "object"
       }
     }
   },
@@ -2137,18 +2136,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/GameAction"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Req"
+                "$ref": "#/components/schemas/VersionedAction"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -2184,7 +2176,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeadStonesReq"
+                "$ref": "#/components/schemas/VersionedDeadStones"
               }
             }
           },
@@ -2335,7 +2327,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MoveReq"
+                "$ref": "#/components/schemas/VersionedMove"
               }
             }
           },
@@ -2415,18 +2407,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/GameAction"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Req"
+                "$ref": "#/components/schemas/VersionedAction"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -2462,7 +2447,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ResignReq"
+                "$ref": "#/components/schemas/VersionedResign"
               }
             }
           },
@@ -2537,24 +2522,16 @@
     },
     "/api/game/resume": {
       "post": {
-        "description": "拒绝点目结果，返回对弈（手数不动；若轮到 AI 则重新驱动行棋）。",
         "operationId": "resume_game_api_game_resume_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/GameAction"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Req"
+                "$ref": "#/components/schemas/VersionedAction"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -2625,24 +2602,16 @@
     },
     "/api/game/score": {
       "post": {
-        "description": "对弈中主动点目：引擎判定死活并给出预览（已在点目则幂等返回）。",
         "operationId": "request_score_api_game_score_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/GameAction"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Req"
+                "$ref": "#/components/schemas/VersionedAction"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -2766,18 +2735,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/GameAction"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Req"
+                "$ref": "#/components/schemas/VersionedAction"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -3327,7 +3289,6 @@
     },
     "/api/review/takeover": {
       "post": {
-        "description": "复盘接管：从棋谱第 moves 手的局面起，开一盘黑白皆由玩家执的试下对局。\n\n不限时、沿用棋谱贴目/棋盘尺寸/对局者名，终局不保存棋谱（cfg.takeover）。",
         "operationId": "review_takeover_api_review_takeover_post",
         "requestBody": {
           "content": {
@@ -3368,7 +3329,6 @@
     },
     "/api/session/new": {
       "post": {
-        "description": "专用入口避免在确认期间服务退回旧协议时无条件创建新局。",
         "operationId": "guarded_new_game_api_session_new_post",
         "requestBody": {
           "content": {
@@ -3449,7 +3409,6 @@
     },
     "/api/session/trial": {
       "post": {
-        "description": "按稳定 ID 恢复，不能让另一页刷新后的第 2 个位置代替原来选中的棋局。",
         "operationId": "restore_trial_api_session_trial_post",
         "requestBody": {
           "content": {

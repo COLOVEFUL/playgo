@@ -51,7 +51,7 @@ def test_pv_uses_coordinates_instead_of_visit_counts():
 @pytest.fixture
 def app_state(tmp_path, monkeypatch):
     state = main.AppState()
-    state.game = GameSession(GameConfig(size=9, komi=6.5))
+    state.sessions.game = GameSession(GameConfig(size=9, komi=6.5))
     state.game.play(BLACK, 1)
     state.emit_state = Mock()
     engine = Mock(analyze=AsyncMock(), is_gpu=False)

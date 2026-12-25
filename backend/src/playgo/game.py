@@ -9,12 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
 from uuid import uuid4
 
-from playgo import runtime, settings
+from playgo import game_options as settings
+from playgo.game_options import now as now_from_clock
+from playgo.game_options import result_string
 from playgo.rules import BLACK, WHITE, Board, IllegalMove, InitialStones, opponent
-from playgo.sgf import SgfGame, result_string
 
 MODE_PVP = "pvp"
 MODE_AI = "ai"
@@ -95,7 +95,7 @@ class GameSession:
             BLACK: PlayerClock(cfg.time),
             WHITE: PlayerClock(cfg.time),
         }
-        self._turn_started: float = runtime.now()
+        self._turn_started: float = now_from_clock()
         self.dead_stones: set[int] = set()
         self.score_preview: dict | None = None
         self.ai_thinking = False
@@ -189,7 +189,7 @@ class GameSession:
 
     def play(self, color: int, point: int) -> MoveRecord:
         self._check_turn(color)
-        self._advance_clock(color, runtime.now())
+        self._advance_clock(color, now_from_clock())
         if self.status == STATUS_ENDED:  # 落子瞬间恰好超时
             msg = "超时判负"
             raise IllegalMove(msg, code="game.ended_by_timeout")
@@ -198,7 +198,7 @@ class GameSession:
 
     def pass_move(self, color: int) -> MoveRecord:
         self._check_turn(color)
-        self._advance_clock(color, runtime.now())
+        self._advance_clock(color, now_from_clock())
         if self.status == STATUS_ENDED:
             msg = "超时判负"
             raise IllegalMove(msg, code="game.ended_by_timeout")
@@ -228,7 +228,7 @@ class GameSession:
     def resign(self, color: int) -> None:
         if self.status == STATUS_ENDED:
             return
-        self._advance_clock(self.to_play, runtime.now())
+        self._advance_clock(self.to_play, now_from_clock())
         if self.status != STATUS_ENDED:
             self._end(opponent(color), "resign")
 
@@ -270,7 +270,7 @@ class GameSession:
         for m in self.moves:
             self.board.play(m.color, m.point)
         self.to_play = opponent(self.moves[-1].color) if self.moves else self.cfg.initial_player
-        self._turn_started = runtime.now()
+        self._turn_started = now_from_clock()
 
     def seed_moves(self, moves: list[tuple[int, int | None]]) -> None:
         """复盘接管：以棋谱前缀开局（黑白轮转由棋谱保证；非法谱抛 IllegalMove）。
@@ -281,7 +281,7 @@ class GameSession:
             r = self.board.play(color, point)
             self.moves.append(MoveRecord(len(self.moves) + 1, color, point, r.captured, -1.0))
         self.to_play = opponent(moves[-1][0]) if moves else self.cfg.initial_player
-        self._turn_started = runtime.now()
+        self._turn_started = now_from_clock()
 
     # ── 计时驱动 ─────────────────────────────────────────
 
@@ -292,7 +292,7 @@ class GameSession:
         clock = self.clocks[self.to_play]
         if clock.unlimited:
             return False
-        now = runtime.now()
+        now = now_from_clock()
         if now - self._turn_started < (clock.byo_left if clock.in_byo else clock.main):
             return False
         self._advance_clock(self.to_play, now)
@@ -326,7 +326,7 @@ class GameSession:
                 out[str(c)] = {**clock.snapshot(), "display": -1}
                 continue
             if c == self.to_play and self.status == STATUS_PLAYING:
-                elapsed = runtime.now() - self._turn_started
+                elapsed = now_from_clock() - self._turn_started
                 if clock.in_byo:
                     disp = max(clock.byo_left - elapsed, 0.0)
                 else:
@@ -347,7 +347,7 @@ class GameSession:
         if self.status != STATUS_PLAYING:
             return False
         # 主动点目没有落子，冻结本手已用时间，保留尚未用完的读秒。
-        self._advance_clock(self.to_play, runtime.now())
+        self._advance_clock(self.to_play, now_from_clock())
         if self.status == STATUS_ENDED:
             return False
         self.status = STATUS_SCORING
@@ -362,7 +362,7 @@ class GameSession:
         self.status = STATUS_PLAYING
         self.dead_stones.clear()
         self.score_preview = None
-        self._turn_started = runtime.now()
+        self._turn_started = now_from_clock()
         return True
 
     def enter_scoring(self, dead_stones: set[int]) -> None:
@@ -407,29 +407,3 @@ class GameSession:
             "margin": margin,
             "sgf_result": result_string(winner, reason, margin),
         }
-
-    def to_sgf(self) -> SgfGame:
-        cfg = self.cfg
-        names = {
-            BLACK: cfg.black_name,
-            WHITE: cfg.white_name,
-        }
-        ai_color = cfg.ai_color()
-        if ai_color:
-            names[ai_color] = f"KataGo ({cfg.difficulty}, {cfg.ai_style})"
-        return SgfGame(
-            size=self.board.size,
-            komi=cfg.komi,
-            black_name=names[BLACK],
-            white_name=names[WHITE],
-            date=datetime.now().strftime("%Y-%m-%d"),
-            result=(self.result or {}).get("sgf_result", "?"),
-            main_time=cfg.time.main_seconds,
-            byo_seconds=cfg.time.byo_seconds,
-            byo_periods=cfg.time.byo_periods,
-            moves=[(m.color, m.point) for m in self.moves],
-            time_left=[m.clock_left for m in self.moves],
-            initial_stones=cfg.initial_stones,
-            initial_player=cfg.initial_player,
-            player_color=cfg.human_color if cfg.mode == MODE_AI else None,
-        )

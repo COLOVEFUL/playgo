@@ -74,7 +74,7 @@
 
 ## 核心约束与排错入口
 
-- [对局状态](docs/engineering/game-state.md)　`main.create_app` 注入实例资源，`AppState` 持有活动会话，`sessions.py` 协调交接。换局先核对 `session.revision`、校验目标并保存，再取消旧 AI。禁止回落到旧服务换局。异步回复核对会话与回合，点目还须处于 `scoring`。
+- [对局状态](docs/engineering/game-state.md)　`main.create_app` 注入实例资源，`application.AppState` 聚合资源，`sessions.SessionCoordinator` 独占活动棋与版本。`api/` 只转接命令，对局写请求须带当前 `revision`。`game.py` 和 `rules.py` 不导入框架、存储或引擎。换局先核对 `session.revision`、校验目标并保存，再取消旧 AI。禁止回落到旧服务换局。异步回复核对会话与回合，点目还须处于 `scoring`。
 - [恢复与并发](docs/engineering/game-state.md#恢复与并发)　正式棋仅存一份恢复记录，重启后保持暂停。最近两盘试下独立保存，不覆盖正式棋、不写 SGF。`/api/game/resume` 用于退出点目，回到棋局画面不能调用它。
 - [棋谱与复盘](docs/engineering/record-compatibility.md)　普通新局限 9、13、19 路，棋谱与接管支持 2–19 路。接管核对原谱版本与手数，同名换谱从第 0 手打开。预览只读。[终局存谱](docs/engineering/record-compatibility.md#库内文件与导入)待处理时禁止交接，重试不能重复存谱。
 - **棋规与坐标**　`game.py` 管轮次、时钟和点目，`rules.py` 按盘面及下一行棋方判超级劫。左上为 0 点，与停着分开。`point = y * size + x`，y 向下递增。KataGo 列跳 I、行从底部数，SGF 不跳字母。

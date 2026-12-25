@@ -25,7 +25,7 @@ def request_for(*chunks):
 def test_import_preserves_comments_first_mainline_and_current_game(tmp_path, monkeypatch, size):
     monkeypatch.setattr(settings, "RECORDS_DIR", tmp_path)
     app_state = main.AppState()
-    app_state.game = GameSession(GameConfig())
+    app_state.sessions.game = GameSession(GameConfig())
     monkeypatch.setattr(main, "state", app_state)
     raw = (
         rf"(;GM[1]SZ[{size}]KM[6.5]PB[黑\]方]PW[白方]C[评论 ;B[hh\] (不应落子)]"

@@ -21,7 +21,7 @@
 
 ## 选择与回落
 
-[主服务](../../backend/src/playgo/main.py) 的 `POST /api/engines/select` 只允许已安装的 ID。未知或未安装分别报 `engine.bad_package` 和 `engine.package_not_installed`。`GET /api/engines/status` 与引擎 WS 事件提供以下判断依据。
+[引擎接口](../../backend/src/playgo/api/engine.py) 的 `POST /api/engines/select` 只允许已安装的 ID。未知或未安装分别报 `engine.bad_package` 和 `engine.package_not_installed`。`GET /api/engines/status` 与引擎 WS 事件提供以下判断依据。
 
 | 字段 | 应如何解释 |
 | --- | --- |

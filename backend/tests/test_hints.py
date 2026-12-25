@@ -104,7 +104,7 @@ def test_stream_and_live_hint_offer_five_candidates_without_padding(monkeypatch,
         service = HintService()
         result = (await collect(stream(service, mgr)))[-1]
         app_state = main.AppState()
-        app_state.game = GameSession(GameConfig(size=9, komi=6.5))
+        app_state.sessions.game = GameSession(GameConfig(size=9, komi=6.5))
         app_state.engine = mgr
         mgr.analyze = AsyncMock(return_value=ana)
         monkeypatch.setattr(main, "state", app_state)
@@ -127,7 +127,7 @@ def test_previous_hint_is_read_only_and_keeps_the_opening(monkeypatch, gpu, poin
         g = GameSession(
             GameConfig(size=9, komi=0.5, initial_stones=stones, initial_player=WHITE, takeover=True)
         )
-        app_state.game = g
+        app_state.sessions.game = g
         engine = FakeEngine(gpu=gpu)
         ana = analysis(200)
         ana.top_is_pass = True
@@ -183,7 +183,7 @@ def test_previous_hint_drops_replayed_position_with_same_count(monkeypatch):
         app_state = main.AppState()
         monkeypatch.setattr(main, "state", app_state)
         g = GameSession(GameConfig(size=13, komi=6.5))
-        app_state.game = g
+        app_state.sessions.game = g
         g.play(BLACK, 0)
         g.play(WHITE, 1)
 
@@ -208,7 +208,7 @@ def test_move_cancels_previous_hint_before_ai_turn(monkeypatch):
         app_state = main.AppState()
         monkeypatch.setattr(main, "state", app_state)
         game = GameSession(GameConfig(size=9))
-        app_state.game = game
+        app_state.sessions.game = game
         game.play(BLACK, 0)
         engine = FakeEngine()
         engine.behavior = "silent"
@@ -288,7 +288,7 @@ def test_territory_finishes_while_hint_keeps_running(monkeypatch, gpu, size):
         engine = FakeEngine(gpu=gpu)
         engine.behavior = "hang"
         app_state = main.AppState()
-        app_state.game = GameSession(GameConfig(size=size, komi=6.5))
+        app_state.sessions.game = GameSession(GameConfig(size=size, komi=6.5))
         app_state.game.play(BLACK, 1)
         app_state.engine = manager(engine)
         app_state.engine.analyze = AsyncMock(return_value=analysis(120, size=size))
@@ -508,10 +508,10 @@ def test_game_mutation_terminates_hint_before_handler_returns(monkeypatch, actio
         )
         game.review_version = "a" * 64
         game.play(BLACK, 60)
-        app_state.game = game
+        app_state.sessions.game = game
         app_state.emit_state = Mock()
-        app_state.schedule_ai = Mock()
-        app_state.auto_scoring = AsyncMock()
+        app_state.sessions.schedule_ai = Mock()
+        app_state.sessions.auto_scoring = AsyncMock()
         app_state.engine = manager(engine)
         app_state.engine.pick_move = AsyncMock(return_value=(61, analysis(160)))
         monkeypatch.setattr(main, "state", app_state)
@@ -534,9 +534,9 @@ def test_game_mutation_terminates_hint_before_handler_returns(monkeypatch, actio
             case "move":
                 await main.play_move(main.MoveReq(point=61))
             case "pass":
-                await main.pass_move()
+                await main.pass_move(main.GameAction())
             case "undo":
-                await main.undo()
+                await main.undo(main.GameAction())
             case "new":
                 await main.new_game(
                     main.NewGameReq(
@@ -547,11 +547,11 @@ def test_game_mutation_terminates_hint_before_handler_returns(monkeypatch, actio
                     )
                 )
             case "score":
-                await main.request_score()
+                await main.request_score(main.GameAction())
             case "resign":
                 await main.resign(main.ResignReq(color=WHITE, revision=app_state.revision))
             case "ai":
-                await app_state._ai_move()
+                await app_state.sessions.ai_move()
         assert engine.cancelled
         assert await collect(iterator) == []
         assert not app_state.hints._active
@@ -567,7 +567,7 @@ def test_rejected_move_does_not_cancel_valid_hint(monkeypatch):
         app_state = main.AppState()
         game = GameSession(GameConfig())
         game.play(BLACK, 60)
-        app_state.game = game
+        app_state.sessions.game = game
         app_state.engine = manager(engine)
         monkeypatch.setattr(main, "state", app_state)
         iterator = app_state.hints.stream(

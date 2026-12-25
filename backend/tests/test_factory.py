@@ -123,3 +123,92 @@ def test_two_apps_byoyomi_and_restart(tmp_path):
         b.shutdown.assert_awaited_once()
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+def test_all_game_writes_check_seen_revision(tmp_path):
+    async def run():
+        app = main.create_app(records=tmp_path, engine=engine())
+        async with running(app):
+            await call(app, "game/new", {"size": 9, "time_preset": "free"})
+            snap = await call(app)
+            revision = snap["session"]["revision"]
+            stored = (tmp_path / ".unfinished.json").read_bytes()
+            for action, fields in {
+                "move": {"point": 0},
+                "pass": {},
+                "score": {},
+                "resign": {"color": 1},
+                "undo": {},
+                "dead-stones": {"points": []},
+                "resume": {},
+                "confirm-score": {},
+            }.items():
+                schema = app.openapi()
+                request = schema["paths"]["/api/game/" + action]["post"]["requestBody"]
+                assert request["required"]
+                ref = request["content"]["application/json"]["schema"]["$ref"].split("/")[-1]
+                model = schema["components"]["schemas"][ref]
+                assert "revision" in model["required"]
+                assert model["properties"]["revision"]["type"] == "string"
+                for version in ({}, {"revision": None}, {"revision": "stale"}):
+                    error = await call(app, "game/" + action, fields | version, 409)
+                    assert error["detail"]["code"] == "game.stale"
+                    assert (await call(app))["session"]["revision"] == revision
+                    assert (tmp_path / ".unfinished.json").read_bytes() == stored
+            await call(app, "game/move", {"point": 0, "revision": revision})
+            await call(app, "game/pass", {"revision": revision}, 409)
+            assert len((await call(app))["game"]["moves"]) == 1
+
+    asyncio.run(run())
+
+
+def test_second_ai_turn_crosses_byoyomi_during_hint_cleanup(tmp_path):
+    async def run():
+        clock = [100.0]
+        mgr = engine()
+        mgr.status = lambda: {"available": True, "human_sl": {"installed": False}}
+
+        async def pick(moves, *args, **kwargs):
+            if len(moves) == 1:
+                clock[0] += 299.9
+                return 1, None
+            assert len(moves) == 3
+            return 3, None
+
+        mgr.pick_move = AsyncMock(side_effect=pick)
+        app = main.create_app(records=tmp_path, engine=mgr, clock=lambda: clock[0])
+        async with running(app):
+            await call(
+                app,
+                "game/new",
+                {"size": 9, "time_preset": "blitz", "mode": "ai", "ai_style": "rank"},
+            )
+            state = app.state.playgo
+
+            async def move(point):
+                revision = (await call(app))["session"]["revision"]
+                await call(app, "game/move", {"point": point, "revision": revision})
+
+            await move(0)
+            first = state.sessions.ai_task
+            await first
+            original = state.hints.cancel_stale
+
+            async def advance():
+                state.hints.cancel_stale = original
+                before = state.revision
+                clock[0] += 0.25
+                await state.sessions.tick()
+                assert before != state.revision
+                await original()
+
+            state.hints.cancel_stale = advance
+            await move(2)
+            second = state.sessions.ai_task
+            assert second
+            assert second is not first
+            await second
+            assert mgr.pick_move.await_count == 2
+            assert [m.point for m in state.game.moves] == [0, 1, 2, 3]
+
+    asyncio.run(asyncio.wait_for(run(), 10))

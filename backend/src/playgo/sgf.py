@@ -14,10 +14,13 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, Field
 
 from playgo.errors import RecordError
+from playgo.game_options import result_string  # noqa: F401
 from playgo.rules import BLACK, WHITE, Board, IllegalMove, InitialStones
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from playgo.game import GameSession
 
 _SGF_COL = "abcdefghijklmnopqrs"  # 19 路（SGF 坐标不跳 I，a-s 连续）
 _PROPERTY = re.compile(r"[A-Za-z]+")
@@ -462,18 +465,28 @@ def list_records(records_dir: Path) -> list[dict]:
     return out
 
 
-def result_string(winner: int | None, reason: str, margin: float = 0.0) -> str:
-    """内部结果 → SGF RE 字段。"""
-    if not winner:
-        return "0"  # 和棋（数子完全相等时）
-    who = "B" if winner == BLACK else "W"
-    match reason:
-        case "resign":
-            return f"{who}+R"
-        case "timeout":
-            return f"{who}+T"
-        case "score":
-            m = f"{margin:g}"
-            return f"{who}+{m}"
-        case _:
-            return f"{who}+?"
+def from_session(game: GameSession) -> SgfGame:
+    cfg = game.cfg
+    names = {
+        BLACK: cfg.black_name,
+        WHITE: cfg.white_name,
+    }
+    ai_color = cfg.ai_color()
+    if ai_color:
+        names[ai_color] = f"KataGo ({cfg.difficulty}, {cfg.ai_style})"
+    return SgfGame(
+        size=game.board.size,
+        komi=cfg.komi,
+        black_name=names[BLACK],
+        white_name=names[WHITE],
+        date=datetime.now().strftime("%Y-%m-%d"),
+        result=(game.result or {}).get("sgf_result", "?"),
+        main_time=cfg.time.main_seconds,
+        byo_seconds=cfg.time.byo_seconds,
+        byo_periods=cfg.time.byo_periods,
+        moves=[(m.color, m.point) for m in game.moves],
+        time_left=[m.clock_left for m in game.moves],
+        initial_stones=cfg.initial_stones,
+        initial_player=cfg.initial_player,
+        player_color=cfg.human_color if cfg.mode == "ai" else None,
+    )

@@ -7,6 +7,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from playgo.game_options import BOARD_SIZE, DEFAULT_DIFFICULTY, KOMI, TimeSettings  # noqa: F401
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
 PROJECT_DIR = BASE_DIR.parent  # 仓库根
 PROTOCOL = 2
@@ -33,8 +35,6 @@ HOST = "127.0.0.1"
 PORT = 8900
 
 BOARD_SIZES = (9, 13, 19)  # 新对局可选路数；导入棋谱和试下仍沿用原谱尺寸
-BOARD_SIZE = 19  # 旧客户端省略 size 时的默认值
-KOMI = 7.5
 
 # 新版独立安装，避免 Windows 正在使用的旧 exe 和 DLL 被覆盖。
 KATAGO_VERSION = "v1.19.0"
@@ -142,29 +142,10 @@ PACKAGES = engine_packages()
 ENGINE_PRIORITY = ("tensorrt", "transformer", "gpu", "cpu")
 
 
-@dataclass(frozen=True)
-class TimeSettings:
-    """主时 + 读秒。默认：主时 30:00，读秒 60s ×3，用尽判负。"""
-
-    main_seconds: int = 1800
-    byo_seconds: int = 60
-    byo_periods: int = 3
-
-    @staticmethod
-    def presets() -> dict[str, TimeSettings]:
-        return {
-            "standard": TimeSettings(),  # 30:00 + 60s×3
-            "blitz": TimeSettings(300, 30, 3),  # 5:00 + 30s×3
-            "long": TimeSettings(3600, 60, 5),  # 60:00 + 60s×5
-            "free": TimeSettings(0, 0, 0),  # 不计时
-        }
-
-
 # ── AI 段级位（Human SL 作为等级参照，离线快速练习提供近似档位） ─────────────
 # rank_* 是人类棋风目标，非中国考段认证；高段原始策略可能达不到目标棋力。
 # 64 visits 仅让主网络判断何时停一手；落点始终按完整 humanPolicy 原概率采样，
 # 不截取搜索候选、不改变温度、不混入主网络最优点，避免无依据改变等级。
-DEFAULT_DIFFICULTY = "10k"
 DIFFICULTY_PRESETS: dict[str, dict] = {
     rank: {"pick": "human", "profile": f"rank_{rank}", "visits": 64, "cpu_visits": 64}
     for rank in ("20k", "15k", "10k", "5k", "1k", "1d", "3d", "5d", "7d", "9d")
