@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -486,6 +488,159 @@ def analysis_accuracy(ctx, url):
     print("通过：未分析、换手清空、盘面贴目与半目终局")
 
 
+def protected_game(ctx, url, folder):
+    state = ctx.request.get(url + "/api/state").json()
+    game = state["game"]
+    saved = json.loads((folder / ".unfinished.json").read_bytes())
+    assert saved["id"] == game["id"]
+    return state["session"]["revision"], game["moves"], saved
+
+
+def assert_game_preserved(before, after):
+    """正式局仍在主时中。允许周期保存，只允许走时一方按实际间隔扣时。"""
+    assert before[:2] == after[:2]
+    old, new = copy.deepcopy(before[2]), copy.deepcopy(after[2])
+    if old == new:
+        return
+    elapsed = (
+        datetime.fromisoformat(new.pop("saved_at")) - datetime.fromisoformat(old.pop("saved_at"))
+    ).total_seconds()
+    assert elapsed >= 0
+    index = old["turn"] - 1
+    assert old["status"] == "playing"
+    assert not old["clocks"][index]["in_byo"]
+    used = old["clocks"][index].pop("main") - new["clocks"][index].pop("main")
+    assert used >= 0
+    assert abs(used - elapsed) < 0.25
+    assert old == new
+
+
+def open_quick_record(ctx, url):
+    def stream(route):
+        n = int(parse_qs(urlsplit(route.request.url).query)["moves"][0])
+        hint = {
+            "move_count": n,
+            "to_play": 2 if n else 1,
+            "winrate_black": 0.5,
+            "score_lead_black": 0,
+            "visits": 80,
+            "budget_visits": 100000,
+            "ai_visits": 160,
+            "thinking": False,
+            "recommend_pass": False,
+            "moves": [{"point": 0, "order": 0, "winrate_black": 0.6, "score_lead_black": 3}],
+        }
+        route.fulfill(content_type="application/x-ndjson", body=(json.dumps(hint) + "\n") * 2)
+
+    page = ctx.new_page()
+    page.route("**/api/review/hint/stream*", stream)
+    page.route(
+        "**/api/review/analyze", lambda r: r.fulfill(json={"ok": True, "status": "paused"})
+    )
+    menu(page, url)
+    page.click("#card-records")
+    page.click('[data-f="quick.sgf"]')
+    page.click("#rv-home")
+    expect(page.locator("#rv-label")).to_have_text("0 / 1")
+    return page
+
+
+def request_quick(page, n, version, status=200):
+    with page.expect_response(re.compile(r"/api/review/hint\?")) as reply:
+        page.click("#rv-hint")
+    assert reply.value.status == status
+    assert parse_qs(urlsplit(reply.value.url).query) == {
+        "file": ["quick.sgf"],
+        "moves": [str(n)],
+        "record_version": [version],
+    }
+    data = reply.value.json()
+    if status == 200:
+        assert data["record_version"] == version
+    else:
+        assert data["detail"]["code"] == "record.stale"
+
+
+def check_old_review(page, row, version):
+    request_quick(page, 1, version, 409)
+    notice = page.locator("#rv-quick-notice")
+    expect(notice).to_be_visible()
+    expect(notice).to_contain_text("重新打开棋谱")
+    for language in ("zh", "en"):
+        if language == "en":
+            page.click("#nav-lang")
+            expect(notice).to_contain_text("Reopen")
+        expect(page.locator("#rv-label")).to_have_text("0 / 1")
+        expect(row).to_contain_text("D6")
+        expect(row).to_have_attribute("data-grade", "")
+        for cell in (".hint-rate", ".hint-grade", ".hint-delta"):
+            expect(row.locator(cell)).to_have_text("—")
+    page.click("#nav-lang")
+    page.click("#rv-next")
+    expect(page.locator("#rv-label")).to_have_text("1 / 1")
+    expect(row).to_be_hidden()
+
+
+def quick_hint_versions(ctx, url, folder):
+    """同一临时服务打开两版棋谱。快搜经过真实 HTTP，固定主推荐与独立补算的数值。"""
+    from playgo import main, settings  # noqa: PLC0415
+    from playgo.katago import Analysis, KataGoEngine  # noqa: PLC0415
+
+    assert folder == settings.RECORDS_DIR
+    path = folder / "quick.sgf"
+    calls = []
+
+    async def analyze(moves, **kwargs):
+        point = moves[0][1] if moves else None
+        calls.append(point)
+        return Analysis(kwargs["to_move"], {30: 0.71, 40: 0.42, None: 0.53}[point], 2, [0.0] * 81)
+
+    first, second = b"(;SZ[9]KM[6.5];B[dd])", b"(;SZ[9]KM[6.5];B[ee])"
+    va, vb = (hashlib.sha256(raw).hexdigest() for raw in (first, second))
+    before = protected_game(ctx, url, folder)
+    pkg = settings.PACKAGES["cpu"]
+    engine = KataGoEngine(pkg.exe, pkg.model, pkg.backend)
+    engine.ready = True
+    with (
+        patch.object(main.state.engine, "engine", engine),
+        patch.object(engine, "analyze", analyze),
+    ):
+        path.write_bytes(first)
+        ctx.request.get(url + "/api/records?meta=true&refresh=true")
+        a = open_quick_record(ctx, url)
+        request_quick(a, 1, va)
+        old_row = a.locator(".review-live .played-row")
+        expect(old_row).to_contain_text("D6")
+        expect(old_row).to_contain_text("71.0%")
+        expect(old_row).to_have_attribute("data-grade", "slow")
+        a.click("#rv-hint")
+        assert path.read_bytes() == first
+        path.write_bytes(second)
+        b = open_quick_record(ctx, url)
+        request_quick(b, 1, vb)
+        new_row = b.locator(".review-live .played-row")
+        expect(new_row).to_contain_text("E5")
+        expect(new_row).to_contain_text("42.0%")
+        expect(new_row).to_have_attribute("data-grade", "bad")
+
+        check_old_review(a, old_row, va)
+        expect(new_row).to_contain_text("42.0%")
+        a.close()
+        b.close()
+
+        # 新页面没有第 0 手的历史，谱尾只需一次 N−1 补算。
+        last = open_quick_record(ctx, url)
+        last.click("#rv-next")
+        request_quick(last, 0, vb)
+        expect(last.locator(".review-live .previous-row .hint-delta")).to_have_text("−3.0")
+        expect(last.locator(".review-live .played-row")).to_be_hidden()
+        last.close()
+        assert calls == [30, 40, None]
+        assert path.read_bytes() == second
+        assert_game_preserved(before, protected_game(ctx, url, folder))
+    print("通过：原谱快搜双页换谱、两处补算、双语拒收、回放和后台棋保护")
+
+
 def practice_cache(record, total, picks, *, rates=None, model="test", size=9):
     version = hashlib.sha256(record.read_bytes()).hexdigest()
     positions = [
@@ -516,6 +671,111 @@ def practice_cache(record, total, picks, *, rates=None, model="test", size=9):
         encoding="utf-8",
     )
     return cache
+
+
+def quick_hint_priority(ctx, url, folder):
+    """让整谱分别在推荐首报之前、补算等待中到达，核对两栏使用相同的一选。"""
+    record = folder / "priority.sgf"
+    record.write_bytes(b"(;SZ[9]KM[6.5];B[dd];W[ee])")
+    version = hashlib.sha256(record.read_bytes()).hexdigest()
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    full = {
+        "file": record.name,
+        "record_version": version,
+        "visits": 160,
+        "model": "test",
+        "backend": "eigen",
+        "pick_version": 2,
+        "perspective": "black",
+        "positions": [
+            {
+                "n": n,
+                "winrate_black": rate,
+                "score_lead_black": 1,
+                "ownership": [0] * 81,
+                "best": {"point": 30, "winrate_black": 0.82, "score_lead_black": 6}
+                if n == 0
+                else None,
+            }
+            for n, rate in enumerate([0.81, 0.50, 0.46])
+        ],
+    }
+    sockets = []
+
+    def remember_socket(ws):
+        sockets.append(ws)
+
+    for before_first in (True, False):
+        page = ctx.new_page()
+        page.route_web_socket("**/ws", remember_socket)
+        page.route(
+            "**/api/review/analyze", lambda r: r.fulfill(json={"ok": True, "status": "paused"})
+        )
+        menu(page, url)
+        page.click("#card-records")
+        page.click('[data-f="priority.sgf"]')
+        page.click("#rv-home")
+        page.click("#rv-next")
+        expect(page.locator("#rv-label")).to_have_text("1 / 2")
+        # 固定两道闸门。N+1 命中候选，只有 N−1 可能需要补算。
+        page.evaluate(
+            r"""version => {
+          const original = window.fetch;
+          window.queries = [];
+          window.fetch = (path, init) => {
+            const report = {move_count:1, to_play:2, winrate_black:.5, score_lead_black:0,
+              visits:80, budget_visits:100000, ai_visits:160, thinking:false, recommend_pass:false,
+              moves:[{point:40, order:0, winrate_black:.46, score_lead_black:1}]};
+            if (path.startsWith('/api/review/hint/stream?')) {
+              return new Promise(ok => window.firstReport = () =>
+                ok(new Response(JSON.stringify(report)+'\n')));
+            }
+            if (path.startsWith('/api/review/hint?')) {
+              window.queries.push(new URL(path, location.href).searchParams.get('moves'));
+              return new Promise(ok => window.finishQuick = () =>
+                ok(Response.json({...report, record_version:version, move_count:0, to_play:1,
+                  winrate_black:.17, moves:[{...report.moves[0],point:0}]})));
+            }
+            return original(path, init);
+          };
+        }""",
+            version,
+        )
+        page.click("#rv-hint")
+        page.wait_for_function("() => !!window.firstReport")
+        if not before_first:
+            page.evaluate("firstReport()")
+            page.wait_for_function("() => !!window.finishQuick")
+        sockets[-1].send(
+            json.dumps(
+                {
+                    "type": "review_status",
+                    "file": record.name,
+                    "record_version": version,
+                    "status": "running",
+                    "progress": 3,
+                    "total": 3,
+                    "analysis": full,
+                }
+            )
+        )
+        expect(page.locator("#rv-analysis-status")).to_contain_text("已分析 2/2 手")
+        if before_first:
+            page.evaluate("firstReport()")
+        else:
+            expect(page.locator(".review-live .previous-row .hint-grade")).to_have_text("一选")
+            page.evaluate("finishQuick()")
+        expect(page.locator(".review-live .hint-row:visible")).to_have_count(1)
+        page.evaluate(
+            "() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))"
+        )
+        assert page.evaluate("window.queries") == ([] if before_first else ["0"])
+        expect(page.locator(".review-live .previous-row .hint-delta")).to_have_text("−31.0")
+        expect(page.locator(".review-live .previous-row .hint-grade")).to_have_text("一选")
+        expect(page.locator("#rv-moveinfo .hint-grade")).to_have_text("一选")
+        expect(page.locator("#rv-moveinfo .rv-change")).to_contain_text("−31.0")
+        page.close()
+    print("通过：订阅中整谱一选优先于尚未发起或迟到的上一手补算")
 
 
 def review_curve_layout(ctx, url, folder):
@@ -791,7 +1051,8 @@ def practice_review(ctx, url, folder):
     cache = practice_cache(
         record, 2, {2: {"point": 0, "winrate_black": 0.3, "score_lead_black": -8}}
     )
-    files = (record, cache, folder / ".unfinished.json")
+    game = protected_game(ctx, url, folder)
+    files = (record, cache)
     before = [p.read_bytes() for p in files]
     page = ctx.new_page()
     menu(page, url)
@@ -850,6 +1111,7 @@ def practice_review(ctx, url, folder):
     page.click("header [data-scale=reset]")
     assert board_box(page, "#rv-canvas") == before_box
     assert [p.read_bytes() for p in files] == before
+    assert_game_preserved(game, protected_game(ctx, url, folder))
     with page.expect_response("**/api/records/cursor") as cursor:
         page.click("#rv-back")
     assert cursor.value.json()["ok"]
@@ -1211,6 +1473,8 @@ def main():
                 board_size(ctx, url)
                 save_retry(page, folder)
                 analysis_accuracy(ctx, url)
+                quick_hint_versions(ctx, url, folder)
+                quick_hint_priority(ctx, url, folder)
                 practice_review(ctx, url, folder)
                 practice_order(ctx, url, folder)
                 review_curve_layout(ctx, url, folder)

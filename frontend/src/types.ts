@@ -107,6 +107,11 @@ export interface HintPosition {
   moves: HintMove[];
 }
 
+/** 仅原谱单次快搜带内容版本，推荐流与对局接口不使用此类型。 */
+export interface ReviewQuickHint extends HintPosition {
+  record_version: string;
+}
+
 export interface HintData extends HintPosition {
   retained?: boolean;
   visits: number;
@@ -122,7 +127,7 @@ export interface PositionHints extends HintData {
   previous?: {
     color: number;
     point: number | null;
-    before: HintPosition | ReviewPosition | "pending" | "failed" | "legacy";
+    before: HintPosition | ReviewPosition | "pending" | "failed" | "legacy" | "stale";
   };
 }
 

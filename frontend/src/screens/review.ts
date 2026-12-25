@@ -1,7 +1,8 @@
 /** 复盘页：棋谱回放 + 胜率曲线 + AI 逐手分析 + 形势回看 + AI 推荐/接管试下。 */
 
 import { api, ApiError, onWs } from "../api";
-import { carryReviewHints, streamPositionHints } from "../hint-history";
+import { carryReviewHints, preferReviewBasis, streamPositionHints } from "../hint-history";
+import { reviewQuickHint } from "../review-quick";
 import { HintPanel } from "../hint-panel";
 import { lossText, rateText, winrateChange } from "../hint-style";
 import { assessMove, topPick } from "../move-grade";
@@ -13,7 +14,7 @@ import { Practice } from "../practice";
 import { analysisSource } from "../model-label";
 import { icon } from "../icons";
 import { errPayloadText, errText, t } from "../i18n";
-import type { GameReply, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, ReviewStatus, WsEvent } from "../types";
+import type { GameReply, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, ReviewQuickHint, ReviewStatus, WsEvent } from "../types";
 import { beforeLastStone, coordName, escapeHtml, showScreen, toast } from "../main";
 import { acceptGame, protect } from "../session";
 import { bindRecordImport } from "../record-import";
@@ -39,7 +40,8 @@ function drawBowl(): void {
 let liveOwnership: number[] | null = null; // 整谱还没算到当前手时，使用实时推荐的归属
 let hintToggle = false;
 let hintData: PositionHints | null = null; // 当前局面（= curIdx）的复盘推荐
-let postMove: HintPosition | "failed" | null = null;
+let postMove: ReviewQuickHint | "failed" | null = null;
+let quickStale = false;
 let hintRequest = 0;
 let hintAbort: AbortController | null = null;
 let loadRequest = 0;
@@ -113,6 +115,7 @@ export function initReview(): void {
         <button class="btn" id="rv-import" aria-label="${t("rec.import")}" data-record-import title="${t("rec.import_tip")}">${icon("import")}<span>${t("rec.import")}</span></button>
         <input id="rv-import-file" type="file" hidden>
       </div>
+      <div id="rv-quick-notice" role="status" hidden>${t("hint.previous_stale")}</div>
       <div class="review-quiet">
         <canvas class="bowl" id="rv-bowl" width="420" height="420" aria-hidden="true"></canvas>
         <button class="btn" id="rv-open">${icon("hint")}${t("review.open")}</button>
@@ -454,6 +457,7 @@ async function load(file: string, moves = 0, version?: string): Promise<void> {
   eta = null;
   const request = ++loadRequest;
   loading = true;
+  quickStale = false;
   panel.update(null);
   hintAbort?.abort();
   reviewRunning = false;
@@ -546,7 +550,8 @@ function playedMove(hint: HintPosition): PlayedMove | undefined {
   if (!next) return;
   // 与推荐重合时共用同一次搜索。其他情况只取实战落子后的局面，不能拿当前根胜率代替。
   const match = next.color === hint.to_play ? hint.moves.find(m => m.point === next.point) : undefined;
-  const quick = postMove && postMove !== "failed" && postMove.move_count === n ? postMove : null;
+  const quick = postMove && postMove !== "failed" && postMove.move_count === n
+    && postMove.record_version === detail?.record_version ? postMove : null;
   const pass = next.color === hint.to_play && next.point === null
     && hint.pass_winrate_black != null && hint.pass_score_lead_black != null
     ? { winrate_black: hint.pass_winrate_black, score_lead_black: hint.pass_score_lead_black } : null;
@@ -567,23 +572,23 @@ async function fetchHint(): Promise<void> {
   hintAbort?.abort();
   const controller = new AbortController();
   hintAbort = controller;
-  const file = detail.file;
+  const source = detail;
   const moves = curIdx;
   const request = ++hintRequest;
   const isCurrent = () => !controller.signal.aborted && request === hintRequest && hintToggle && !loading
-    && detail?.file === file && curIdx === moves;
+    && detail?.file === source.file && detail.record_version === source.record_version && curIdx === moves;
   postMove = null;
   let pending: Promise<void> | undefined;
   // 整谱还没算到且实战点不在候选中时，每次导航最多补一次快搜，不阻塞推荐流。
   const evaluateNext = async () => {
     try {
-      const data = await api<HintPosition>(
-        `/api/review/hint?file=${encodeURIComponent(file)}&moves=${moves + 1}`, undefined, controller.signal,
-      );
-      if (!isCurrent() || data.move_count !== moves + 1) return;
-      postMove = data;
-    } catch {
+      const toPlay = 3 - source.moves[moves].color;
+      const data = await reviewQuickHint(source, moves + 1, toPlay, controller.signal);
       if (!isCurrent()) return;
+      postMove = data;
+    } catch (e) {
+      if (!isCurrent()) return;
+      if (e instanceof ApiError && e.code === "record.stale") quickStale = true;
       postMove = "failed";
     }
     render();
@@ -591,15 +596,16 @@ async function fetchHint(): Promise<void> {
   hintStatus = "loading";
   render();
   try {
-    await streamPositionHints({ ...detail, analysis }, moves, controller.signal, (h) => {
+    await streamPositionHints(source, moves, controller.signal, (h) => {
       // 响应到达时已导航离开该局面 → 丢弃
       if (!isCurrent() || h.move_count !== moves) return false;
       hintStatus = null;
       hintData = h;
+      if (h.previous?.before === "stale") quickStale = true;
       if (!pending && playedMove(h)?.winrate_black === null) pending = evaluateNext();
       if (h.ownership?.length === board.size * board.size) liveOwnership = h.ownership;
       render();
-    });
+    }, () => analysis);
   } catch (e) {
     if (!isCurrent()) return;
     hintStatus = "error";
@@ -658,6 +664,7 @@ async function doTakeover(point?: number): Promise<void> {
 
 function render(): void {
   if (!detail) return;
+  document.getElementById("rv-quick-notice")!.hidden = !hintToggle || !quickStale;
   document.getElementById("rv-keys")!.hidden = false;
   practice.update(detail, analysis, curIdx);
   if (!hintToggle) drawBowl();
@@ -679,6 +686,7 @@ function render(): void {
   const current = hintToggle && hintData?.move_count === curIdx
     ? { ...hintData, played: playedMove(hintData) } : null;
   const prior = analysis?.positions[curIdx - 1];
+  if (current?.previous) current.previous = preferReviewBasis(detail, curIdx, current.previous, analysis);
   if (prior && current?.previous && typeof current.previous.before === "string"
     && (curIdx < 2 || detail.moves[curIdx - 2].color !== current.previous.color)) {
     current.previous = { ...current.previous, before: prior };
@@ -710,7 +718,7 @@ function renderMoveInfo(hint: PositionHints | null): void {
     return;
   }
   if (!before || typeof before === "string" || !after) {
-    const key = before === "failed" ? "hint.previous_failed"
+    const key = before === "failed" || before === "stale" ? "hint.previous_failed"
       : analysis || hint ? "rv.position_pending" : "rv.not_analyzed";
     info.innerHTML = `${heading}<span style="color:var(--ink-dim)">${t(key)}</span>`;
     return;

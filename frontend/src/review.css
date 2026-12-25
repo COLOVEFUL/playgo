@@ -15,6 +15,7 @@
 .with-hints .review-quiet { display:none }
 #rv-meta b { display:block; margin-top:3px; color:var(--jade) }
 #rv-meta { padding-top:8px }
+#rv-quick-notice { font-size:13px; line-height:1.4; color:var(--ink); font-weight:600 }
 #rv-moveinfo { font-size:13px; line-height:1.5 }
 .rv-hand h3 { font-size:15px; margin:0 auto 0 0 }
 #rv-moveinfo h3 small { display:inline-block; font-weight:450; font-size:12px; color:var(--ink-dim); margin-left:6px }

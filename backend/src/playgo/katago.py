@@ -632,6 +632,10 @@ class EngineManager:
         """同步禁止再次启动，让正在等待模型就绪的进程尽快交回控制权。"""
         self._closing.set()
 
+    def is_current(self, engine: KataGoEngine) -> bool:
+        """异步查询返回时，拒绝已关停或被替换的实例。"""
+        return self.engine is engine and not self._closing.is_set() and engine.ready
+
     def _check_running(self) -> None:
         if self._closing.is_set():
             raise EngineError(code="engine.exited")

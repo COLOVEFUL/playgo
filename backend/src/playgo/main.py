@@ -14,7 +14,15 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -44,6 +52,7 @@ from playgo.review_cache import (
     valid_position,
     write_complete,
 )
+from playgo.review_quick import ReviewQuickCache
 from playgo.rules import BLACK, EMPTY, WHITE, IllegalMove, opponent
 from playgo.sgf import SgfGame, parse_sgf, save_record
 from playgo.trials import TrialStore
@@ -52,6 +61,8 @@ from playgo.variations import variation_stream
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
     from pathlib import Path
+
+    from playgo.katago import KataGoEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("playgo.main")
@@ -95,8 +106,7 @@ class AppState:
         # 缓存键为完整着法序列（悔棋重下同手数也会失效），值为分析结果
         self._hint_cache: tuple[tuple[tuple[int, int | None], ...], Analysis] | None = None
         self._terr_cache: tuple[tuple[tuple[int, int | None], ...], Analysis] | None = None
-        # 同一引擎的复盘快搜按 (file, 手数) 复用，切换或升级引擎时清空。
-        self._review_hint_cache: dict[tuple[str, int], dict] = {}
+        self._review_hint_cache = ReviewQuickCache()
         self.review_jobs: dict[str, dict] = {}  # file -> {progress, done, ...}
         self.review_lock = asyncio.Lock()
         # 登记和替换只互斥同一谱。后台搜索本身仍由 review_lock 串行化。
@@ -976,17 +986,27 @@ def _record_key(path: Path) -> str:
     return path.relative_to(settings.RECORDS_DIR.resolve()).as_posix()
 
 
-def _load_record(file_path: str) -> tuple[SgfGame, Path, str]:
+def _read_record(file_path: str) -> tuple[bytes, Path, str]:
     f = _record_path(file_path)
     try:
         raw = f.read_bytes()
-        return parse_sgf(raw), f, hashlib.sha256(raw).hexdigest()
     except OSError as exc:
         raise HTTPException(404, err_detail("record.not_found")) from exc
+    return raw, f, hashlib.sha256(raw).hexdigest()
+
+
+def _parse_record(raw: bytes) -> SgfGame:
+    try:
+        return parse_sgf(raw)
     except RecordError as exc:
         raise HTTPException(400, err_detail(exc.code, exc.params)) from exc
     except (ValueError, LookupError) as exc:
         raise HTTPException(400, err_detail("record.invalid_sgf")) from exc
+
+
+def _load_record(file_path: str) -> tuple[SgfGame, Path, str]:
+    raw, path, version = _read_record(file_path)
+    return _parse_record(raw), path, version
 
 
 @app.get("/api/records/{file_path:path}")
@@ -1041,35 +1061,55 @@ async def review_hint_stream(file: str, moves: int) -> StreamingResponse:
     )
 
 
-@app.get("/api/review/hint")
-async def review_hint(file: str, moves: int) -> dict:
-    """复盘推荐：对棋谱第 moves 手后的局面实时分析（无需整谱深度复盘）。
+def _check_quick_source(file: str, path: Path, version: str) -> None:
+    # 同一份字节已解析过。仅在内容变化时重验新谱，区分损坏与正常换谱。
+    raw, current, digest = _read_record(file)
+    if current != path or digest != version:
+        _parse_record(raw)
+        raise HTTPException(409, err_detail("record.stale"))
 
-    供玩家逐手对照"我下的"与"AI 认为的正着"；响应结构同 /api/game/hint。
-    棋谱不可变，同一引擎按 (file, moves) 复用快搜结果。
-    """
-    sgf, _, _ = _load_record(file)
-    n = max(0, min(moves, len(sgf.moves)))
-    cached = state._review_hint_cache.get((file, n))
-    if cached:
-        return cached
-    hist = list(sgf.moves[:n])
-    to_move = opponent(hist[-1][0]) if hist else sgf.initial_player
+
+def _quick_visits(manager: EngineManager, engine: KataGoEngine) -> int:
+    if state.exit_task is not None:
+        raise HTTPException(503, err_detail("app.exiting"))
+    if manager is not state.engine or not manager.is_current(engine):
+        raise HTTPException(503, err_detail("engine.exited"))
+    return settings.HINT_VISITS if engine.is_gpu else settings.HINT_VISITS_CPU
+
+
+@app.get("/api/review/hint")
+async def review_hint(file: str, moves: int, record_version: str, response: Response) -> dict:
+    """原谱前缀的单次补算。文件版本取自打开详情时读取的原始字节。"""
+    sgf, path, version = await asyncio.to_thread(_load_record, file)
+    if version != record_version or not 0 <= moves <= len(sgf.moves):
+        raise HTTPException(409, err_detail("record.stale"))
+    cache = state._review_hint_cache
+    manager = state.engine
     try:
-        engine = await state.engine.ensure_started()
-        v = settings.HINT_VISITS if engine.is_gpu else settings.HINT_VISITS_CPU
-        ana = await state.engine.analyze(
-            hist,
-            to_move=to_move,
-            max_visits=v,
-            size=sgf.size,
-            komi=sgf.komi,
-            initial_stones=sgf.initial_stones,
-        )
+        engine = await manager.ensure_started()
+        visits = _quick_visits(manager, engine)
+        key = (path, version, moves, visits)
+        data = cache.get(engine, key)
+        if data is None:
+            hist = list(sgf.moves[:moves])
+            to_move = opponent(hist[-1][0]) if hist else sgf.initial_player
+            ana = await manager.analyze(
+                hist,
+                to_move=to_move,
+                max_visits=visits,
+                size=sgf.size,
+                komi=sgf.komi,
+                initial_stones=sgf.initial_stones,
+            )
+            data = _hint_data(ana, to_move, moves) | {"record_version": version}
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
-    data = _hint_data(ana, to_move, n)
-    state._review_hint_cache[(file, n)] = data
+    # 即使命中缓存，等待引擎就绪期间也可能换谱。终检之后直到发布不再让出执行权。
+    await asyncio.to_thread(_check_quick_source, file, path, version)
+    if _quick_visits(manager, engine) != visits:
+        raise HTTPException(503, err_detail("engine.exited"))
+    cache.remember(engine, key, data)
+    response.headers["Cache-Control"] = "no-store"
     return data
 
 

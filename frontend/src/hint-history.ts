@@ -1,6 +1,7 @@
 /** 推荐行和上一手共用本次搜索的根胜率，只补算缺失的落子前局面。 */
-import { api, onWs, streamHint } from "./api";
-import type { GameState, HintData, HintPosition, PositionHints, RecordDetail, SessionView } from "./types";
+import { api, ApiError, onWs, streamHint } from "./api";
+import { reviewQuickHint } from "./review-quick";
+import type { GameState, HintData, HintPosition, PositionHints, RecordDetail, ReviewAnalysis, SessionView } from "./types";
 
 type Source = GameState | RecordDetail;
 type Previous = NonNullable<PositionHints["previous"]>;
@@ -33,7 +34,8 @@ function depth(position: HintPosition): number {
 /** 接管时保留原谱已显示的评价依据，点击一选试下后仍能认出当时的一选。 */
 export function carryReviewHints(record: RecordDetail, trial: GameState): void {
   const start = trial.review_source;
-  if (!start || start.file !== record.file || trial.size !== record.size || trial.komi !== record.komi
+  if (!start || start.file !== record.file || !record.record_version || start.version !== record.record_version
+    || trial.size !== record.size || trial.komi !== record.komi
     || start.moves > trial.moves.length || start.moves > record.moves.length) return;
   if (trial.moves.slice(0, start.moves).some((m, i) =>
     m.color !== record.moves[i].color || m.point !== record.moves[i].point)) return;
@@ -44,8 +46,24 @@ export function carryReviewHints(record: RecordDetail, trial: GameState): void {
   }
 }
 
+/** 已接纳的实时推荐优先，其次为当前整谱的完整一选，最后才用单次快搜。 */
+export function preferReviewBasis(
+  record: RecordDetail, count: number, previous: Previous, analysis: ReviewAnalysis | null,
+): Previous {
+  const before = previous.before;
+  if (typeof before !== "string" && "move_count" in before && !("record_version" in before)) return previous;
+  if (!analysis || (analysis.file && analysis.file !== record.file)
+    || (analysis.record_version && analysis.record_version !== record.record_version)
+    || (count > 1 && record.moves[count - 2].color === previous.color)) return previous;
+  const prior = analysis.positions[count - 1];
+  if (prior?.n !== count - 1 || !prior.best || !Number.isFinite(prior.best.score_lead_black)
+    || !Number.isFinite(prior.best.winrate_black)) return previous;
+  return { ...previous, before: prior };
+}
+
 export async function streamPositionHints(
   source: Source, count: number, signal: AbortSignal, update: (hint: PositionHints) => boolean | void,
+  currentAnalysis: () => ReviewAnalysis | null = () => "file" in source ? source.analysis : null,
 ): Promise<void> {
   const file = "file" in source ? encodeURIComponent(source.file) : null;
   const path = file === null ? "/api/game/hint/stream"
@@ -54,15 +72,13 @@ export async function streamPositionHints(
   const last = source.moves[count - 1];
   const priorKey = last ? prefixKey(source, count - 1) : "";
   const cached = recent.get(priorKey);
-  // 整谱已经给出一选的两项估计时，复用它，避免用额外的低预算快搜替换深度复盘。
-  const prior = "file" in source && (count < 2 || source.moves[count - 2].color !== last?.color)
-    ? source.analysis?.positions[count - 1] : undefined;
   let previous: Previous | undefined = last && {
     color: last.color, point: last.point,
-    before: cached?.to_play === last.color ? cached
-      : prior?.n === count - 1 && prior.best?.score_lead_black != null && prior.best.winrate_black != null
-        ? prior : "pending",
+    before: cached?.to_play === last.color ? cached : "pending",
   };
+  function latestBasis(value: Previous): Previous {
+    return "file" in source ? preferReviewBasis(source, count, value, currentAnalysis()) : value;
+  }
   let latest: HintData;
   let pending: Promise<void> | undefined;
 
@@ -75,24 +91,29 @@ export async function streamPositionHints(
   }
 
   async function evaluatePrevious(): Promise<void> {
-    const url = file === null ? "/api/game/hint?previous=true"
-      : `/api/review/hint?file=${file}&moves=${count - 1}`;
     let before: Previous["before"] = "failed";
     try {
-      const result = await api<HintPosition | null>(url, undefined, signal);
+      const result = "file" in source
+        ? await reviewQuickHint(source, count - 1, last.color, signal)
+        : await api<HintPosition | null>("/api/game/hint?previous=true", undefined, signal);
       if (signal.aborted) return;
       if (result?.move_count === count - 1 && result.to_play === last.color) {
         before = result;
-        remember(priorKey, result);
       } else if (file === null && result?.move_count === count) {
         // 旧版对局服务会忽略 previous 参数，不能把当前候选当成上一手的评价依据。
         before = "legacy";
       }
-    } catch {
+    } catch (e) {
       if (signal.aborted) return;
+      if (e instanceof ApiError && e.code === "record.stale") before = "stale";
     }
-    previous = { color: last.color, point: last.point, before };
-    update({ ...latest, previous });
+    // HTTP 等待期间，整谱可能已经通过 WS 补齐前一局面。
+    previous = latestBasis({ color: last.color, point: last.point, before });
+    // 页面确认仍在当前请求后，补算才能成为后续评价或试下的依据。
+    if (update({ ...latest, previous }) !== false && !signal.aborted
+      && typeof before !== "string" && previous.before === before) {
+      remember(priorKey, before);
+    }
   }
 
   // 先送出首报。每个局面仅在缺少上一手报告时发一次快搜，与实时推荐一同取消。
@@ -103,6 +124,7 @@ export async function streamPositionHints(
     // 重新开启时根估值、候选和归属取自相同的深报告。
     const report = selected && selected.to_play === hint.to_play && depth(selected) > depth(hint)
       ? { ...selected as HintData, retained: true } : hint;
+    if (previous) previous = latestBasis(previous);
     // 例如当前形势有更高访问量时，未显示的浅报不能成为下一手的评价依据。
     if (update({ ...report, previous }) === false || signal.aborted) return;
     latest = report;

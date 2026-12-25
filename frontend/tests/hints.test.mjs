@@ -96,6 +96,7 @@ test("白方总分已含贴目，半目胜差保留原始目数", () => {
 const { winrateChange, hintBackground } = await vite.ssrLoadModule("/src/hint-style.ts");
 const { assessMove, topPick } = await vite.ssrLoadModule("/src/move-grade.ts");
 const { carryReviewHints, streamPositionHints } = await vite.ssrLoadModule("/src/hint-history.ts");
+const { reviewQuickHint } = await vite.ssrLoadModule("/src/review-quick.ts");
 const { defaultAiStyle, difficultyDetails, difficultyLabel, difficultySummary } =
   await vite.ssrLoadModule("/src/difficulty.ts");
 
@@ -367,8 +368,46 @@ test("复用同一前缀的最新推荐，改走后补算一次，旧服务返�
   assert.equal((await hints()).previous.before, "legacy");
 });
 
+test("原谱快搜只接纳同源、同手、同轮次的有效估计和应手", async t => {
+  const record = { file: "目录/棋 +&#?.sgf", size: 9, record_version: "v1", moves: [] };
+  const good = { ...report(0, 2, .55), record_version: "v1" };
+  good.moves[0].pv = [0, null, 80];
+  let result = good;
+  const urls = [];
+  mockFetch(t, async path => { urls.push(path); return response(result); });
+  const controller = new AbortController();
+  const run = (src = record) => reviewQuickHint(src, 0, 2, controller.signal);
+  for (const record_version of [undefined, "", null, " "]) {
+    await assert.rejects(run({ ...record, record_version }), { code: "record.stale" });
+  }
+  assert.equal(urls.length, 0);
+  assert.deepEqual(await run(), good);
+  const url = new URL(urls[0], "http://localhost/");
+  assert.equal(url.pathname, "/api/review/hint");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    file: record.file, moves: "0", record_version: "v1",
+  });
+  for (const bad of [{ record_version: undefined }, { record_version: "v2" },
+    { move_count: 1 }, { to_play: 1 }]) {
+    result = { ...good, ...bad };
+    await assert.rejects(run(), { code: "record.stale" });
+  }
+  const move = good.moves[0];
+  for (const bad of [{ winrate_black: 1.2 }, { score_lead_black: null },
+    { pass_winrate_black: -1 }, { moves: [{ ...move, point: 81 }] },
+    { moves: [{ ...move, pv: [1, 2] }] }, { moves: [{ ...move, pv: [0, 81] }] },
+    { moves: [{ ...move, score_lead_black: "2" }] }, { moves: null }]) {
+    result = { ...good, ...bad };
+    await assert.rejects(run(), { code: "review.invalid_result" });
+  }
+  const requests = urls.length;
+  controller.abort();
+  await assert.rejects(run(), { name: "AbortError" });
+  assert.equal(urls.length, requests);
+});
+
 test("复盘仅请求落子前的前缀，导航后丢弃迟到的补算结果", async (t) => {
-  const record = { file: "demo.sgf", size: 9, komi: 0.5,
+  const record = { file: "demo.sgf", size: 9, komi: 0.5, record_version: "demo-v1",
     moves: [{ color: 2, point: 0 }, { color: 1, point: 4 }] };
   const controller = new AbortController();
   const updates = [];
@@ -377,19 +416,74 @@ test("复盘仅请求落子前的前缀，导航后丢弃迟到的补算结果",
     paths.push(path);
     if (path.includes("/stream")) return response(report(1, 1, 0.6));
     controller.abort();
-    return response(report(0, 2, 0.55));
+    return response({ ...report(0, 2, 0.55), record_version: "demo-v1" });
   });
   await streamPositionHints(record, 1, controller.signal, h => updates.push(h));
   assert.deepEqual(paths, [
-    "/api/review/hint/stream?file=demo.sgf&moves=1", "/api/review/hint?file=demo.sgf&moves=0",
+    "/api/review/hint/stream?file=demo.sgf&moves=1", "/api/review/hint?file=demo.sgf&moves=0&record_version=demo-v1",
   ]);
   assert.equal(updates.length, 1);
   assert.deepEqual(updates[0].previous, { color: 2, point: 0, before: "pending" });
 });
 
+test("白先停着只补一次，换版本和重连不沿用被拒绝的估值", async t => {
+  const record = { file: "white-pass.sgf", size: 9, komi: 0.5, record_version: "A",
+    initial_player: 2, moves: [{ color: 2, point: null }] };
+  const paths = [];
+  let version = "wrong";
+  mockFetch(t, async path => {
+    paths.push(path);
+    if (path.includes("/stream")) {
+      const hint = report(1, 1, .45);
+      return new Response([hint, hint].map(h => JSON.stringify(h) + "\n").join(""));
+    }
+    return response({ ...report(0, 2, .55), record_version: version, recommend_pass: true,
+      pass_winrate_black: .45, pass_score_lead_black: 2 });
+  });
+  async function run() {
+    const updates = [];
+    await streamPositionHints(record, 1, new AbortController().signal, h => updates.push(h));
+    return updates.at(-1).previous.before;
+  }
+  assert.equal(await run(), "stale");
+  assert.equal(paths.length, 2);
+  bus.dispatchEvent(Object.assign(new Event("ws"), { detail: { type: "engine" } }));
+  version = "A";
+  const prior = await run();
+  assert.equal(prior.record_version, "A");
+  assert.equal(assessMove(prior, report(1, 1, .45), null, 2).grade, "preferred");
+  assert.equal((await run()).record_version, "A");
+  assert.equal(paths.length, 5);
+  record.record_version = "B";
+  assert.equal(await run(), "stale");
+  assert.equal(paths.length, 7);
+  assert.match(paths.at(-1), /moves=0&record_version=B$/);
+});
+
+test("上一手补算在页面拒收后不写历史，试下也不能继承", async t => {
+  const record = { file: "discard.sgf", size: 9, komi: 7.5, record_version: "V",
+    moves: [{ color: 1, point: 0 }] };
+  const trial = { ...record, id: "discard-trial", review_source: { file: record.file, moves: 1, version: "V" } };
+  delete trial.file;
+  const paths = [];
+  mockFetch(t, async path => {
+    paths.push(path);
+    if (path.includes("/stream")) return response(report(1, 2, .4));
+    if (path.includes("/game/")) return response(report(0, 1, .6));
+    return response({ ...report(0, 1, .71), record_version: "V" });
+  });
+  await streamPositionHints(record, 1, new AbortController().signal,
+    h => h.previous.before === "pending");
+  carryReviewHints(record, trial);
+  const updates = [];
+  await streamPositionHints(trial, 1, new AbortController().signal, h => updates.push(h));
+  assert.equal(paths.at(-1), "/api/game/hint?previous=true");
+  assert.equal(updates.at(-1).previous.before.winrate_black, .6);
+});
+
 test("从白先复盘点击一选试下，上一手沿用点击前的推荐", async (t) => {
-  const record = { file: "trial.sgf", size: 9, komi: 0.5, initial_player: 2, moves: [] };
-  const trial = { id: "trial", size: 9, komi: 0.5, review_source: { file: record.file, moves: 0 },
+  const record = { file: "trial.sgf", record_version: "trial-v1", size: 9, komi: 0.5, initial_player: 2, moves: [] };
+  const trial = { id: "trial", size: 9, komi: 0.5, review_source: { file: record.file, moves: 0, version: record.record_version },
     moves: [{ color: 2, point: 0 }] };
   const paths = [];
   mockFetch(t, async path => {
@@ -406,6 +500,47 @@ test("从白先复盘点击一选试下，上一手沿用点击前的推荐", as
   assert.equal(before.winrate_black, 0.52);
   assert.equal(paths.length, 2);
 });
+
+for (const phase of ["首报前", "补算中"]) {
+  test(`订阅后${phase}整谱一选就绪，快搜不抢评级也不留在历史`, async t => {
+    const record = { file: phase + ".sgf", record_version: "same", size: 9, komi: 6.5,
+      moves: [{ color: 1, point: 30 }, { color: 2, point: 40 }], analysis: null };
+    const basis = { n: 0, ...estimate(.81, 5), best: { point: 30, ...estimate(.82, 6) } };
+    const full = { file: record.file, record_version: "same", positions: [basis] };
+    let current = null;
+    let calls = 0;
+    let first = true;
+    mockFetch(t, async path => {
+      if (path.includes("/stream")) {
+        if (first && phase === "首报前") current = full;
+        return response(report(1, 2, .50));
+      }
+      calls++;
+      if (first) current = full;
+      return response({ ...report(0, 1, .17), record_version: "same" });
+    });
+    const run = async () => {
+      const updates = [];
+      await streamPositionHints(record, 1, new AbortController().signal,
+        h => updates.push(h), () => current);
+      return updates.at(-1);
+    };
+    const last = await run();
+    const before = last.previous.before;
+    assert.equal(before, basis);
+    assert.equal(winrateChange(before.winrate_black, last.winrate_black, 1), "−31.0");
+    assert.equal(assessMove(before, last, 30, 1).grade, "preferred");
+    const expected = phase === "首报前" ? 0 : 1;
+    assert.equal(calls, expected);
+    first = false;
+    current = null;
+    // 移除整谱后必须重新请求，不能从历史找回之前被整谱取代的补算。
+    assert.equal((await run()).previous.before.winrate_black, .17);
+    assert.equal(calls, expected + 1);
+    current = full;
+    assert.equal((await run()).previous.before, basis);
+  });
+}
 
 test("整谱已有完整一选时直接复用，不额外发起低预算快搜", async (t) => {
   const before = { n: 0, ...estimate(0.9999, 22), best: { point: null, ...estimate(0.9999, 25) } };

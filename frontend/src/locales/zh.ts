@@ -63,6 +63,7 @@ export const zh = {
   "review.live": "实时推荐",
   "review.full": "整谱",
   "review.quick": "补算",
+  "hint.previous_stale": "棋谱已变化或无法核对，请重新打开棋谱。",
   "review.open": "展开 AI 推荐",
   "practice.retry_move": "重下",
   "practice.short": "重下{color} {n}",

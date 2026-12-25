@@ -3,12 +3,14 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlencode
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from playgo import main, settings
 from playgo.game import GameConfig, GameSession
@@ -332,7 +334,256 @@ def test_review_restart_checks_prefix_metadata(review_env, tmp_path, monkeypatch
     asyncio.run(run())
 
 
-def test_review_hint_uses_prefix_size_komi_and_cache(review_env):
+async def _quick(path, moves, version=None):
+    if version is None:
+        version = hashlib.sha256(path.read_bytes()).hexdigest()
+    return await main.review_hint(path.name, moves, version, Response())
+
+
+def test_quick_hint_http_contract(review_env, tmp_path):
+    engine, calls = setup_review_engine(review_env)
+    path = tmp_path / "含 空格&加+.sgf"
+    path.write_bytes(b"(;SZ[9]KM[0.5]AW[ba]PL[W];W[aa];B[])")
+    version = hashlib.sha256(path.read_bytes()).hexdigest()
+    endpoint = "/api/review/hint"
+    schema = main.app.openapi()["paths"][endpoint]["get"]
+    assert {p["name"] for p in schema["parameters"] if p["required"]} == {
+        "file",
+        "moves",
+        "record_version",
+    }
+
+    async def query(**params):
+        scope = {
+            "type": "http",
+            "scheme": "http",
+            "method": "GET",
+            "path": endpoint,
+            "headers": [],
+            "query_string": urlencode(params).encode(),
+        }
+        send = AsyncMock()
+        await main.app(scope, AsyncMock(), send)
+        start, response = (call.args[0] for call in send.await_args_list)
+        return start["status"], dict(start["headers"]), json.loads(response["body"])
+
+    async def scenario():
+        valid = {"file": path.name, "moves": 2, "record_version": version}
+        for field in valid:
+            status, _, _ = await query(**{k: v for k, v in valid.items() if k != field})
+            assert status == 422
+        assert (await query(**(valid | {"moves": "abc"})))[0] == 422
+        for change in (
+            {"record_version": ""},
+            {"record_version": "old"},
+            {"moves": -1},
+            {"moves": 3},
+        ):
+            status, _, body = await query(**(valid | change))
+            assert status == 409
+            assert body["detail"] == {"code": "record.stale", "args": {}}
+        for file in ("../outside.sgf", "missing.sgf"):
+            status, _, body = await query(**(valid | {"file": file}))
+            assert status == 404
+            assert body["detail"]["code"] == "record.not_found"
+        (tmp_path / "broken.sgf").write_bytes(b"(;SZ[9]")
+        status, _, body = await query(**(valid | {"file": "broken.sgf"}))
+        assert status == 400
+        assert body["detail"]["code"] == "record.invalid_sgf"
+        review_env.engine.ensure_started.assert_not_awaited()
+        assert calls == []
+
+        status, headers, body = await query(**valid)
+        assert status == 200
+        assert headers[b"cache-control"] == b"no-store"
+        assert body["record_version"] == version
+        assert body["move_count"] == 2
+        assert body["to_play"] == WHITE
+        assert body["winrate_black"] == pytest.approx(0.62)
+        assert body["score_lead_black"] == 2.0
+        assert calls[0][0] == [(WHITE, 0), (BLACK, None)]
+        assert calls[0][1]["initial_stones"] == ((WHITE, 1),)
+        assert (await query(**(valid | {"file": "./" + path.name})))[2] == body
+        assert len(calls) == 1
+        assert review_env.engine.engine is engine
+
+    asyncio.run(scenario())
+
+
+def test_review_hint_same_path_replaced(review_env, tmp_path):
+    path = tmp_path / "same.sgf"
+    path.write_bytes(b"(;SZ[9];B[dd])")
+    original = path.stat()
+    engine, _ = setup_review_engine(review_env)
+
+    async def estimate(moves, **kwargs):
+        rate = {30: 0.71, 40: 0.42}[moves[0][1]]
+        return Analysis(kwargs["to_move"], rate, 2.0, [0.0] * 81)
+
+    engine.analyze = AsyncMock(side_effect=estimate)
+
+    async def scenario():
+        first = await _quick(path, 1)
+        path.write_bytes(b"(;SZ[9];B[ee])")
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        assert path.stat().st_mtime_ns == original.st_mtime_ns
+        assert path.stat().st_size == original.st_size
+        with pytest.raises(HTTPException) as stale:
+            await _quick(path, 1, first["record_version"])
+        assert stale.value.status_code == 409
+        second = await _quick(path, 1)
+        third = await _quick(path, 1)
+        assert first["record_version"] != second["record_version"]
+        assert [r["winrate_black"] for r in (first, second, third)] == [0.71, 0.42, 0.42]
+        assert engine.analyze.await_count == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["startup", "analysis", "cache_hit"])
+def test_quick_hint_late_replacement(review_env, tmp_path, phase):
+    path = tmp_path / "sample.sgf"
+    engine, calls = setup_review_engine(review_env)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def scenario():
+        if phase == "cache_hit":
+            await _quick(path, 1)
+        target = engine if phase == "analysis" else review_env.engine
+        method = "analyze" if phase == "analysis" else "ensure_started"
+        original = getattr(target, method)
+
+        async def hold_first(*args, **kwargs):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+            return await original(*args, **kwargs)
+
+        setattr(target, method, hold_first)
+        old = asyncio.create_task(_quick(path, 1))
+        await asyncio.wait_for(started.wait(), 3)
+        path.write_bytes(b"(;SZ[9];W[ee])")
+        new = await _quick(path, 1)
+        assert new["to_play"] == BLACK
+        release.set()
+        with pytest.raises(HTTPException) as stale:
+            await old
+        assert stale.value.status_code == 409
+        assert stale.value.detail["code"] == "record.stale"
+        assert (await _quick(path, 1)) == new
+        assert sum(moves == [(WHITE, 40)] for moves, _ in calls) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "code"),
+    [
+        ("deleted", 404, "record.not_found"),
+        ("invalid", 400, "record.invalid_sgf"),
+        ("engine", 503, "engine.exited"),
+        ("budget", 503, "engine.exited"),
+        ("shutdown", 503, "engine.exited"),
+        ("cancel", None, None),
+    ],
+)
+def test_quick_hint_does_not_publish_stale(review_env, tmp_path, change, status, code):
+    path = tmp_path / "sample.sgf"
+    content = path.read_bytes()
+    engine, _ = setup_review_engine(review_env)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def wait(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        return Analysis(WHITE, 0.71, 2, [0.0] * 81)
+
+    async def scenario():
+        engine.analyze = wait
+        old = asyncio.create_task(_quick(path, 1))
+        await asyncio.wait_for(started.wait(), 3)
+        if change == "deleted":
+            path.unlink()
+        elif change == "invalid":
+            path.write_bytes(b"(")
+        elif change == "engine":
+            _, fresh = setup_review_engine(review_env)
+            await _quick(path, 1)
+        elif change == "budget":
+            engine.is_gpu = True
+        elif change == "shutdown":
+            review_env.engine.begin_shutdown()
+        else:
+            old.cancel()
+        release.set()
+        if change == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await old
+        else:
+            with pytest.raises(HTTPException) as err:
+                await old
+            assert err.value.status_code == status
+            assert err.value.detail["code"] == code
+        if change == "shutdown":
+            assert not review_env._review_hint_cache._entries
+            return
+        if change == "engine":
+            assert (await _quick(path, 1))["winrate_black"] == pytest.approx(0.61)
+            assert len(fresh) == 1
+            return
+        path.write_bytes(content)
+        engine.is_gpu = False
+        engine.analyze = AsyncMock(return_value=Analysis(WHITE, 0.42, 2, [0.0] * 81))
+        assert (await _quick(path, 1))["winrate_black"] == 0.42
+        engine.analyze.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_quick_hint_retry_and_partition(review_env, tmp_path):
+    path = tmp_path / "sample.sgf"
+    engine, _ = setup_review_engine(review_env)
+    review_env.engine.restart = AsyncMock()
+    engine.analyze = AsyncMock(side_effect=EngineError(code="engine.analyze_timeout"))
+
+    async def scenario():
+        with pytest.raises(HTTPException) as error:
+            await _quick(path, 1)
+        assert error.value.status_code == 503
+        assert error.value.detail["code"] == "engine.analyze_timeout"
+        assert engine.analyze.await_count == 2
+        review_env.engine.restart.assert_awaited_once_with(failed=engine)
+        engine.analyze = AsyncMock(return_value=Analysis(WHITE, 0.5, 0, [0.0] * 81))
+        await _quick(path, 1)
+        engine.is_gpu = True
+        await _quick(path, 1)
+        assert [call.kwargs["max_visits"] for call in engine.analyze.await_args_list] == [80, 200]
+        _, calls = setup_review_engine(review_env, gpu=True)
+        assert (await _quick(path, 1))["winrate_black"] == pytest.approx(0.61)
+        assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_quick_hint_cache_lru(review_env, tmp_path):
+    _, calls = setup_review_engine(review_env)
+    path = tmp_path / "passes.sgf"
+    path.write_bytes(b"(;SZ[9]" + b";B[];W[]" * 32 + b")")
+
+    async def scenario():
+        for n in range(64):
+            await _quick(path, n)
+        await _quick(path, 0)
+        await _quick(path, 64)
+        await _quick(path, 0)
+        assert len(calls) == 65
+        await _quick(path, 1)
+        assert len(calls) == 66
+
+    asyncio.run(scenario())
+
+
+def test_review_hint_uses_prefix_size_komi_and_cache(review_env, tmp_path):
     ana = Analysis(
         WHITE,
         0.7,
@@ -343,10 +594,10 @@ def test_review_hint_uses_prefix_size_komi_and_cache(review_env):
             for i in range(7)
         ],
     )
-    review_env.engine.ensure_started = AsyncMock(return_value=SimpleNamespace(is_gpu=False))
+    setup_review_engine(review_env)
     review_env.engine.analyze = AsyncMock(return_value=ana)
-    first = asyncio.run(main.review_hint("sample.sgf", 3))
-    second = asyncio.run(main.review_hint("sample.sgf", 3))
+    first = asyncio.run(_quick(tmp_path / "sample.sgf", 3))
+    second = asyncio.run(_quick(tmp_path / "sample.sgf", 3))
     assert first == second
     assert first["to_play"] == WHITE
     assert first["move_count"] == 3
@@ -451,7 +702,7 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, move
         await review_env.review_jobs["setup.sgf"]["task"]
         assert [hist for hist, _ in calls] == [[], [(WHITE, 9)]]
         assert [opts["to_move"] for _, opts in calls] == [WHITE, BLACK]
-        assert (await main.review_hint("setup.sgf", 0))["to_play"] == WHITE
+        assert (await _quick(tmp_path / "setup.sgf", 0))["to_play"] == WHITE
         await check_white_to_play(await main.review_hint_stream("setup.sgf", 0))
         req = _takeover("setup.sgf", moves, point)
         snap = await main.review_takeover(req)

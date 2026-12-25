@@ -65,6 +65,7 @@ export const en: Record<MsgKey, string> = {
   "review.live": "Live",
   "review.full": "Full review",
   "review.quick": "Quick search",
+  "hint.previous_stale": "The record changed or could not be verified. Reopen it to refresh the estimates.",
   "review.open": "Show AI hints",
   "practice.retry_move": "Retry",
   "practice.short": "Retry {color} {n}",

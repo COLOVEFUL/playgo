@@ -180,6 +180,9 @@ on your own machine, no account, no network required after setup.
   Both rows share the same estimate, grade and line. A recorded pass appears only in
   the sidebar. The row disappears at the end of the record. Use the replay
   controls to follow the actual game or click the board to play a move yourself.
+- **Review estimates** — quick searches for the last move and the next recorded move
+  use the version you opened. If a file has been replaced, reopen it to refresh the
+  estimates. You can still replay the loaded game. Unavailable figures and grades show a dash.
 - **Variation preview** — click a candidate row to see the line on the main board.
   The letter marks your choice, followed by 10 numbered replies by default.
   Switch to 20, use the slider or arrow keys to step through the line, or select
@@ -383,6 +386,7 @@ Switching languages preserves the board size and position.
 │       │                   ownership heatmap, dead-stone marking, review nav
 │       ├── hint-panel.ts   Last move, candidate win rate changes and variation controls
 │       ├── hint-history.ts Reuse or analyze the position before the last move
+│       ├── review-quick.ts Validate the record version, move count, turn and estimates
 │       ├── move-grade.ts   Shared win rate and score loss grading for play and review
 │       ├── audio.ts        Stone "clack" synthesized via WebAudio (no assets)
 │       ├── api.ts          REST helper + WebSocket bus with auto-reconnect
@@ -439,7 +443,10 @@ and record details all include `size`.
 
 `GET /api/game/hint?previous=true` analyzes the position before the last move
 without changing the game. It returns `null` at move zero or if the game changes.
-Review uses `GET /api/review/hint?file=…&moves=N-1`. Hint reports include
+Review uses `GET /api/review/hint?file=…&moves=N&record_version=…` for the position
+after N moves. The record detail version is required. The response includes the actual
+version. A changed record or out-of-range prefix returns 409 `record.stale`.
+Update the frontend and backend together. Hint reports include
 `pass_winrate_black` and `pass_score_lead_black`, Black's win rate and score lead
 after a pass, or `null` when unavailable. Each review position's `best` includes
 the pick's coordinates, win rate and lead. A pass has a `null` point.

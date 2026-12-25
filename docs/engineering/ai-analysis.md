@@ -17,13 +17,15 @@
 | --- | --- |
 | `GET /api/game/hint/stream` | 当前对局或试下，NDJSON 渐进推荐 |
 | `GET /api/review/hint/stream?file=…&moves=N` | 棋谱前 N 手，NDJSON 渐进推荐 |
-| `GET /api/game/hint`、`GET /api/review/hint?file=…&moves=N` | 单次 JSON 快搜，GPU 200、CPU 80 visits，复盘 N 限定在 0 至谱尾 |
+| `GET /api/game/hint` | 对局单次 JSON 快搜，GPU 200、CPU 80 visits |
+| `GET /api/review/hint?file=…&moves=N&record_version=…` | 原谱单次 JSON 快搜，预算同上。必传打开详情时的内容版本，成功返回实际 `record_version`、`move_count`、`to_play` 和分析。`Cache-Control: no-store` |
 | `GET /api/game/hint?previous=true` | 只读补算落子前的局面，返回 N−1 手，空盘或局面失效时返回 null |
 | `GET /api/game/territory` | 独立 JSON 形势，GPU 120、CPU 60 visits |
 | `POST /api/hint/variation` | NDJSON 只读推演，已有主线不足才续算 |
 
 推荐流的 `Content-Type` 为 `application/x-ndjson`。每行独立携带完整报告，按换行拆包，不能假定网络分块与行对齐。WebSocket 用于对局、引擎和整谱进度等事件。协议变动时对照 [types.ts](../../frontend/src/types.ts) 与 [api.ts](../../frontend/src/api.ts)。
 
+- 原谱单次快搜缺参、手数类型不合法返回 422。对有效原谱，版本为空、版本不符或手数超出 0 至谱尾返回 409 `record.stale`，不截断。不存在或越界路径返回 404，内容损坏返回 400。引擎故障或实例被替换返回 503。实时推荐流和变化图沿用原有协议。
 - JSON 与推荐流都有 `move_count`、`to_play`、`winrate_black`、`score_lead_black`、`moves`、`recommend_pass` 及停着自身的 `pass_winrate_black`、`pass_score_lead_black`。候选包含 `point`、`order`、两项估计和 `pv`。
 - 推荐流另带 `ownership`、`visits`、`budget_visits`、`ai_visits`、`thinking` 与 `stop_reason`。深化期间原因为 null，正常收尾为 `visits`，无进展为 `idle`，出错为 `error`。后两者保留最近结果。首报前出错或超时时发 `{"error":{"code":…,"args":…}}`。
 - `budget_visits` 是应用给 CPU、GPU 设置的同一上限 `ENGINE_MAX_VISITS=100000`。启动和查询共用上限。查询的 `maxVisits` 最多取上限减 `num_threads`，为并行收尾留空间。判断超过最强对局档看实际 `visits > ai_visits`，不以标称预算或最大胜率判定。
@@ -49,7 +51,7 @@
 | --- | --- |
 | 推荐流 | 引擎实例、来源（对局 UUID 或棋谱文件与修改时间）、完整着法、行棋方、尺寸、贴目、开局摆子。最多 64 项 LRU，正常收尾才复用。取消、无进展和异常不写入 |
 | 单次对局快搜与形势 | `_hint_cache` 与 `_terr_cache` 分开，按完整着法区分。等待前捕获会话、手数与轮次，完成后核对会话和着法，旧回复不写入新对局缓存 |
-| 单次复盘快搜 | `_review_hint_cache` 以 `(file, N)` 复用，依赖棋谱不可变假设。显式切换或下载后重启清空三种单次缓存。不要把流式缓存的文件版本保障推及此处 |
+| 单次复盘快搜 | [ReviewQuickCache](../../backend/src/playgo/review_quick.py) 按实际引擎实例分区，键为规范路径、内容摘要、N 与预算，最多 64 项 LRU。命中也要重新核对源文件。最后一次等待后再确认实例、退出状态和预算，成功才更新缓存 |
 | 上一手估计 | 前端只留最近 32 个已接纳的局面。对局 ID 或棋谱版本、先手和摆子，再加尺寸、贴目、完整颜色与落点前缀。普通同源重连保留较深报告，切换模型、后端或显式重启时清空。切换语言时用正在显示的同一份报告重绘。 |
 
 ## 视角与时点
@@ -66,8 +68,10 @@
 | --- | --- |
 | 上一手 `moves[N-1]` | [hint-history.ts](../../frontend/src/hint-history.ts) 先找行棋方匹配的前缀报告，再取整谱 N−1 的完整一选。首报后仍缺才并行补一次。N=0 隐藏，失败时仍可显示落子后胜率 |
 | 对局补算 | `HintService.previous` 去掉末手，按末手颜色、原摆子、路数、贴目在同一引擎快搜。纳入两种取消，不重启或写入当前快搜缓存。旧服务忽略参数返回 N 时拒用 |
-| 复盘与试下 | 复盘用 `/api/review/hint` 补 N−1。接管成功后 `carryReviewHints` 核对文件、尺寸、贴目、接管点和全前缀，只关联接管点与前一局面已存在的报告 |
+| 复盘与试下 | 复盘用 `/api/review/hint` 补 N−1，预期行棋方为第 N 手着手方。接管成功后 `carryReviewHints` 核对文件、尺寸、贴目、接管点和全前缀，只关联接管点与前一局面已存在的报告 |
 | 实战下一手 `detail.moves[N]` | `playedMove` 优先用同色同点实时候选或成对的停着估计，随后用整谱 N+1，缺失才用本次导航唯一一次 N+1 快搜。沿用当前请求序号和取消信号，不覆盖 N 的推荐、归属或曲线 |
+
+N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)。N+1 预期轮到实战落子方的对方。两处都用原谱详情版本、手数、轮次、数值和当前请求核对结果。没有版本不请求，无法确认的补算不进历史、评级和推演。保留回放、实际落点和有独立依据的读数。
 
 [HintPanel.onDisplay](../../frontend/src/hint-panel.ts) 将可见报告交给 `renderMoveInfo`。预览冻结当前根胜率、候选与主线，只补等待中的前局面或实战胜率、目差、估计来源及失败状态。开启推荐时左栏放推荐，右栏固定显示本手分析。关闭后本手读数改用整谱相邻局面，位置不变。实战行的来源指该着手的估值，比较基准仍取本次实时报告。
 
@@ -102,3 +106,21 @@
 - 在 `backend/` 运行 `uv run pytest tests/test_hints.py tests/test_katago.py tests/test_variations.py tests/test_review.py`，覆盖共享、取消、预算、黑方视角、白先提子、实战停着、过期来源和缓存升级。
 - 在 `frontend/` 运行 `npm test`，核对两色评级、目差边界、负零、旧服务与复盘接管。渲染回归另用隔离实例检查延迟首报、失败、双开、悬停、换线、切换语言及连续开关。
 - 本节记录调试入口。跨模块的 Windows 单进程和 KataGo 读取上限见根文件「关键约定」。
+
+### 复盘快搜验收入口
+
+在独立工作副本中，从 `backend/` 运行 `uv sync --group dev`、`uv run pytest tests/test_review.py -k "quick_hint or review_hint"` 和 `uv run python scripts/bench_review_quick.py`。计时脚本复制源码到临时目录，模拟引擎并使用随机回环端口。默认取本工作树，`--source <另一份可信的 backend/src/playgo 目录>` 可比较同一路由在不同版本下的表现。每组预热一次后命中 30 次，输出快搜和并发状态查询的独立计时及搜索次数。
+
+在 `frontend/` 准备依赖和 Chromium 后运行 `npm test` 与 `npm run test:recovery`。浏览器场景在脚本自建的临时服务、棋谱目录和独立标签页中运行。合成用例只需两份 9 路谱 `(;SZ[9]KM[6.5];B[dd])` 与 `(;SZ[9]KM[6.5];B[ee])`，模拟快搜按首手返回 0.71 或 0.42。固定推荐首报的候选为 0 点，整谱暂停。无需下载模型或读取个人棋谱。
+
+| 规格场景 | 可复跑入口与观察点 |
+| --- | --- |
+| 有效前缀与顺序复用 | `test_review_hint_uses_prefix_size_komi_and_cache`、`test_setup_review_hints_takeover_capture_and_undo`、`test_quick_hint_http_contract`。看实际前缀、摆子、贴目、轮次和查询次数 |
+| 缺参或越界 | `test_quick_hint_http_contract`。核对 OpenAPI、ASGI 的 422/409、错误码及引擎未启动 |
+| 读取失败 | 同一 ASGI 用例与 `test_quick_hint_does_not_publish_stale`。区分 404、400，确认等待期间删除或损坏也不发布 |
+| 同路径同手数替换 | `test_review_hint_same_path_replaced` 固定长度和修改时间。浏览器 `quick_hint_versions` 查看 D6、E5 及旧页重取时的冲突 |
+| 等待期间换谱 | `test_quick_hint_late_replacement`。分别阻塞启动、搜索和命中前的等待，让新版先完成 |
+| 切换引擎与查询异常 | `test_quick_hint_retry_and_partition`、`test_quick_hint_does_not_publish_stale`、`test_quick_hint_cache_lru`。核对有限重试、取消、预算、实例、关闭和第 65 个键 |
+| 两个补算入口 | `quick_hint_versions` 在第 0 手和谱尾观察 N+1、N−1。`quick_hint_priority` 和 Node 的“订阅后”两例控制首报、整谱与补算次序，核对左右栏和历史。白先停着用例核对去重 |
+| 无法确认来源 | Node 的“原谱快搜只接纳”与“上一手补算在页面拒收后不写历史”用例。浏览器检查换语言、破折号、等级和游标 |
+| 切换后旧响应才到达 | Node 的“复盘仅请求落子前的前缀”在网络返回前取消。“白先停着只补一次”检查重连和换谱。浏览器核对另一页和正式局仍可用 |
