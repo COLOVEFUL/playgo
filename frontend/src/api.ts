@@ -1,3 +1,4 @@
+import { versionHeaders } from "./build";
 /** REST + WebSocket 客户端；WS 事件通过 bus 广播。 */
 
 import type { ErrPayload, HintData, WsEvent } from "./types";
@@ -25,6 +26,7 @@ export function onWs(listener: (ev: WsEvent) => void): () => void {
 
 let ws: WebSocket | null = null;
 let analysisEngine: string | undefined;
+let opened = false;
 let wsTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -63,6 +65,8 @@ export function connectWs(): void {
     reconnectTimer = setTimeout(connectWs, 1500); // 断线重连
   };
   ws.onopen = () => {
+    if (opened) window.dispatchEvent(new Event("playgo-reconnected"));
+    opened = true;
     if (wsTimer) clearInterval(wsTimer);
     wsTimer = setInterval(() => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
@@ -74,7 +78,7 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
   const res = await fetch(path, {
     signal,
     method: body === undefined ? "GET" : "POST",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: body === undefined ? undefined : { ...versionHeaders, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) {
@@ -103,7 +107,9 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
 
 /** 推荐和只读变化图共用逐行解析，取消信号交给 fetch 关闭连接。 */
 export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGenerator<T> {
-  const res = await fetch(path, init);
+  const headers = new Headers(init.headers);
+  headers.set("X-PlayGo-Build", versionHeaders["X-PlayGo-Build"]);
+  const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
     const body = await res.json() as { detail: ErrPayload };
     throw new ApiError(body.detail.code, body.detail.args ?? {});
@@ -140,7 +146,7 @@ export async function streamHint(
   if (signal.aborted) controller.abort();
   let latest: HintData | null = null;
   try {
-    for await (const data of readAnalysis<HintData>(path, { signal: controller.signal })) {
+    for await (const data of readAnalysis<Exclude<import("./types").HintLine, { error: unknown }>>(path, { signal: controller.signal })) {
       if (data.visits > (latest?.visits ?? 0)) {
         clearTimeout(deadline);
         waitSeconds = 17;

@@ -59,7 +59,7 @@ def _items() -> dict[str, dict]:
         "lite-model": {
             "url": settings.URL_LITE_MODEL,
             "kind": "file",
-            "dest": settings.DOWNLOADED_DIR / settings.LITE_MODEL_NAME,
+            "dest": settings.lite_model(),
             "size_mb": 11,
             "sha256": "1a8e05a4ea3fca20dab79410cbb566c760767fcdd2fa0b701cfe259a84cc8b04",
         },

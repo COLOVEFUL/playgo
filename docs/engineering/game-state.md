@@ -100,3 +100,11 @@
 在 `backend/` 执行 `uv sync`，在 `frontend/` 执行 `uv run --no-project --with playwright==1.64.0 python -m playwright install chromium` 安装浏览器，再运行 `npm run test:recovery`。脚本将当前前端构建到临时目录，使用临时后端源码副本、随机本机端口和独立棋谱库。覆盖两个标签页、确认焦点、旧服务、消息乱序、写入失败与重试，不要求下载 KataGo。
 
 在 `backend/` 运行 `uv run pytest tests/test_recovery.py tests/test_game.py tests/test_rules.py tests/test_board_sizes.py tests/test_review.py`。验证实时交互时另检查菜单走时、语言切换、首手和旧服务响应先后次序、点目等待期间恢复，以及试下悔棋遇到另一标签页开局的情况。
+
+## 工厂、交接与时间
+
+`create_app(records=…, engine=…, clock=…, recovery=…, trials=…, record_writer=…)` 在 `main.py` 创建独立应用。`create_server(application=…)` 将退出回调绑定至该实例。正式入口使用默认实例，普通服务仍只运行一盘棋。ASGI 中间件 `runtime.ApplicationScope` 绑定 HTTP、WS、生命周期和派生任务，离开时恢复上下文。导入不建目录，启动时才初始化指定路径。
+
+`sessions.SessionCoordinator` 先核对会话版本、冲突、目标与待存终局，再同步落盘和激活。暂离和继续也走协调器。终局复用同一日志和唯一 SGF，写盘失败保留重试依据。`runtime.now()` 供棋局、暂停快照和周期存盘共享。引擎的 I/O 超时仍按真实时间。
+
+`tests/test_factory.py` 通过两个并行 ASGI 生命周期验证独立读秒、重开、过期请求和退出。为并行测试传独立记录根及引擎。禁止并行写入同一恢复文件或下载目录。

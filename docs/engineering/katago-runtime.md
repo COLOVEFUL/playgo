@@ -54,7 +54,7 @@
 先写 `.part`，有有效 Content-Length 时校验长度，始终校验 SHA-256。压缩包在临时目录解开并确认标志文件，修复残缺目录时最后发布标志文件。校验失败报 `download.integrity`，清理临时下载，保留当前进程。已完成的单项可能已落盘，整批成功后才触发重启。
 
 - 版本升级时同步版本、发布资产与 [TF3 权重校验值](https://katagotraining.org/api/networks/kata1-tf3-b11c768-s12802M-d6703M/)、双语界面、说明和 `package.bat`。忽略本地 exe、模型、选择文件、日志和 OpenCL 的 `**/KataGoData/`。
-- `package.bat` 预检版本化 CPU 可执行文件和 `g170e-b10c128.bin.gz`，仅白名单复制 CPU 目录及该模型。保留 [许可说明](../licenses/THIRD-PARTY-NOTICES.md) 和许可文件。排除 GPU、NVIDIA 运行库、Human SL、日志与打包机偏好。脚本会重建 `dist-app/`，不要将它当成只读检查命令。
+- `package.bat` 预检版本化 CPU 可执行文件和 `g170e-b10c128.bin.gz`，仅白名单复制 CPU 目录及该模型。保留 [许可说明](../licenses/THIRD-PARTY-NOTICES.md) 和许可文件。排除 GPU、NVIDIA 运行库、Human SL、日志与打包机偏好。脚本全新构建，在 `dist-app/` 中新建版本目录。按[工程交付](delivery.md)校验、准备及回退。
 - `backend/` 下用 `uv run pytest tests/test_katago.py tests/test_engine_packages.py` 核对目录、共享、回落、重试和完整性。真实硬件验证用 `uv run python scripts/smoke_engine.py`，脚本只写临时选择文件，仍会占用引擎算力。核对实际回落包、小盘有效归属、候选和策略长度，不能只判数组存在。
 
 ## 对局棋力与标注

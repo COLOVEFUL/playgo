@@ -2,11 +2,13 @@
 
 **2026-12-25　试用期决策稿**　|　评审范围为当前工作树　|　规划期 6–12 个月
 
-**实施进度**　2026-12-25，M1 复盘快搜版本隔离已完成，独立复验通过，正式规格已同步。[尚未实现的架构设计与已有基础](roadmap.md#实施盘点) · [归档任务](../../openspec/changes/archive/2026-12-25-isolate-review-quick-hints/tasks.md) · [独立复验报告](../../openspec/verification/2026-12-25-isolate-review-quick-hints/round-2.md) · [测量记录](../../openspec/verification/2026-12-25-isolate-review-quick-hints/measurements.md)
+**实施进度**　2026-12-25，M1–M9 已完成仓库内实施与独立验收。M2–M9 的 3 条要求和 6 个场景已并入正式规格。[实施索引](roadmap.md#实施盘点) · [归档任务](../../openspec/changes/archive/2026-12-25-modernize-playgo-architecture/tasks.md) · [独立验收](../../openspec/verification/2026-12-25-modernize-playgo-architecture/round-7.md) · [M1 归档](../../openspec/changes/archive/2026-12-25-isolate-review-quick-hints/proposal.md)
+
+Windows 本机普通权限演练通过，干净系统或新账户的对外发行放行另列。详见[交付说明](../engineering/delivery.md)。
 
 ## 建议采用的方案
 
-**保留浏览器、本机 Python 服务和 KataGo，重建三者之间的接口和状态管理。前端首选 Vue 3 + TypeScript 管理界面，保留 Canvas 棋盘。后端按业务模块重新组织，在单进程内明确每类状态的唯一写入者。** 先用一个可撤回的复盘侧栏验证 Vue，再决定是否迁移其他画面。只在需要跨棋谱查询和事务的个人学习记录上优先采用 SQLite。
+**保留浏览器、本机 Python 服务和 KataGo，重建三者之间的接口和状态管理。前端首选 Vue 3 + TypeScript 管理界面，保留 Canvas 棋盘。后端按业务模块重新组织，在单进程内明确每类状态的唯一写入者。** [同机试点](pilot.md)后复盘整谱任务与关键手列表已采用 Vue。其他区域按实际收益单独决策。只在需要跨棋谱查询和事务的个人学习记录上优先采用 SQLite。
 
 做这次改造的理由可以从一手棋看清。在测试中，棋手打开新谱看见的落点是 **E5**，软件却沿用了旧谱 **D6** 的胜率，把本应显示的「恶手」评成「缓手」。现有 442 个 Python 测试和 24 个 Node 测试全部通过，仍遗漏了这条跨端路径。问题发生在文件版本、缓存和页面的交接处。[复现记录](evidence.md#quick-hint)使用可辨认的模拟数值，覆盖真实页面与快搜接口。
 

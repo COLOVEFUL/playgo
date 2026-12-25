@@ -1,8 +1,10 @@
 /** 未完局的版本随棋局变更，普通的秒级走时不改变版本。 */
 import { api, ApiError } from "./api";
 import { errPayloadText, errText, lang, t } from "./i18n";
-import { closeDialog, coordName, fmtClock, showScreen, toast } from "./main";
-import { currentGame, syncMenuGame } from "./screens/play";
+import { coordName, fmtClock } from "./domain/format";
+import { closeDialog, toast } from "./ui/dialog";
+import { showScreen } from "./app/ports";
+import { currentGame, syncMenuGame } from "./app/ports";
 import type { ClockView, GameReply, GameState, PausedGame, SessionInfo, SessionView, TrialSummary } from "./types";
 
 export let session: SessionInfo | undefined;

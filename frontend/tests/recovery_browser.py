@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -29,8 +29,7 @@ def isolated_server(root):
     # 设置模块按源码位置定位棋谱、日志、引擎和前端，复制源码即可让所有写入离开工作区。
     package = root / "backend/src/playgo"
     package.mkdir(parents=True)
-    for source in (FRONTEND.parent / "backend/src/playgo").glob("*.py"):
-        shutil.copyfile(source, package / source.name)
+    shutil.copytree((FRONTEND.parent / "backend/src/playgo"), package, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     sys.path.insert(0, str(package.parent))
     from playgo import settings  # noqa: PLC0415
 
@@ -535,7 +534,7 @@ def open_quick_record(ctx, url):
     page = ctx.new_page()
     page.route("**/api/review/hint/stream*", stream)
     page.route(
-        "**/api/review/analyze", lambda r: r.fulfill(json={"ok": True, "status": "paused"})
+        "**/api/review/analyze", lambda r: r.fulfill(json={"kind": "idle", "status": "paused"})
     )
     menu(page, url)
     page.click("#card-records")
@@ -673,6 +672,352 @@ def practice_cache(record, total, picks, *, rates=None, model="test", size=9):
     return cache
 
 
+def review_late_control(ctx, url, folder):
+    """另一页更新任务后，较早的控制请求无论成功还是失败都不能回写。"""
+    record = folder / "late-control.sgf"
+    record.write_bytes(b"(;SZ[9];B[aa];W[])")
+    version = hashlib.sha256(record.read_bytes()).hexdigest()
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    a = {
+        "job_id": "a",
+        "file": record.name,
+        "record_version": version,
+        "seq": 1,
+        "total": 3,
+        "progress": 0,
+        "status": "running",
+    }
+    b = {**a, "job_id": "b", "status": "paused"}
+    for failure in ("abort", "503", "success"):
+        page = ctx.new_page()
+        sockets, held = [], []
+        page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+
+        def control(route):
+            if route.request.post_data_json["action"] == "pause":
+                held.append(route)
+            else:
+                route.fulfill(json={"kind": "job", "job": a})
+
+        page.route("**/api/review/analyze", control)
+        page.route(
+            "**/api/review/snapshot?*", lambda route: route.fulfill(json={"kind": "job", "job": b})
+        )
+        menu(page, url)
+        page.click("#card-records")
+        with page.expect_response("**/api/review/analyze"):
+            page.click('[data-f="late-control.sgf"]')
+        status = page.locator("#rv-analysis-status")
+        expect(status).to_have_attribute("data-state", "running")
+        with page.expect_request("**/api/review/analyze"):
+            page.click("#rv-pause")
+        sockets[-1].send(json.dumps({"type": "review_status", "job": b}))
+        expect(status).to_have_attribute("data-state", "paused")
+        assert len(held) == 1
+        if failure == "abort":
+            with page.expect_event(
+                "requestfailed", predicate=lambda req: req.url.endswith("/api/review/analyze")
+            ):
+                held[0].abort("failed")
+        elif failure == "503":
+            with page.expect_response("**/api/review/analyze"):
+                held[0].fulfill(status=503, json={"detail": {"code": "engine.exited", "args": {}}})
+        else:
+            with page.expect_response("**/api/review/analyze"):
+                held[0].fulfill(json={"kind": "job", "job": {**a, "seq": 2, "status": "paused"}})
+        page.evaluate(
+            "() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))"
+        )
+        expect(status).to_have_attribute("data-state", "paused")
+        expect(page.locator("#rv-pause")).to_be_visible()
+        with page.expect_response("**/api/review/snapshot?*"):
+            sockets[-1].send(json.dumps({"type": "review_status", "job": a}))
+        expect(status).to_have_attribute("data-state", "paused")
+        page.close()
+    print("通过：旧控制请求的断网、503 和成功回包均不覆盖新作业的暂停状态")
+
+
+def review_windows_cache(ctx, url, folder):
+    """同一库内路径的 Windows 旧缓存，经真实自动检查和终态重载仍可选题。"""
+    from playgo import main, settings
+    from playgo.katago import KataGoEngine
+
+    record = folder / "imported/windows.sgf"
+    record.parent.mkdir(exist_ok=True)
+    record.write_bytes(b"(;SZ[9]KM[6.5];B[aa];W[])")
+    pkg = settings.PACKAGES["cpu"]
+    engine = KataGoEngine(pkg.exe, pkg.model, pkg.backend)
+    engine.ready = True
+    cache = practice_cache(
+        record,
+        2,
+        {
+            1: {"point": 40, "winrate_black": 0.91, "score_lead_black": 9},
+        },
+        rates={0: 0.23, 1: 0.23},
+        model=pkg.model.name,
+    )
+    stored = json.loads(cache.read_bytes())
+    stored.update(
+        file=r"imported\windows.sgf",
+        record_size=record.stat().st_size,
+        record_mtime_ns=record.stat().st_mtime_ns,
+    )
+    raw = json.dumps(stored).encode()
+    cache.write_bytes(raw)
+    calls = []
+
+    async def unexpected(*args, **kw):
+        calls.append(args)
+        raise AssertionError("符合条件的缓存不应重新搜索")
+
+    with (
+        patch.object(main.state.engine, "engine", engine),
+        patch.object(engine, "analyze", unexpected),
+    ):
+        ctx.request.get(url + "/api/records?meta=true&refresh=true")
+        page = ctx.new_page()
+        menu(page, url)
+        page.click("#card-records")
+        # 其他场景会安装可控时钟。直接观察初读和终态重读的实际 HTTP 响应。
+        details = []
+
+        def reloaded(response):
+            if unquote(urlsplit(response.url).path) == "/api/records/imported/windows.sgf":
+                details.append(response)
+            return len(details) == 2
+
+        with page.expect_response(reloaded):
+            page.click('[data-f="imported/windows.sgf"]')
+        for response in details:
+            assert response.ok
+            body = response.json()
+            assert body["analysis"]["file"] == body["file"] == "imported/windows.sgf"
+        page.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))")
+        page.click("#rv-home")
+        expect(page.locator("#rv-analysis-status")).to_have_text("整盘分析完成")
+        expect(page.locator("#rv-moveinfo")).to_contain_text("23.0%")
+        expect(page.locator("#rv-moveinfo")).to_contain_text("E5")
+        expect(page.locator('#rv-keys [data-n="1"]')).to_have_count(1)
+        page.close()
+    assert calls == []
+    assert cache.read_bytes() == raw
+    print("通过：Windows 子目录缓存终态重读保留估值、一选和关键手，零搜索")
+
+
+def review_subscription(ctx, url, folder):
+    """语言重建、原位导航和只看当前手都不能取消同位置的首报。"""
+    record = folder / "subscription.sgf"
+    record.write_bytes(b"(;SZ[9];B[aa];W[])")
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    page = ctx.new_page()
+    page.add_init_script("""
+      window.hintStarts = [];
+      const originalFetch = window.fetch;
+      window.fetch = (url, init) => {
+        if (String(url).includes("/api/review/hint/stream?"))
+          hintStarts.push({url:String(url),signal:init.signal});
+        return originalFetch(url, init);
+      };
+    """)
+    held = []
+    page.route("**/api/review/hint/stream?*", lambda r: held.append(r))
+    page.route(
+        "**/api/review/analyze", lambda r: r.fulfill(json={"kind": "idle", "status": "paused"})
+    )
+    menu(page, url)
+    page.click("#card-records")
+    page.click('[data-f="subscription.sgf"]')
+    page.click("#rv-home")
+    with page.expect_request("**/api/review/hint/stream?*"):
+        page.click("#rv-hint")
+    for control in ["#nav-lang", "#rv-only", "#rv-home", "#nav-lang"]:
+        page.click(control)
+        page.evaluate("() => new Promise(requestAnimationFrame)")
+        assert page.evaluate("hintStarts.map(x=>x.signal.aborted)") == [False], control
+    assert len(held) == 1
+    frame = {
+        "to_play": 1,
+        "move_count": 0,
+        "winrate_black": 0.56,
+        "score_lead_black": 1,
+        "recommend_pass": False,
+        "moves": [
+            {"point": 0, "order": 0, "pv": [0], "winrate_black": 0.56, "score_lead_black": 1}
+        ],
+        "visits": 20,
+        "budget_visits": 40,
+        "ai_visits": 40,
+        "ownership": [0.0] * 81,
+        "thinking": False,
+        "stop_reason": "visits",
+    }
+    held[0].fulfill(body=json.dumps(frame) + "\n", content_type="application/x-ndjson")
+    expect(page.locator("#rv-hint-sec .hint-row:visible").first).to_be_visible()
+    page.click("#nav-lang")
+    assert page.evaluate("hintStarts.length") == 1
+    with page.expect_request("**/api/review/hint/stream?*"):
+        page.click("#rv-next")
+    with page.expect_request("**/api/review/hint/stream?*"):
+        page.click("#rv-next")
+    assert page.evaluate("hintStarts[1].signal.aborted")
+    other = folder / "subscription-new.sgf"
+    other.write_bytes(b"(;SZ[9];B[bb];W[])")
+    with page.expect_request("**/api/review/hint/stream?*"):
+        page.evaluate("""() => window.dispatchEvent(new CustomEvent('open-review',
+            {detail: {file:'subscription-new.sgf',moves:2}}))""")
+    assert page.evaluate("hintStarts[2].signal.aborted && !hintStarts[3].signal.aborted")
+    page.click("#rv-hint")
+    assert page.evaluate(
+        "hintStarts.map(x=>new URL(x.url,location.href).searchParams.get('moves'))"
+    ) == ["0", "1", "2", "2"]
+    assert page.evaluate("hintStarts[3].signal.aborted")
+    # 同一浏览器上下文共享语言偏好，恢复进入本用例前的语言。
+    page.click("#nav-lang")
+    assert page.evaluate("hintStarts.length") == 4
+    for route in held[1:]:
+        route.abort("aborted")
+    page.close()
+    print("通过：首报前切语言、只看当前手与原位刷新复用订阅，导航换手和关闭有效")
+
+
+def review_recompute(ctx, url, folder):
+    """两个页面共享暂停前缀，重算首报之前即清掉旧局面和出题入口。"""
+    record = folder / "reset.sgf"
+    record.write_bytes(b"(;SZ[9];B[aa];W[cc];B[gg])")
+    cache = practice_cache(
+        record,
+        3,
+        {
+            1: {"point": 40, "winrate_black": 0.91, "score_lead_black": 9},
+        },
+        rates={0: 0.23, 1: 0.23},
+    )
+    data = json.loads(cache.read_text("utf-8"))
+    cache.unlink()
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    partial = {**data, "positions": data["positions"][:2]}
+    a = {
+        "job_id": "old",
+        "seq": 4,
+        "file": record.name,
+        "record_version": data["record_version"],
+        "status": "paused",
+        "progress": 2,
+        "total": 4,
+        "analysis": partial,
+    }
+    b = {
+        "job_id": "new",
+        "seq": 0,
+        "file": record.name,
+        "record_version": data["record_version"],
+        "status": "running",
+        "progress": 0,
+        "total": 4,
+    }
+    empty = {**b, "seq": 1, "analysis": {**data, "positions": []}}
+    error = {"code": "engine.exited", "args": {}}
+    sockets = []
+    pages = [ctx.new_page(), ctx.new_page()]
+
+    def control(route):
+        job = b if route.request.post_data_json["force"] else a
+        route.fulfill(json={"kind": "job", "job": job})
+
+    for p in pages:
+        p.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+        p.route("**/api/review/analyze", control)
+        p.route("**/api/review/snapshot?*", lambda r: r.fulfill(json={"kind": "job", "job": empty}))
+        menu(p, url)
+        p.click("#card-records")
+        p.click('[data-f="reset.sgf"]')
+        p.click("#rv-home")
+        expect(p.locator('#rv-keys [data-n="1"]')).to_have_count(1)
+        expect(p.locator("#rv-moveinfo")).to_contain_text("23.0%")
+    pages[0].click("#rv-analyze")
+    sockets[1].send(json.dumps({"type": "review_status", "job": {**b, "seq": 1}}))
+    for p in pages:
+        expect(p.locator("#rv-analysis-status")).to_have_attribute("data-state", "running")
+        expect(p.locator("#rv-keys [data-n]")).to_have_count(0)
+        expect(p.locator("#rv-moveinfo")).not_to_contain_text("23.0%")
+        expect(p.locator("#rv-quick")).to_be_hidden()
+    for p, ws in zip(pages, sockets, strict=True):
+        with p.expect_response("**/api/review/snapshot?*"):
+            ws.send(json.dumps({"type": "review_status", "job": a}))
+        ws.send(
+            json.dumps(
+                {
+                    "type": "review_error",
+                    "error": error,
+                    "job": {**b, "status": "error", "error": error, "seq": 2},
+                }
+            )
+        )
+        expect(p.locator("#rv-analysis-status")).to_have_attribute("data-state", "error")
+        expect(p.locator("#rv-keys [data-n]")).to_have_count(0)
+        expect(p.locator("#rv-moveinfo")).not_to_contain_text("23.0%")
+        p.close()
+    print("通过：重算前缀隔离、其他页面同步、首报前失败和过期事件")
+
+
+def review_snapshot_race(ctx, url, folder):
+    """终态重载与陌生作业核对交叉，两个返回顺序均须保留最新作业。"""
+    record = folder / "overlap.sgf"
+    record.write_bytes(b"(;SZ[9];B[aa];W[])")
+    practice_cache(record, 2, {})
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    detail = ctx.request.get(url + "/api/records/overlap.sgf").json()
+    initial = {
+        "file": record.name,
+        "record_version": detail["record_version"],
+        "job_id": "one",
+        "seq": 0,
+        "status": "paused",
+        "progress": 0,
+        "total": 3,
+    }
+    done = {**initial, "seq": 1, "status": "done", "progress": 3}
+    error = {"code": "engine.exited", "args": {}}
+    failed = {**initial, "job_id": "two", "seq": 1, "status": "error", "error": error}
+    for old_first in (True, False):
+        page = ctx.new_page()
+        sockets, reloads, snapshots = [], [], []
+        page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+        page.route(
+            "**/api/review/analyze", lambda r: r.fulfill(json={"kind": "job", "job": initial})
+        )
+        menu(page, url)
+        page.click("#card-records")
+        page.click('[data-f="overlap.sgf"]')
+        status = page.locator("#rv-analysis-status")
+        expect(status).to_have_attribute("data-state", "paused")
+        page.route("**/api/records/overlap.sgf", lambda route: reloads.append(route))
+        page.route("**/api/review/snapshot?*", lambda route: snapshots.append(route))
+        with page.expect_request("**/api/records/overlap.sgf"):
+            sockets[-1].send(json.dumps({"type": "review_done", "job": done}))
+        with page.expect_request("**/api/review/snapshot?*"):
+            sockets[-1].send(json.dumps({"type": "review_error", "job": failed, "error": error}))
+        # 浏览器分发 route 事件后，按指定顺序放行响应。
+        page.evaluate("() => new Promise(requestAnimationFrame)")
+        assert len(reloads) == len(snapshots) == 1
+        for old in (old_first, not old_first):
+            pending = reloads[0] if old else snapshots[0]
+            with page.expect_response(pending.request.url):
+                pending.fulfill(json=detail if old else {"kind": "job", "job": failed})
+            page.evaluate(
+                "() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))"
+            )
+            if old and old_first:
+                expect(status).to_have_text("整盘分析完成")
+            else:
+                expect(status).to_have_text("整盘分析失败")
+        expect(status).to_have_attribute("data-state", "error")
+        assert len(reloads) == len(snapshots) == 1
+        page.close()
+    print("通过：旧作业详情和新作业快照两种到达顺序保持相同结果")
+
+
 def quick_hint_priority(ctx, url, folder):
     """让整谱分别在推荐首报之前、补算等待中到达，核对两栏使用相同的一选。"""
     record = folder / "priority.sgf"
@@ -708,8 +1053,11 @@ def quick_hint_priority(ctx, url, folder):
     for before_first in (True, False):
         page = ctx.new_page()
         page.route_web_socket("**/ws", remember_socket)
+        page.route("**/api/review/snapshot?*", lambda r: r.fulfill(json={"kind":"job","job":{
+            "job_id":"fixture","seq":1,"file":record.name,"record_version":version,
+            "status":"running","progress":3,"total":3,"analysis":full}}))
         page.route(
-            "**/api/review/analyze", lambda r: r.fulfill(json={"ok": True, "status": "paused"})
+            "**/api/review/analyze", lambda r: r.fulfill(json={"kind": "idle", "status": "paused"})
         )
         menu(page, url)
         page.click("#card-records")
@@ -750,12 +1098,12 @@ def quick_hint_priority(ctx, url, folder):
             json.dumps(
                 {
                     "type": "review_status",
-                    "file": record.name,
+                    "job": {"job_id":"fixture","seq":1,"file": record.name,
                     "record_version": version,
                     "status": "running",
                     "progress": 3,
                     "total": 3,
-                    "analysis": full,
+                    "analysis": full},
                 }
             )
         )
@@ -781,7 +1129,7 @@ def quick_hint_priority(ctx, url, folder):
 def review_curve_layout(ctx, url, folder):
     # 用固定六题覆盖长清单，避免依赖引擎得出某个精确胜率。
     record = folder / "curve.sgf"
-    shutil.copyfile(FRONTEND.parent / "docs/product/sample.sgf", record)
+    shutil.copyfile(FRONTEND / "tests/fixtures/sample.sgf", record)
     picks = {
         n: {"point": i, "winrate_black": 0.5, "score_lead_black": 7 if n % 2 else -7}
         for i, n in enumerate([9, 14, 22, 30, 44, 59])
@@ -1164,6 +1512,8 @@ def resume_replaced_record(page, record):
 
 
 def terminal_retry(page, folder):
+    # 嵌套目录中可已有导入棋谱。重试只允许新增一份，原棋谱必须保持不变。
+    existing = {path: path.read_bytes() for path in folder.glob("*/*.sgf")}
     obstacle = folder / datetime.now().strftime("%Y-%m-%d")
     obstacle.write_bytes(b"busy")
     try:
@@ -1184,7 +1534,10 @@ def terminal_retry(page, folder):
     expect(page.locator("#save-notice")).to_be_hidden()
     assert not (folder / ".pending-result").exists()
     assert not (folder / ".unfinished.json").exists()
-    assert len(list(folder.glob("*/*.sgf"))) == 1
+    created = set(folder.glob("*/*.sgf")) - existing.keys()
+    assert len(created) == 1
+    assert next(iter(created)).parent == obstacle
+    assert all(path.read_bytes() == original for path, original in existing.items())
     page.click("#card-pvp")
     page.click("#dlg-start")
     move_count(page, 0)
@@ -1475,6 +1828,11 @@ def main():
                 analysis_accuracy(ctx, url)
                 quick_hint_versions(ctx, url, folder)
                 quick_hint_priority(ctx, url, folder)
+                review_snapshot_race(ctx, url, folder)
+                review_recompute(ctx, url, folder)
+                review_subscription(ctx, url, folder)
+                review_windows_cache(ctx, url, folder)
+                review_late_control(ctx, url, folder)
                 practice_review(ctx, url, folder)
                 practice_order(ctx, url, folder)
                 review_curve_layout(ctx, url, folder)

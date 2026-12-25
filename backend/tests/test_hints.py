@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
+from playgo import contracts as wire
 from playgo import main, settings
 from playgo.game import GameConfig, GameSession
 from playgo.hints import HintService
@@ -83,7 +84,10 @@ def stream(service, mgr, *, current=lambda: True, source=("test",), moves=None, 
 
 
 async def collect(iterator):
-    return [json.loads(line) async for line in iterator]
+    frames = [json.loads(line) async for line in iterator]
+    for frame in frames:
+        (wire.Failure if "error" in frame else wire.HintFrame).model_validate(frame)
+    return frames
 
 
 @pytest.mark.parametrize("count", [2, 7])

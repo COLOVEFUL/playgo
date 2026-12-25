@@ -6,12 +6,11 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import uuid4
 
-from playgo import settings
+from playgo import runtime, settings
 from playgo.rules import BLACK, WHITE, Board, IllegalMove, InitialStones, opponent
 from playgo.sgf import SgfGame, result_string
 
@@ -94,7 +93,7 @@ class GameSession:
             BLACK: PlayerClock(cfg.time),
             WHITE: PlayerClock(cfg.time),
         }
-        self._turn_started: float = time.monotonic()
+        self._turn_started: float = runtime.now()
         self.dead_stones: set[int] = set()
         self.score_preview: dict | None = None
         self.ai_thinking = False
@@ -173,7 +172,7 @@ class GameSession:
 
     def play(self, color: int, point: int) -> MoveRecord:
         self._check_turn(color)
-        self._advance_clock(color, time.monotonic())
+        self._advance_clock(color, runtime.now())
         if self.status == STATUS_ENDED:  # 落子瞬间恰好超时
             msg = "超时判负"
             raise IllegalMove(msg, code="game.ended_by_timeout")
@@ -182,7 +181,7 @@ class GameSession:
 
     def pass_move(self, color: int) -> MoveRecord:
         self._check_turn(color)
-        self._advance_clock(color, time.monotonic())
+        self._advance_clock(color, runtime.now())
         if self.status == STATUS_ENDED:
             msg = "超时判负"
             raise IllegalMove(msg, code="game.ended_by_timeout")
@@ -212,7 +211,7 @@ class GameSession:
     def resign(self, color: int) -> None:
         if self.status == STATUS_ENDED:
             return
-        self._advance_clock(self.to_play, time.monotonic())
+        self._advance_clock(self.to_play, runtime.now())
         if self.status != STATUS_ENDED:
             self._end(opponent(color), "resign")
 
@@ -254,7 +253,7 @@ class GameSession:
         for m in self.moves:
             self.board.play(m.color, m.point)
         self.to_play = opponent(self.moves[-1].color) if self.moves else self.cfg.initial_player
-        self._turn_started = time.monotonic()
+        self._turn_started = runtime.now()
 
     def seed_moves(self, moves: list[tuple[int, int | None]]) -> None:
         """复盘接管：以棋谱前缀开局（黑白轮转由棋谱保证；非法谱抛 IllegalMove）。
@@ -265,7 +264,7 @@ class GameSession:
             r = self.board.play(color, point)
             self.moves.append(MoveRecord(len(self.moves) + 1, color, point, r.captured, -1.0))
         self.to_play = opponent(moves[-1][0]) if moves else self.cfg.initial_player
-        self._turn_started = time.monotonic()
+        self._turn_started = runtime.now()
 
     # ── 计时驱动 ─────────────────────────────────────────
 
@@ -276,7 +275,7 @@ class GameSession:
         clock = self.clocks[self.to_play]
         if clock.unlimited:
             return False
-        now = time.monotonic()
+        now = runtime.now()
         if now - self._turn_started < (clock.byo_left if clock.in_byo else clock.main):
             return False
         self._advance_clock(self.to_play, now)
@@ -310,7 +309,7 @@ class GameSession:
                 out[str(c)] = {**clock.snapshot(), "display": -1}
                 continue
             if c == self.to_play and self.status == STATUS_PLAYING:
-                elapsed = time.monotonic() - self._turn_started
+                elapsed = runtime.now() - self._turn_started
                 if clock.in_byo:
                     disp = max(clock.byo_left - elapsed, 0.0)
                 else:
@@ -331,7 +330,7 @@ class GameSession:
         if self.status != STATUS_PLAYING:
             return False
         # 主动点目没有落子，冻结本手已用时间，保留尚未用完的读秒。
-        self._advance_clock(self.to_play, time.monotonic())
+        self._advance_clock(self.to_play, runtime.now())
         if self.status == STATUS_ENDED:
             return False
         self.status = STATUS_SCORING
@@ -346,7 +345,7 @@ class GameSession:
         self.status = STATUS_PLAYING
         self.dead_stones.clear()
         self.score_preview = None
-        self._turn_started = time.monotonic()
+        self._turn_started = runtime.now()
         return True
 
     def enter_scoring(self, dead_stones: set[int]) -> None:

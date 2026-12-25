@@ -5,14 +5,23 @@ import { createServer } from "vite";
 // 用项目已有的 Vite 加载 TypeScript；不启动 HTTP 服务或真实棋局。
 const vite = await createServer({
   configFile: false,
-  server: { middlewareMode: true, hmr: false, watch: null },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 });
-after(() => vite.close());
 const { trimTrend, acceptPoint, curvePoints, scoreParts } = await vite.ssrLoadModule("/src/analysis-view.ts");
 const { keyMoves, keyMoveChange } = await vite.ssrLoadModule("/src/key-moves.ts");
 const { bus } = await vite.ssrLoadModule("/src/api.ts");
 const { parseScale } = await vite.ssrLoadModule("/src/board-scale.ts");
+const { winrateChange, hintBackground } = await vite.ssrLoadModule("/src/hint-style.ts");
+const { assessMove, topPick } = await vite.ssrLoadModule("/src/move-grade.ts");
+const { carryReviewHints, streamPositionHints } = await vite.ssrLoadModule("/src/hint-history.ts");
+const { reviewQuickHint } = await vite.ssrLoadModule("/src/review-quick.ts");
+const { defaultAiStyle, difficultyDetails, difficultyLabel, difficultySummary } =
+  await vite.ssrLoadModule("/src/difficulty.ts");
+const { modelLabel, analysisSource } = await vite.ssrLoadModule("/src/model-label.ts");
+const { boards, pieces, parseKit, presets, signals, signalFill } = await vite.ssrLoadModule("/src/kit.ts");
+const { hintWeight } = await vite.ssrLoadModule("/src/hint-style.ts");
+after(() => vite.close());
 
 test("棋盘显示偏好只接受范围内的整数档位，缺失或损坏时使用自适应", () => {
   for (let level = -8; level <= 2; level++) assert.equal(parseScale(String(level)), level);
@@ -23,8 +32,7 @@ test("棋盘显示偏好只接受范围内的整数档位，缺失或损坏时�
 
 test("关键手按严重程度精选，精选和全部按手数升序，缺失数据不出题", async () => {
   const { readFile } = await import("node:fs/promises");
-  const html = await readFile(new URL("../../docs/product/review.html", import.meta.url), "utf8");
-  const sample = JSON.parse(html.match(/const sample = (\{.*\});/)[1]);
+  const sample = JSON.parse(await readFile(new URL("./fixtures/keys.json", import.meta.url), "utf8"));
   const record = { file: "sample.sgf", size: 19, record_version: "v",
     moves: sample.moves.map((point, i) => ({ color: 1 + i % 2, point })) };
   const data = { file: record.file, record_version: "v", perspective:"black", pick_version:2,
@@ -93,12 +101,6 @@ test("白方总分已含贴目，半目胜差保留原始目数", () => {
   assert.deepEqual(scoreParts({ black_area:184, white_area:184.5, margin:0.5 }, 7.5),
     { b:184, w:177, komi:7.5, total:184.5, margin:0.5 });
 });
-const { winrateChange, hintBackground } = await vite.ssrLoadModule("/src/hint-style.ts");
-const { assessMove, topPick } = await vite.ssrLoadModule("/src/move-grade.ts");
-const { carryReviewHints, streamPositionHints } = await vite.ssrLoadModule("/src/hint-history.ts");
-const { reviewQuickHint } = await vite.ssrLoadModule("/src/review-quick.ts");
-const { defaultAiStyle, difficultyDetails, difficultyLabel, difficultySummary } =
-  await vite.ssrLoadModule("/src/difficulty.ts");
 
 test("人类棋风默认按安装状态选择，兼容旧服务并区分两种 10K", () => {
   const status = {
@@ -117,7 +119,6 @@ test("人类棋风默认按安装状态选择，兼容旧服务并区分两种 1
   assert.equal(defaultAiStyle({ ...status, default_ai_style: "rank" }), "rank");
 });
 
-const { modelLabel, analysisSource } = await vite.ssrLoadModule("/src/model-label.ts");
 
 test("分析来源使用可读型号和真实预算，陌生权重不暴露原始文件或路径", () => {
   for (const [file, id] of [
@@ -559,8 +560,6 @@ test("整谱已有完整一选时直接复用，不额外发起低预算快搜",
   assert.equal(assessMove(before, current, 0, 1).grade, "bad");
 });
 
-const { boards, pieces, parseKit, presets, signals, signalFill } = await vite.ssrLoadModule("/src/kit.ts");
-const { hintWeight } = await vite.ssrLoadModule("/src/hint-style.ts");
 
 test("棋具偏好容错、分项选择与双损失色阶", () => {
   for (const raw of [null, "null", "{}", "bad", '{"piece":"__proto__","surface":false}']) {

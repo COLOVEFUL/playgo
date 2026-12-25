@@ -84,7 +84,8 @@ def _run(root: Path) -> dict:
     from playgo.sgf import parse_sgf  # noqa: PLC0415
 
     assert root / "records" == settings.RECORDS_DIR
-    sample = (ROOT / "docs/product/sample.sgf").read_bytes()
+    settings.RECORDS_DIR.mkdir(exist_ok=True)
+    sample = (ROOT / "frontend/tests/fixtures/sample.sgf").read_bytes()
     short = settings.RECORDS_DIR / "short.sgf"
     long = settings.RECORDS_DIR / "long.sgf"
     short.write_bytes(sample)
@@ -132,6 +133,7 @@ if __name__ == "__main__":
         target = Path(tmp).resolve()
         package = target / "backend/src/playgo"
         package.mkdir(parents=True)
-        for module in source.glob("*.py"):
-            shutil.copyfile(module, package / module.name)
+        shutil.copytree(
+            source, package, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__")
+        )
         print(json.dumps(_run(target), ensure_ascii=False))

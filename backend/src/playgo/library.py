@@ -42,7 +42,7 @@ def _inventory(root: Path) -> list[tuple[str, list[int]]]:
 
 
 def _analyzed(path: Path, version: str, opening: dict | None, item: dict) -> bool:
-    data = read_analysis(path, opening, item["size"], item["moves"] + 1)
+    data = read_analysis(path, opening, item["size"], item["moves"] + 1, key=item["file"])
     return bool(
         data
         and data.get("record_version") == version

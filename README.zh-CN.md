@@ -191,7 +191,7 @@
 
 ```
 ┌─────────────────────────── 浏览器 ────────────────────────────┐
-│  TypeScript + Canvas 2D（无框架，产物约 40 KB gzip）           │
+│  TypeScript + Canvas 2D，复盘右栏使用 Vue 3           │
 │  main.ts（路由） board.ts（棋盘渲染） audio.ts（WebAudio 音效）│
 │  screens/menu · play · review（三屏）                          │
 └───────▲───────────────────────────────────────▲───────────────┘
@@ -221,7 +221,7 @@
 
 ```
 ├── start.bat               一键启动（必要时构建 → 起服务 → 开浏览器）
-├── dev.bat                 调试入口（杀旧实例 → 强制重建前端 → 起服务）
+├── dev.bat                 调试入口（保存退出 → 重建前端 → 启动服务）
 ├── package.bat             打包发行版：前端+后端+引擎 → dist-app/（离线可玩）
 ├── backend/                Python 包（uv 管理）
 │   ├── src/playgo/
@@ -248,7 +248,7 @@
 │       ├── bundled/eigen-v1.19.0/   CPU 引擎
 │       ├── downloaded/       GPU 引擎、可选运行库与网络权重
 │       └── choice.json       用户引擎包选择（仅显式切换时写入）
-├── frontend/               TypeScript + Vite（无运行时框架）
+├── frontend/               TypeScript + Vite（复盘右栏使用 Vue 3）
 │   └── src/
 │       ├── board-art.ts    共用盘材、棋子与 AI 标记绘制
 │       ├── kit-picker.ts   棋具预览与本机偏好
@@ -324,7 +324,7 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 |---|---|---|
 | 后端 | **Python 3.11+ / FastAPI / uvicorn** | 子进程与管道的异步管理；类型化请求模型；原生 WebSocket |
 | 后端工具 | **uv**（依赖+虚拟环境）、**ruff**（lint/format）、**pytest** | 用 `uv_build` 打包，`uv run python -m playgo` 启动本机服务 |
-| 前端 | **TypeScript + Canvas 2D + Vite** | 棋盘是一整块自绘表面：无框架负担（产物约 40 KB gzip），渲染与 DPR 处理完全可控 |
+| 前端 | **TypeScript + Canvas 2D + Vite** | Canvas 保留棋盘绘制和点击命中，Vue 3 只管理整谱任务与关键手列表 |
 | 图表 | 手绘 Canvas 折线，配色经 CVD 校验 | 胜率曲线是单一分叉序列，引图表库得不偿失 |
 | 音效 | WebAudio 实时合成 | 无音频资源需要许可或分发 |
 | 持久化 | 标准 **SGF** 文件 + JSON 分析缓存 | 开放格式，任何围棋软件可读 |
@@ -359,7 +359,7 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 ### 环境要求
 
 - **Python 3.11+** 与 [uv](https://docs.astral.sh/uv/)
-- **Node.js 18+**（仅首次构建前端需要）
+- **Node.js 24.22.1 和 npm**（仅从源码构建时需要，发行包无需 Node）
 - GPU 可选。OpenCL 需要兼容显卡，TensorRT 选项面向 NVIDIA RTX，需要支持 CUDA 13.2 的驱动。
 
 ### Windows 一键启动
@@ -368,9 +368,10 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 双击  start.bat
 ```
 
-脚本会按需构建前端、同步后端依赖，等 [PlayGo 首页](http://127.0.0.1:8900/) 就绪后自动打开浏览器。
+首次启动允许联网准备 Python 3.12 和锁定依赖，源码运行缺少前端产物时也会构建页面。脚本等 [PlayGo 首页](http://127.0.0.1:8900/) 就绪后自动打开浏览器。
 使用期间请保留启动窗口。点击页面右上角「退出程序」并确认，或在启动窗口按 `Ctrl+C` 停止服务。再次双击会打开已有的 PlayGo，不会重启对局。
-从旧版升级时，先正常停止旧服务，重新构建前端，再用新版脚本启动。
+发行包首次可运行 `start.bat --prepare`，准备后用 `start.bat --offline`。启动器只复用构建标识与协议一致的服务，版本冲突时先在原窗口保存并退出。源码升级后重新构建页面并执行 `start.bat --prepare`。
+发行包的棋谱、未完局和可选引擎共用 `%LOCALAPPDATA%\PlayGo`，可用 `PLAYGO_HOME` 指定独立目录。源码版仍写入项目的 `records/` 与 `backend/engines/`。升级前退出并备份数据，解压到新目录，保留上个版本。需回退时先退出再启动原目录，不并行打开同一数据根。
 如果浏览器没有自动打开，可点击上面的链接。启动失败时窗口会保留报错信息。
 
 ### 手动分步
@@ -378,7 +379,7 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 ```bash
 # 1. 前端：安装工具链并构建静态产物
 cd frontend
-npm install
+npm ci
 npm run build            # 产出 frontend/dist/
 
 # 2. 后端：安装依赖（uv 创建 .venv）
@@ -415,14 +416,15 @@ TensorRT、Transformer OpenCL、GPU 经典版、CPU 轻量版。启动失败会�
 仅针对 19 路训练的 `lionffen_b6c64`，使用小棋盘时请先更新轻量模型。
 
 打包默认CPU轻量离线发行版：先下载CPU轻量包，再运行 `package.bat` →
-`dist-app/PlayGo`（已包含引擎与许可文本）。
+`dist-app/PlayGo-<构建号>`（含 CPU 资源和许可）。工作树有修改时生成 `candidate-<构建号>`，只用于验收。每个目录都有 `manifest.json`，运行 `start.bat --verify` 检查摘要。
+
+从根目录运行 `python tools/check.py` 做隔离回归。工具要求、Vue 对照和双版本演练见[工程交付](docs/engineering/delivery.md)。
 
 默认发行包不含 GPU 引擎、NVIDIA 运行库、GPU 模型和 Human SL（约 95 MB），均可在应用内按需下载。
 
 ### 开发模式
 
-一键调试入口（重启服务 + 部署最新代码：杀掉 8900 端口旧实例、强制重建
-前端、起服务，可反复执行）：
+调试入口先检查 Node 24.22.1，再请求匹配的源码服务保存退出，重建并启动。端口冲突或存盘失败会中止重启。
 
 ```
 双击  dev.bat

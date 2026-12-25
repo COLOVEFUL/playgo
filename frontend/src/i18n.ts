@@ -72,6 +72,7 @@ export function t(key: MsgKey, params?: Record<string, string | number>): string
 const ERR_KEY: Record<string, MsgKey> = {
   "app.exit_unavailable": "exit.unavailable",
   "app.exit_forbidden": "exit.forbidden",
+  "app.version_mismatch": "app.mismatch",
   "app.exiting": "exit.busy",
   "game.conflict": "err.game_conflict",
   "game.stale": "err.game_stale",

@@ -3,7 +3,7 @@ import { paintFace, paintMarker, paintStone } from "./board-art";
 import { t } from "./i18n";
 import { applyKit, boards, kit, pieces, presets, signals, type BoardKit } from "./kit";
 import { icon } from "./icons";
-import { toast } from "./main";
+import { toast } from "./ui/dialog";
 
 function paintSample(canvas: HTMLCanvasElement, draft: BoardKit, size: number, compact = false) {
   const ctx = canvas.getContext("2d")!;

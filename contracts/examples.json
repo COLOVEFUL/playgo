@@ -1,0 +1,182 @@
+{
+  "events": [
+    {
+      "job": {
+        "file": "tiny.sgf",
+        "job_id": "one",
+        "progress": 0,
+        "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+        "seq": 1,
+        "status": "running",
+        "total": 3
+      },
+      "type": "review_status"
+    },
+    {
+      "job": {
+        "backend": "eigen",
+        "file": "tiny.sgf",
+        "job_id": "one",
+        "model": "cpu-model",
+        "progress": 1,
+        "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+        "seq": 2,
+        "status": "running",
+        "total": 3,
+        "visits": 160
+      },
+      "position": {
+        "best": null,
+        "n": 0,
+        "ownership": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "score_lead_black": 2.0,
+        "winrate_black": 0.6
+      },
+      "type": "review_progress"
+    },
+    {
+      "job": {
+        "backend": "eigen",
+        "file": "tiny.sgf",
+        "job_id": "one",
+        "model": "cpu-model",
+        "progress": 2,
+        "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+        "seq": 3,
+        "status": "running",
+        "total": 3,
+        "visits": 160
+      },
+      "position": {
+        "best": null,
+        "n": 1,
+        "ownership": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "score_lead_black": 2.0,
+        "winrate_black": 0.61
+      },
+      "type": "review_progress"
+    },
+    {
+      "job": {
+        "backend": "eigen",
+        "eta": 0,
+        "file": "tiny.sgf",
+        "job_id": "one",
+        "model": "cpu-model",
+        "progress": 3,
+        "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+        "seq": 4,
+        "status": "running",
+        "total": 3,
+        "visits": 160
+      },
+      "position": {
+        "best": null,
+        "n": 2,
+        "ownership": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "score_lead_black": 2.0,
+        "winrate_black": 0.62
+      },
+      "type": "review_progress"
+    },
+    {
+      "job": {
+        "backend": "eigen",
+        "eta": 0,
+        "file": "tiny.sgf",
+        "job_id": "one",
+        "model": "cpu-model",
+        "progress": 3,
+        "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+        "seq": 5,
+        "status": "done",
+        "total": 3,
+        "visits": 160
+      },
+      "type": "review_done"
+    }
+  ],
+  "failure": {
+    "error": {
+      "args": {},
+      "code": "engine.exited"
+    },
+    "job": {
+      "backend": "eigen",
+      "error": {
+        "args": {},
+        "code": "engine.exited"
+      },
+      "file": "tiny.sgf",
+      "job_id": "two",
+      "model": "cpu-model",
+      "progress": 0,
+      "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+      "seq": 2,
+      "status": "error",
+      "total": 3,
+      "visits": 160
+    },
+    "type": "review_error"
+  },
+  "idle": {
+    "kind": "idle",
+    "status": "paused"
+  },
+  "quick": {
+    "move_count": 2,
+    "moves": [],
+    "pass_score_lead_black": null,
+    "pass_winrate_black": null,
+    "recommend_pass": false,
+    "record_version": "eb6d177aed568330e43a7d475de612e841c030020eb3e4a386b8e4b3735c99ad",
+    "score_lead_black": 2.0,
+    "to_play": 1,
+    "winrate_black": 0.62
+  },
+  "variation": {
+    "done": true,
+    "moves": [
+      {
+        "captured": [],
+        "color": 1,
+        "point": 0
+      },
+      {
+        "captured": [],
+        "color": 2,
+        "point": null
+      }
+    ]
+  }
+}

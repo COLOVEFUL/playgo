@@ -4,16 +4,23 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from typing import TYPE_CHECKING
 
 import uvicorn
 
 from playgo import main, settings
 
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
-def create_server(port: int, *, log_level: str = "info") -> uvicorn.Server:
+
+def create_server(
+    port: int, *, log_level: str = "info", application: FastAPI | None = None
+) -> uvicorn.Server:
+    application = application or main.app
     server = uvicorn.Server(
         uvicorn.Config(
-            main.app,
+            application,
             host=settings.HOST,
             port=port,
             proxy_headers=False,
@@ -25,7 +32,7 @@ def create_server(port: int, *, log_level: str = "info") -> uvicorn.Server:
     def stop() -> None:
         server.should_exit = True
 
-    main.state.request_exit = stop
+    application.state.playgo.request_exit = stop
     return server
 
 

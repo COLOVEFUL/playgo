@@ -4,13 +4,13 @@ import { GoBoard } from "./board";
 import { boardScaleControl, collapseScale } from "./board-scale";
 import { errText, t } from "./i18n";
 import { icon } from "./icons";
-import { coordName } from "./main";
+import { coordName } from "./domain/format";
 import { rateText } from "./hint-style";
 import type { KeyMove } from "./key-moves";
 import type { VariationMove } from "./types";
 
 export type Line = "played" | "top";
-type Chunk = { moves: VariationMove[]; done: boolean };
+type Chunk = Exclude<import("./types").VariationLine, { error: unknown }>;
 
 export async function* practiceLine(request: object, item: KeyMove, line: Line, signal: AbortSignal) {
   const point = line === "played" ? item.point : item.before.best!.point;

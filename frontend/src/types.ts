@@ -3,71 +3,24 @@
 export const BLACK = 1;
 export const WHITE = 2;
 
-export interface ClockView {
-  main: number;
-  byo_periods: number;
-  byo_left: number;
-  in_byo: boolean;
-  unlimited: boolean;
-  display: number; // 实时显示用剩余秒
-}
-
-export interface MoveInfo {
-  n: number;
-  color: number;
-  point: number | null;
-  captured: number[];
-  clock_left: number;
-}
-
-/** 后端统一错误载荷：稳定码 + 插值参数（文案由前端按语言组合）。 */
-export interface ErrPayload {
-  code: string;
-  args: Record<string, unknown>;
-}
-
-export interface ScorePreview {
-  black_area: number;
-  white_area: number;
-  winner: number;
-  margin: number;
-  ownership: number[];
-}
-
-export interface GameResult {
-  winner: number | null;
-  reason: string;
-  margin: number;
-  sgf_result: string;
-}
-
-export interface GameState {
-  saved_file?: string | null;
-  id: string;
-  mode: "pvp" | "ai";
-  difficulty: string;
-  ai_style: "rank" | "human";
-  human_color: number;
-  ai_color: number | null;
-  komi: number;
-  /** 复盘接管试下：黑白皆由玩家执，不限时，终局不存谱 */
-  takeover?: boolean;
-  review_source?: { file: string; moves: number; version?: string | null } | null;
-  time: { main: number; byo: number; periods: number };
-  names: { black: string; white: string };
-  status: "playing" | "scoring" | "ended";
-  to_play: number;
-  board: number[];
-  size: number;
-  moves: MoveInfo[];
-  captures: { black: number; white: number };
-  last_move: number | null;
-  clocks: Record<string, ClockView>;
-  result: GameResult | null;
-  dead_stones: number[];
-  score_preview: ScorePreview | null;
-  ai_thinking: boolean;
-}
+import type { components } from "./generated/api";
+type Wire = components["schemas"];
+export type ClockView = Wire["ClockView"];
+export type MoveInfo = Wire["MoveInfo"];
+export type ErrPayload = Wire["ErrPayload"];
+export type ScorePreview = Wire["ScorePreview"];
+export type GameState = Wire["GameState"];
+export type ReviewQuickHint = Wire["ReviewQuickHint"];
+export type PausedGame = Wire["PausedGame"];
+export type TrialSummary = Wire["TrialSummary"];
+export type SessionInfo = Wire["SessionInfo"];
+export type SessionView = Wire["SessionView"];
+export type ReviewControlReply = Wire["ReviewControlReply"];
+export type ReviewSnapshot = Wire["ReviewSnapshot"];
+export type ReviewEvent = Wire["ReviewEvent"];
+export type HintLine = Wire["HintLine"];
+export type VariationLine = Wire["VariationLine"];
+export type GameResult = Wire["Result"];
 
 /** 黑方视角的落子后估计。停一手、实战补算和旧缓存可能缺少数据。 */
 export interface MoveEstimate {
@@ -107,11 +60,6 @@ export interface HintPosition {
   moves: HintMove[];
 }
 
-/** 仅原谱单次快搜带内容版本，推荐流与对局接口不使用此类型。 */
-export interface ReviewQuickHint extends HintPosition {
-  record_version: string;
-}
-
 export interface HintData extends HintPosition {
   retained?: boolean;
   visits: number;
@@ -143,7 +91,7 @@ export interface RecordItem {
   file: string;
   cursor?: number | null;
   record_version?: string;
-  analysis_status?: ReviewStatus["status"] | "none";
+  analysis_status?: ReviewSnapshot["status"] | "none";
   size?: number; // 旧服务的棋谱列表未提供路数
   date: string;
   black: string;
@@ -230,62 +178,14 @@ export interface EngineStatus {
   installed?: Record<string, boolean>;
 }
 
-/** 服务重启后只恢复正式局的这一份摘要，用户继续后才激活棋局。 */
-export interface PausedGame {
-  id: string;
-  saved_at: string;
-  size: number;
-  move_count: number;
-  status: "playing" | "scoring";
-  mode: GameState["mode"];
-  names: GameState["names"];
-  to_play: number;
-}
-
-export interface TrialSummary {
-  id: string;
-  file: string;
-  source_move: number;
-  size: number;
-  names: GameState["names"];
-  move_count: number;
-  last_move: number | null;
-  status: GameState["status"];
-}
-
-export interface SessionInfo {
-  revision: string;
-  paused: PausedGame | null;
-  recovered: boolean;
-  finishing?: boolean;
-  error: string | null;
-  trials?: TrialSummary[]; // 缺少此字段的旧服务不会保存试下。
-  trial_error?: string | null;
-}
-
-export interface SessionView {
-  game: GameState | null;
-  session?: SessionInfo;
-}
-
 export type GameReply = GameState & { session?: SessionInfo };
 export type ExitReply = { exiting: true };
-
-export interface ReviewStatus {
-  file: string;
-  record_version?: string;
-  status: "queued" | "running" | "paused" | "done" | "error";
-  progress: number;
-  total: number;
-  eta?: number | null;
-  analysis?: ReviewAnalysis;
-}
 
 /** WS 事件 */
 export type WsEvent =
   | { type: "exiting" }
   | ({ type: "state" } & SessionView)
-  | { type: "clocks"; revision?: string; clocks: Record<string, ClockView>; to_play: number; status: string }
+  | { type: "clocks"; revision?: string; clocks: Record<string, ClockView>; to_play: 1 | 2; status: string }
   | { type: "engine"; engine: EngineStatus }
   | { type: "error"; error: ErrPayload }
   | { type: "saved"; path: string }
@@ -298,8 +198,5 @@ export type WsEvent =
       [k: string]: unknown;
     }
   | { type: "engine_restarted"; engine: EngineStatus }
-  | ({ type: "review_progress"; done: number; visits: number; position: ReviewPosition; model?: string; backend?: string } & ReviewStatus)
-  | ({ type: "review_status" } & ReviewStatus)
-  | { type: "review_done"; file: string; total: number; record_version?: string }
-  | { type: "review_error"; file: string; error: ErrPayload; record_version?: string }
+  | ReviewEvent
   | { type: "pong"; t: number };

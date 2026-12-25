@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import logging
 import re
 import time
@@ -15,19 +14,21 @@ import uuid
 from typing import TYPE_CHECKING, Literal
 
 from fastapi import (
+    APIRouter,
     Depends,
     FastAPI,
     HTTPException,
     Request,
-    Response,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import HTTPConnection  # noqa: TC002
 
-from playgo import settings
+from playgo import runtime, settings
+from playgo.contracts import NDJSON, StateReply
 from playgo.downloader import DownloadError, DownloadManager, installed, item_ids
 from playgo.errors import RecordError, err_detail, payload_of
 from playgo.game import (
@@ -38,23 +39,18 @@ from playgo.game import (
     GameConfig,
     GameSession,
 )
+from playgo.hint_response import hint_data
 from playgo.hints import HintService
 from playgo.katago import Analysis, EngineError, EngineManager, package_installed
 from playgo.library import RecordIndex
-from playgo.practice import PracticeReq, evaluate_choice
 from playgo.record_import import EXTENSIONS, import_text
+from playgo.records.source import _load_record, _read_review_analysis, _record_key
 from playgo.recovery import Checkpoint, RecoveryStore
-from playgo.review_cache import (
-    append_position,
-    load_prefix,
-    read_analysis,
-    review_opening,
-    valid_position,
-    write_complete,
-)
+from playgo.review.jobs import ReviewJobs
+from playgo.review.routes import ReviewAPI
 from playgo.review_quick import ReviewQuickCache
-from playgo.rules import BLACK, EMPTY, WHITE, IllegalMove, opponent
-from playgo.sgf import SgfGame, parse_sgf, save_record
+from playgo.rules import BLACK, EMPTY, WHITE, IllegalMove
+from playgo.sessions import SessionCoordinator
 from playgo.trials import TrialStore
 from playgo.variations import variation_stream
 
@@ -62,15 +58,20 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
     from pathlib import Path
 
-    from playgo.katago import KataGoEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("playgo.main")
 
 
-async def _require_running() -> None:
+async def _require_running(conn: HTTPConnection) -> None:
+    if conn.scope.get("method") == "POST":
+        version = conn.headers.get("x-playgo-build")
+        if (
+            settings.BUILD_ID != "source" or version is not None
+        ) and version != f"{settings.BUILD_ID}/{settings.PROTOCOL}":
+            raise HTTPException(409, err_detail("app.version_mismatch"))
     # FastAPI 读取请求体之后再检查，阻止已建立连接上的迟到请求。
-    if state.exit_task is not None:
+    if current_state().exit_task is not None:
         raise HTTPException(503, err_detail("app.exiting"))
 
 
@@ -83,18 +84,32 @@ async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         await shutdown()
 
 
-app = FastAPI(title="弈 · PlayGo", dependencies=[Depends(_require_running)], lifespan=_lifespan)
+router = APIRouter()
 
 
 class AppState:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        records: Path | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        engine: EngineManager | None = None,
+        recovery: RecoveryStore | None = None,
+        trials: TrialStore | None = None,
+        record_writer=None,
+    ) -> None:
+        self.records = records
+        self.clock = clock
+        self.record_writer = record_writer
+        self.sessions = SessionCoordinator(self)
         self.game: GameSession | None = None
-        self.recovery = RecoveryStore()
-        self.trials = TrialStore()
+        self.recovery = recovery if recovery is not None else RecoveryStore()
+        self.trials = trials if trials is not None else TrialStore()
         self.revision = uuid.uuid4().hex
-        self._saved_id: str | None = None
-        self._saved_file: str | None = None
-        self.engine = EngineManager()
+        self.notifications: set[asyncio.Task] = set()
+        self.saved_id: str | None = None
+        self.saved_file: str | None = None
+        self.engine = engine if engine is not None else EngineManager()
         self.hints = HintService()
         self.downloads = DownloadManager()
         self.clients: set[WebSocket] = set()
@@ -106,11 +121,8 @@ class AppState:
         # 缓存键为完整着法序列（悔棋重下同手数也会失效），值为分析结果
         self._hint_cache: tuple[tuple[tuple[int, int | None], ...], Analysis] | None = None
         self._terr_cache: tuple[tuple[tuple[int, int | None], ...], Analysis] | None = None
-        self._review_hint_cache = ReviewQuickCache()
-        self.review_jobs: dict[str, dict] = {}  # file -> {progress, done, ...}
-        self.review_lock = asyncio.Lock()
-        # 登记和替换只互斥同一谱。后台搜索本身仍由 review_lock 串行化。
-        self.review_controls: dict[str, asyncio.Lock] = {}
+        self.quick_cache = ReviewQuickCache()
+        self.reviews = ReviewJobs(self)
         self.library: RecordIndex | None = None
 
     def refresh_records(self) -> None:
@@ -144,8 +156,8 @@ class AppState:
             "game": g.snapshot()
             | {
                 "clocks": g.clock_view(),
-                "saved_file": self._saved_file
-                if g.id == self._saved_id and not self.recovery.finishing
+                "saved_file": self.saved_file
+                if g.id == self.saved_id and not self.recovery.finishing
                 else None,
             }
             if g
@@ -230,6 +242,11 @@ class AppState:
             return self.view()
         return g.snapshot() | {"clocks": g.clock_view(), "session": self.session_info()}
 
+    def notify(self, event: dict) -> None:
+        task = asyncio.create_task(self.broadcast(event))
+        self.notifications.add(task)
+        task.add_done_callback(self.notifications.discard)
+
     def emit_state(self, *, clocks_only: bool = False) -> None:
         """构造并广播状态事件（fire-and-forget 任务）。"""
         g = self.game
@@ -243,7 +260,7 @@ class AppState:
             }
         else:
             event = {"type": "state", **self.view()}
-        asyncio.ensure_future(self.broadcast(event))
+        self.notify(event)
 
     # ── AI 行棋编排 ─────────────────────────────────────
 
@@ -301,7 +318,7 @@ class AppState:
                 return
             if g.status == STATUS_ENDED:
                 self.changed(g)
-                await finalize_game()
+                await self.sessions.finalize()
             log.exception("AI 行棋失败: %s", e)
             asyncio.ensure_future(self.broadcast({"type": "error", "error": payload_of(e)}))
         finally:
@@ -388,6 +405,14 @@ class AppState:
 state = AppState()
 
 
+def current_state() -> AppState:
+    return runtime.active.get() or state
+
+
+async def finalize_game() -> None:
+    await current_state().sessions.finalize()
+
+
 # ── 请求模型 ─────────────────────────────────────────────
 
 
@@ -441,13 +466,6 @@ class CursorReq(BaseModel):
     moves: int = Field(ge=0, strict=True)
 
 
-class ReviewReq(BaseModel):
-    file: str
-    force: bool = False  # 自动进入复用合格缓存；手动按钮可强制重算
-    record_version: str | None = None
-    action: Literal["auto", "pause", "resume", "current"] = "auto"
-
-
 class TakeoverReq(SwitchReq):
     file: str
     record_version: str | None = None
@@ -467,19 +485,26 @@ class VariationReq(BaseModel):
 # ── REST API ─────────────────────────────────────────────
 
 
-@app.get("/api/state")
+@router.get("/api/build")
+async def build_identity() -> dict:
+    return {"app": "PlayGo", "build": settings.BUILD_ID, "protocol": settings.PROTOCOL}
+
+
+@router.get("/api/state", response_model=StateReply)
 async def get_state() -> dict:
+    local = current_state()
     return {
         "board_sizes": settings.BOARD_SIZES,
-        **state.view(),
-        "engine": state.engine.status(),
-        "downloading": state.downloads.busy,
+        **local.view(),
+        "engine": local.engine.status(),
+        "downloading": local.downloads.busy,
     }
 
 
-@app.post("/api/app/exit")
+@router.post("/api/app/exit")
 async def exit_app(req: GameAction, request: Request) -> dict:
     """只有本机同源页面可以请求停止拥有当前应用的服务。"""
+    local = current_state()
     host = request.headers.get("host", "")
     if (
         not request.client
@@ -489,40 +514,41 @@ async def exit_app(req: GameAction, request: Request) -> dict:
         or request.headers.get("content-type", "").split(";")[0].strip() != "application/json"
     ):
         raise HTTPException(403, err_detail("app.exit_forbidden"))
-    if not state.request_exit:
+    if not local.request_exit:
         raise HTTPException(409, err_detail("app.exit_unavailable"))
-    state.check(req.revision, required=True)
-    if state.downloads.busy:
+    local.check(req.revision, required=True)
+    if local.downloads.busy:
         raise HTTPException(409, err_detail("download.busy"))
-    if state.recovery.pending is not None:
+    if local.recovery.pending is not None:
         raise HTTPException(409, err_detail("recovery.result_pending"))
-    if state.recovery.error == "recovery.result_invalid":
+    if local.recovery.error == "recovery.result_invalid":
         raise HTTPException(409, err_detail("recovery.result_invalid"))
 
     # 写盘成功前不打断原局，首次让出事件循环前禁止换局、计时和迟到的应手。
-    g = state.game
+    g = local.game
     if g and g.cfg.takeover:
-        state.save_trial(g, required=True)
+        local.save_trial(g, required=True)
     elif g and g.status != STATUS_ENDED:
-        state.save(g, required=True)
-    state.game = None
-    state.revision = uuid.uuid4().hex
-    state.stop_ai()
-    state.engine.begin_shutdown()
-    state.exit_task = asyncio.create_task(_finish_exit(state.request_exit))
-    await asyncio.shield(state.exit_task)
+        local.save(g, required=True)
+    local.game = None
+    local.revision = uuid.uuid4().hex
+    local.stop_ai()
+    local.engine.begin_shutdown()
+    local.exit_task = asyncio.create_task(_finish_exit(local.request_exit))
+    await asyncio.shield(local.exit_task)
     return {"exiting": True}
 
 
-@app.post("/api/session/new")
+@router.post("/api/session/new")
 async def guarded_new_game(req: NewGameReq) -> dict:
     """专用入口避免在确认期间服务退回旧协议时无条件创建新局。"""
-    state.check(req.revision, required=True)
+    current_state().check(req.revision, required=True)
     return await new_game(req)
 
 
-@app.post("/api/game/new")
+@router.post("/api/game/new")
 async def new_game(req: NewGameReq) -> dict:
+    local = current_state()
     if req.size not in settings.BOARD_SIZES:
         raise HTTPException(400, err_detail("game.bad_board_size"))
     difficulty = settings.normalize_difficulty(req.difficulty)
@@ -530,7 +556,7 @@ async def new_game(req: NewGameReq) -> dict:
     if req.mode == "ai":
         if difficulty not in settings.DIFFICULTY_PRESETS:
             raise HTTPException(400, err_detail("game.bad_difficulty"))
-        human_installed = state.engine.status()["human_sl"]["installed"]
+        human_installed = local.engine.status()["human_sl"]["installed"]
         # 开局只解析一次。安装模型、切换引擎不会改变正在进行的对局模式。
         style = (
             settings.default_ai_style(human_installed=human_installed)
@@ -556,198 +582,157 @@ async def new_game(req: NewGameReq) -> dict:
         black_name="KataGo" if ai_color == BLACK else req.black_name,
         white_name="KataGo" if ai_color == WHITE else req.white_name,
     )
-    return await _switch(req, GameSession(cfg))
+    return await local.sessions.switch(req, GameSession(cfg))
 
 
 def _game(req: GameAction | None = None, *, require_revision: bool = False) -> GameSession:
-    state.check(req.revision if req else None, required=require_revision)
-    if not state.game:
+    local = current_state()
+    local.check(req.revision if req else None, required=require_revision)
+    if not local.game:
         raise HTTPException(400, err_detail("game.not_started"))
-    return state.game
+    return local.game
 
 
-def _guard_switch(req: SwitchReq, target: GameSession, *, restoring: bool) -> Checkpoint | None:
-    """只有正式棋需要用户决定保存或放弃。旧客户端的退出试下决定不删除试下。"""
-    old = state.game
-    trial = old is not None and old.cfg.takeover
-    formal = old is not None and not trial and old.status != STATUS_ENDED
-    replacing = not restoring and not target.cfg.takeover and state.recovery.paused is not None
-    rotating = target.cfg.takeover and bool(state.trials.games)
-    state.check(req.revision, required=req.decision is not None or restoring or trial or rotating)
-    if state.recovery.finishing:
-        raise HTTPException(409, err_detail("recovery.result_pending"))
-    if formal and old and target.cfg.takeover:
-        if req.decision != "suspend":
-            raise HTTPException(409, err_detail("game.conflict"))
-        return state.save(old, required=True)
-    if formal or replacing:
-        if req.decision != "discard":
-            raise HTTPException(409, err_detail("game.conflict"))
-    elif req.decision is not None and not (trial and req.decision == "discard"):
-        raise HTTPException(409, err_detail("game.stale"))
-    return None
-
-
-async def _switch(req: SwitchReq, target: GameSession, *, restoring: bool = False) -> dict:
-    """新旧试下一次写入。持久化成功前不改暂停状态、不取消 AI、不切换活动棋局。"""
-    paused = _guard_switch(req, target, restoring=restoring)
-    old = state.game if state.game and state.game.cfg.takeover else None
-    if target.cfg.takeover:
-        state.save_trial(target, old, required=True)
-        if paused:
-            state.recovery.paused = paused
-            state.recovery.recovered = False
-    else:
-        if old:
-            state.save_trial(old, required=True)
-        state.save(target, required=True)
-        state.recovery.paused = None
-        state.recovery.recovered = False
-    return await state.activate(target)
-
-
-@app.post("/api/game/suspend")
+@router.post("/api/game/suspend")
 async def suspend_game(req: GameAction) -> dict:
-    state.check(req.revision, required=True)
-    g = _game()
-    if g.cfg.takeover or g.status == STATUS_ENDED or state.recovery.paused is not None:
-        raise HTTPException(409, err_detail("game.conflict"))
-    state.recovery.paused = state.save(g, required=True)
-    state.recovery.recovered = False
-    return await state.activate(None)
+    return await current_state().sessions.suspend(req)
 
 
-@app.post("/api/game/restore")
+@router.post("/api/game/restore")
 async def restore_game(req: SwitchReq) -> dict:
-    state.check(req.revision, required=True)
-    saved = state.recovery.paused
-    if saved is None:
-        raise HTTPException(409, err_detail("game.stale"))
-    return await _switch(req, saved.restore(), restoring=True)
+    return await current_state().sessions.restore(req)
 
 
-@app.post("/api/game/retry-save")
+@router.post("/api/game/retry-save")
 async def retry_save(req: GameAction) -> dict:
-    state.check(req.revision, required=True)
-    if state.trials.error == "trial.save_failed" and state.game and state.game.cfg.takeover:
-        state.save_trial(state.game, required=True)
-        state.emit_state()
-        return state.view()
-    if state.recovery.error != "recovery.save_failed":
+    local = current_state()
+    local.check(req.revision, required=True)
+    if local.trials.error == "trial.save_failed" and local.game and local.game.cfg.takeover:
+        local.save_trial(local.game, required=True)
+        local.emit_state()
+        return local.view()
+    if local.recovery.error != "recovery.save_failed":
         raise HTTPException(409, err_detail("game.conflict"))
-    if state.recovery.pending is not None:
-        await finalize_game()
+    if local.recovery.pending is not None:
+        await local.sessions.finalize()
     else:
         g = _game()
         if g.cfg.takeover or g.status == STATUS_ENDED:
             raise HTTPException(409, err_detail("game.conflict"))
-        state.save(g, required=True)
-    state.emit_state()
-    return state.view()
+        local.save(g, required=True)
+    local.emit_state()
+    return local.view()
 
 
 async def _move_error(g: GameSession, exc: IllegalMove) -> HTTPException:
+    local = current_state()
     if exc.code == "game.ended_by_timeout":
-        state.changed(g)
-        await finalize_game()
-        await state.hints.cancel_stale()
-        state.emit_state()
+        local.changed(g)
+        await local.sessions.finalize()
+        await local.hints.cancel_stale()
+        local.emit_state()
     return HTTPException(400, err_detail(exc.code, exc.params))
 
 
-@app.post("/api/game/move")
+@router.post("/api/game/move")
 async def play_move(req: MoveReq) -> dict:
+    local = current_state()
     g = _game(req)
-    if state._ai_needs_move():
+    if local._ai_needs_move():
         raise HTTPException(409, err_detail("game.not_your_turn"))
     try:
         g.play(g.to_play, req.point)
     except IllegalMove as e:
         raise await _move_error(g, e) from e
-    state.changed(g)
-    await state.hints.cancel_stale()
-    state.emit_state()
-    if state.game is not g:
+    local.changed(g)
+    await local.hints.cancel_stale()
+    local.emit_state()
+    if local.game is not g:
         return {"ok": True}
-    state.schedule_ai()
+    local.schedule_ai()
     return {"ok": True}
 
 
-@app.post("/api/game/pass")
+@router.post("/api/game/pass")
 async def pass_move(req: GameAction | None = None) -> dict:
+    local = current_state()
     g = _game(req)
-    if state._ai_needs_move():
+    if local._ai_needs_move():
         raise HTTPException(409, err_detail("game.not_your_turn"))
     try:
         g.pass_move(g.to_play)
     except IllegalMove as e:
         raise await _move_error(g, e) from e
-    state.changed(g)
-    await state.hints.cancel_stale()
-    state.emit_state()
-    if state.game is not g:
+    local.changed(g)
+    await local.hints.cancel_stale()
+    local.emit_state()
+    if local.game is not g:
         return {"ok": True}
     if g.status == STATUS_SCORING:
-        await state.auto_scoring()
+        await local.auto_scoring()
     else:
-        state.schedule_ai()
+        local.schedule_ai()
     return {"ok": True}
 
 
-@app.post("/api/game/score")
+@router.post("/api/game/score")
 async def request_score(req: GameAction | None = None) -> dict:
     """对弈中主动点目：引擎判定死活并给出预览（已在点目则幂等返回）。"""
+    local = current_state()
     g = _game(req)
     if g.status == STATUS_ENDED:
         raise HTTPException(400, err_detail("game.ended"))
     entered = g.request_scoring()
     if g.status == STATUS_ENDED:
-        state.stop_ai()
+        local.stop_ai()
         exc = IllegalMove("超时判负", code="game.ended_by_timeout")
         raise await _move_error(g, exc)
     if entered:
-        state.stop_ai()
+        local.stop_ai()
         g.ai_thinking = False
-        state.changed(g)
-        await state.hints.cancel_stale()
-        state.emit_state()
-        if state.game is g:
-            await state.auto_scoring()
+        local.changed(g)
+        await local.hints.cancel_stale()
+        local.emit_state()
+        if local.game is g:
+            await local.auto_scoring()
     return {"ok": True, "score_preview": g.score_preview}
 
 
-@app.post("/api/game/resign")
+@router.post("/api/game/resign")
 async def resign(req: ResignReq) -> dict:
+    local = current_state()
     g = _game(req, require_revision=True)
     if g.status == STATUS_ENDED:
         raise HTTPException(400, err_detail("game.ended"))
-    state.stop_ai()
+    local.stop_ai()
     g.resign(req.color)
-    state.changed(g)
-    await finalize_game()
-    await state.hints.cancel_stale()
-    state.emit_state()
+    local.changed(g)
+    await local.sessions.finalize()
+    await local.hints.cancel_stale()
+    local.emit_state()
     return {"ok": True, "result": g.result}
 
 
-@app.post("/api/game/undo")
+@router.post("/api/game/undo")
 async def undo(req: GameAction | None = None) -> dict:
+    local = current_state()
     g = _game(req)
     n = g.undo()
     if not n:
         return {"ok": False, "undid": 0}
-    state.stop_ai()
+    local.stop_ai()
     g.ai_thinking = False
-    state.changed(g)
-    await state.hints.cancel_stale()
-    state._hint_cache = None
-    state._terr_cache = None
-    state.emit_state()
+    local.changed(g)
+    await local.hints.cancel_stale()
+    local._hint_cache = None
+    local._terr_cache = None
+    local.emit_state()
     return {"ok": True, "undid": n}
 
 
-@app.post("/api/game/dead-stones")
+@router.post("/api/game/dead-stones")
 async def set_dead_stones(req: DeadStonesReq) -> dict:
+    local = current_state()
     g = _game(req)
     if g.score_preview is None or any(
         not 0 <= p < len(g.board.grid) or not g.board.grid[p] for p in req.points
@@ -757,13 +742,14 @@ async def set_dead_stones(req: DeadStonesReq) -> dict:
         g.set_dead_stones(set(req.points))
     except IllegalMove as e:
         raise HTTPException(400, err_detail(e.code, e.params)) from e
-    state.changed(g)
-    state.emit_state()
+    local.changed(g)
+    local.emit_state()
     return {"ok": True, "score_preview": g.score_preview}
 
 
-@app.post("/api/game/confirm-score")
+@router.post("/api/game/confirm-score")
 async def confirm_score(req: GameAction | None = None) -> dict:
+    local = current_state()
     g = _game(req, require_revision=True)
     if g.status == STATUS_SCORING and g.score_preview is None:
         raise HTTPException(409, err_detail("game.stale"))
@@ -771,62 +757,37 @@ async def confirm_score(req: GameAction | None = None) -> dict:
         g.confirm_score()
     except IllegalMove as e:
         raise HTTPException(400, err_detail(e.code, e.params)) from e
-    state.changed(g)
-    await finalize_game()
-    await state.hints.cancel_stale()
-    state.emit_state()
+    local.changed(g)
+    await local.sessions.finalize()
+    await local.hints.cancel_stale()
+    local.emit_state()
     return {"ok": True, "result": g.result}
 
 
-@app.post("/api/game/resume")
+@router.post("/api/game/resume")
 async def resume_game(req: GameAction | None = None) -> dict:
     """拒绝点目结果，返回对弈（手数不动；若轮到 AI 则重新驱动行棋）。"""
+    local = current_state()
     g = _game(req)
     if not g.resume():
         raise HTTPException(400, err_detail("scoring.not_active"))
-    state.changed(g)
-    await state.hints.cancel_stale()
-    state.emit_state()
-    if state.game is not g:
+    local.changed(g)
+    await local.hints.cancel_stale()
+    local.emit_state()
+    if local.game is not g:
         return {"ok": True}
-    state.schedule_ai()
+    local.schedule_ai()
     return {"ok": True}
 
 
-async def finalize_game() -> None:
-    """先固化终局，再存谱和清理。重启时可以没有活动会话。"""
-    g = state.game
-    store = state.recovery
-    if store.pending is None and (
-        not g or g.status != STATUS_ENDED or g.cfg.takeover or state._saved_id == g.id
-    ):
-        return
-    try:
-        pending = store.prepare_result(g, settings.RECORDS_DIR)
-        path = save_record(pending.record, settings.RECORDS_DIR)
-        if state._saved_id != pending.game_id:
-            state._saved_id = pending.game_id
-            state._saved_file = path.relative_to(settings.RECORDS_DIR).as_posix()
-            asyncio.ensure_future(
-                state.broadcast(
-                    {"type": "saved", "path": str(path.relative_to(settings.PROJECT_DIR))}
-                )
-            )
-            log.info("棋谱已保存: %s", path)
-        store.complete_result()
-        state.refresh_records()
-    except (OSError, ValueError):
-        log.exception("终局存谱或清理恢复记录失败")
-        store.error = "recovery.save_failed"
-
-
-@app.get("/api/game/hint/stream")
+@router.get("/api/game/hint/stream", response_class=StreamingResponse, responses=NDJSON)
 async def hint_stream() -> StreamingResponse:
+    local = current_state()
     g = _game()
     moves = [(m.color, m.point) for m in g.moves]
     return StreamingResponse(
-        state.hints.stream(
-            state.engine,
+        local.hints.stream(
+            local.engine,
             moves,
             to_move=g.to_play,
             size=g.board.size,
@@ -834,7 +795,7 @@ async def hint_stream() -> StreamingResponse:
             initial_stones=g.cfg.initial_stones,
             source=(g.id,),
             is_current=lambda: (
-                state.game is g
+                local.game is g
                 and g.status == STATUS_PLAYING
                 and moves == [(m.color, m.point) for m in g.moves]
             ),
@@ -844,30 +805,9 @@ async def hint_stream() -> StreamingResponse:
     )
 
 
-def _hint_data(ana: Analysis, to_play: int, move_count: int) -> dict:
-    return {
-        "to_play": to_play,
-        "move_count": move_count,
-        "winrate_black": ana.winrate_black,
-        "score_lead_black": ana.score_lead_black,
-        "recommend_pass": ana.top_is_pass,
-        "pass_winrate_black": ana.pass_winrate_black,
-        "pass_score_lead_black": ana.pass_score_lead_black,
-        "moves": [
-            {
-                "point": m["point"],
-                "pv": m.get("pv") or [m["point"]],
-                "winrate_black": m["winrate_black"],
-                "score_lead_black": m["score_lead_black"],
-                "order": m["order"],
-            }
-            for m in ana.best_moves[: settings.HINT_MOVE_COUNT]
-        ],
-    }
-
-
-@app.get("/api/game/hint")
+@router.get("/api/game/hint")
 async def hint(previous: bool = False) -> dict | None:
+    local = current_state()
     g = _game()
     to_play, move_count = g.to_play, len(g.moves)
     try:
@@ -875,32 +815,32 @@ async def hint(previous: bool = False) -> dict | None:
             if not g.moves:
                 return None
             history = [(m.color, m.point) for m in g.moves]
-            before = await state.hints.previous(
-                state.engine,
+            before = await local.hints.previous(
+                local.engine,
                 history,
                 size=g.board.size,
                 komi=g.cfg.komi,
                 initial_stones=g.cfg.initial_stones,
                 is_current=lambda: (
-                    state.game is g
+                    local.game is g
                     and g.status == STATUS_PLAYING
                     and history == [(m.color, m.point) for m in g.moves]
                 ),
             )
-            return _hint_data(before, history[-1][0], move_count - 1) if before else None
-        ana = await state.analyze_current(territory=False)
+            return hint_data(before, history[-1][0], move_count - 1) if before else None
+        ana = await local.analyze_current(territory=False)
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
     assert ana is not None
-    return _hint_data(ana, to_play, move_count)
+    return hint_data(ana, to_play, move_count)
 
 
-@app.get("/api/game/territory")
+@router.get("/api/game/territory")
 async def territory() -> dict:
     g = _game()
     move_count = len(g.moves)
     try:
-        ana = await state.analyze_current(territory=True)
+        ana = await current_state().analyze_current(territory=True)
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
     assert ana is not None
@@ -917,12 +857,13 @@ async def territory() -> dict:
 
 
 def _library() -> RecordIndex:
-    if state.library is None or state.library.root != settings.RECORDS_DIR:
-        state.library = RecordIndex(settings.RECORDS_DIR)
-    return state.library
+    local = current_state()
+    if local.library is None or local.library.root != runtime.records_dir():
+        local.library = RecordIndex(runtime.records_dir())
+    return local.library
 
 
-@app.get("/api/records")
+@router.get("/api/records")
 async def records(
     offset: int = 0, limit: int = 30, meta: bool = False, refresh: bool = False
 ) -> dict | list[dict]:
@@ -934,11 +875,11 @@ async def records(
                 await asyncio.wait_for(library.first.wait(), 0.07)
         else:
             await library.first.wait()
-    page = library.page(max(0, offset), min(100, max(1, limit)), state.review_jobs)
+    page = library.page(max(0, offset), min(100, max(1, limit)), current_state().reviews.active)
     return page if meta else page["items"]
 
 
-@app.post("/api/records/cursor")
+@router.post("/api/records/cursor")
 async def remember_cursor(req: CursorReq) -> dict:
     library = _library()
     if req.file not in library.entries:
@@ -948,7 +889,7 @@ async def remember_cursor(req: CursorReq) -> dict:
     return {"ok": library.remember(req.file, req.record_version, req.moves)}
 
 
-@app.post("/api/records/import")
+@router.post("/api/records/import")
 async def import_record(request: Request, filename: str) -> dict:
     """接收原始文件，不依赖 multipart；校验成功才以 SGF 写入独立棋谱库路径。"""
     extension = filename.lower().rpartition(".")[2]
@@ -965,51 +906,15 @@ async def import_record(request: Request, filename: str) -> dict:
         raise HTTPException(400, err_detail(exc.code, exc.params)) from exc
     except (ValueError, LookupError, OverflowError) as exc:
         raise HTTPException(400, err_detail("record.invalid_sgf")) from exc
-    folder = settings.RECORDS_DIR / "imported"
+    folder = runtime.records_dir() / "imported"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{uuid.uuid4().hex}.sgf"
     target.write_text(text, encoding="utf-8", newline="")
-    state.refresh_records()
-    return {"file": target.relative_to(settings.RECORDS_DIR).as_posix()}
+    current_state().refresh_records()
+    return {"file": target.relative_to(runtime.records_dir()).as_posix()}
 
 
-def _record_path(file_path: str) -> Path:
-    """校验真实文件，并合并相对路径里的分隔符和点目录。"""
-    folder = settings.RECORDS_DIR.resolve()
-    f = (folder / file_path.replace("\\", "/")).resolve()
-    if not f.is_relative_to(folder) or not f.is_file() or f.suffix.lower() != ".sgf":
-        raise HTTPException(404, err_detail("record.not_found"))
-    return f
-
-
-def _record_key(path: Path) -> str:
-    return path.relative_to(settings.RECORDS_DIR.resolve()).as_posix()
-
-
-def _read_record(file_path: str) -> tuple[bytes, Path, str]:
-    f = _record_path(file_path)
-    try:
-        raw = f.read_bytes()
-    except OSError as exc:
-        raise HTTPException(404, err_detail("record.not_found")) from exc
-    return raw, f, hashlib.sha256(raw).hexdigest()
-
-
-def _parse_record(raw: bytes) -> SgfGame:
-    try:
-        return parse_sgf(raw)
-    except RecordError as exc:
-        raise HTTPException(400, err_detail(exc.code, exc.params)) from exc
-    except (ValueError, LookupError) as exc:
-        raise HTTPException(400, err_detail("record.invalid_sgf")) from exc
-
-
-def _load_record(file_path: str) -> tuple[SgfGame, Path, str]:
-    raw, path, version = _read_record(file_path)
-    return _parse_record(raw), path, version
-
-
-@app.get("/api/records/{file_path:path}")
+@router.get("/api/records/{file_path:path}")
 async def record_detail(file_path: str) -> dict:
     g, f, version = await asyncio.to_thread(_load_record, file_path)
     file_path = _record_key(f)
@@ -1036,86 +941,10 @@ async def record_detail(file_path: str) -> dict:
     }
 
 
-def _read_review_analysis(f: Path, game: SgfGame) -> dict | None:
-    return read_analysis(f, review_opening(game), game.size, len(game.moves) + 1)
-
-
-@app.get("/api/review/hint/stream")
-async def review_hint_stream(file: str, moves: int) -> StreamingResponse:
-    sgf, path, _ = _load_record(file)
-    n = max(0, min(moves, len(sgf.moves)))
-    hist = list(sgf.moves[:n])
-    return StreamingResponse(
-        state.hints.stream(
-            state.engine,
-            hist,
-            to_move=opponent(hist[-1][0]) if hist else sgf.initial_player,
-            size=sgf.size,
-            komi=sgf.komi,
-            initial_stones=sgf.initial_stones,
-            source=(file, path.stat().st_mtime_ns),
-            is_current=lambda: True,
-        ),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
-
-
-def _check_quick_source(file: str, path: Path, version: str) -> None:
-    # 同一份字节已解析过。仅在内容变化时重验新谱，区分损坏与正常换谱。
-    raw, current, digest = _read_record(file)
-    if current != path or digest != version:
-        _parse_record(raw)
-        raise HTTPException(409, err_detail("record.stale"))
-
-
-def _quick_visits(manager: EngineManager, engine: KataGoEngine) -> int:
-    if state.exit_task is not None:
-        raise HTTPException(503, err_detail("app.exiting"))
-    if manager is not state.engine or not manager.is_current(engine):
-        raise HTTPException(503, err_detail("engine.exited"))
-    return settings.HINT_VISITS if engine.is_gpu else settings.HINT_VISITS_CPU
-
-
-@app.get("/api/review/hint")
-async def review_hint(file: str, moves: int, record_version: str, response: Response) -> dict:
-    """原谱前缀的单次补算。文件版本取自打开详情时读取的原始字节。"""
-    sgf, path, version = await asyncio.to_thread(_load_record, file)
-    if version != record_version or not 0 <= moves <= len(sgf.moves):
-        raise HTTPException(409, err_detail("record.stale"))
-    cache = state._review_hint_cache
-    manager = state.engine
-    try:
-        engine = await manager.ensure_started()
-        visits = _quick_visits(manager, engine)
-        key = (path, version, moves, visits)
-        data = cache.get(engine, key)
-        if data is None:
-            hist = list(sgf.moves[:moves])
-            to_move = opponent(hist[-1][0]) if hist else sgf.initial_player
-            ana = await manager.analyze(
-                hist,
-                to_move=to_move,
-                max_visits=visits,
-                size=sgf.size,
-                komi=sgf.komi,
-                initial_stones=sgf.initial_stones,
-            )
-            data = _hint_data(ana, to_move, moves) | {"record_version": version}
-    except EngineError as e:
-        raise HTTPException(503, err_detail(e.code, e.params)) from e
-    # 即使命中缓存，等待引擎就绪期间也可能换谱。终检之后直到发布不再让出执行权。
-    await asyncio.to_thread(_check_quick_source, file, path, version)
-    if _quick_visits(manager, engine) != visits:
-        raise HTTPException(503, err_detail("engine.exited"))
-    cache.remember(engine, key, data)
-    response.headers["Cache-Control"] = "no-store"
-    return data
-
-
-@app.post("/api/hint/variation")
+@router.post("/api/hint/variation", response_class=StreamingResponse, responses=NDJSON)
 async def hint_variation(req: VariationReq) -> StreamingResponse:
     """只读推演，复盘和对局都从点击时的局面和候选主线出发。"""
+    local = current_state()
     if (req.file is None) == (req.game_id is None):
         raise HTTPException(400, err_detail("move.illegal"))
     if (req.played and req.file is None) or (not req.played and req.pv[0] is None):
@@ -1140,14 +969,14 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
 
         def current() -> bool:
             return (
-                state.game is g
+                local.game is g
                 and g.status == STATUS_PLAYING
                 and history == [(m.color, m.point) for m in g.moves]
             )
 
     return StreamingResponse(
         variation_stream(
-            state.engine,
+            local.engine,
             history,
             req.pv,
             limit=req.limit,
@@ -1163,23 +992,23 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
     )
 
 
-@app.post("/api/session/trial")
+@router.post("/api/session/trial")
 async def restore_trial(req: RestoreTrialReq) -> dict:
     """按稳定 ID 恢复，不能让另一页刷新后的第 2 个位置代替原来选中的棋局。"""
-    state.check(req.revision, required=True)
-    trial = next((item for item in state.trials.games if item.id == req.id), None)
-    if trial is None or (state.game and state.game.id == req.id):
+    local = current_state()
+    local.check(req.revision, required=True)
+    trial = next((item for item in local.trials.games if item.id == req.id), None)
+    if trial is None or (local.game and local.game.id == req.id):
         raise HTTPException(409, err_detail("game.stale"))
-    return await _switch(req, trial.restore())
+    return await local.sessions.switch(req, trial.restore())
 
 
-@app.post("/api/session/takeover")
+@router.post("/api/session/takeover")
 async def guarded_takeover(req: TakeoverReq) -> dict:
-    state.check(req.revision, required=True)
+    current_state().check(req.revision, required=True)
     return await review_takeover(req)
 
 
-@app.post("/api/review/takeover")
 async def review_takeover(req: TakeoverReq) -> dict:
     """复盘接管：从棋谱第 moves 手的局面起，开一盘黑白皆由玩家执的试下对局。
 
@@ -1210,327 +1039,28 @@ async def review_takeover(req: TakeoverReq) -> dict:
             g.play(g.to_play, req.point)
     except IllegalMove as e:
         raise HTTPException(400, err_detail(e.code, e.params)) from e
-    return await _switch(req, g)
+    return await current_state().sessions.switch(req, g)
 
 
-def _review_pick(ana: Analysis) -> dict | None:
-    """保留一选自身的胜率和目差。停一手为一选时不能把次选落点存成一选。"""
-    if ana.top_is_pass:
-        return {
-            "point": None,
-            "winrate_black": ana.pass_winrate_black,
-            "score_lead_black": ana.pass_score_lead_black,
-        }
-    pick = next((move for move in ana.best_moves if move.get("order") == 0), None)
-    if pick is None:
-        return None
-    return {key: pick[key] for key in ("point", "winrate_black", "score_lead_black")}
-
-
-@app.post("/api/review/practice", response_model=None)
-async def practice(req: PracticeReq) -> dict | StreamingResponse:
-    sgf, path, version = _load_record(req.file)
-    if version != req.record_version or req.n > len(sgf.moves):
-        raise HTTPException(409, err_detail("record.stale"))
-    data = state.review_jobs.get(_record_key(path), {}).get("analysis")
-    if not req.matches(data, sgf.size**2):
-        # 重算期间旧完整缓存仍可匹配原题；两者都不符时禁止静默改题。
-        data = await asyncio.to_thread(_read_review_analysis, path, sgf)
-    if not data or not req.matches(data, sgf.size**2):
-        raise HTTPException(409, err_detail("practice.unavailable"))
-    if req.line is None:
-        result = await evaluate_choice(sgf, req, data, state.engine)
-        if _load_record(req.file)[2] != version:
-            raise HTTPException(409, err_detail("record.stale"))
-        return result
-    color, played = sgf.moves[req.n - 1]
-    first = played if req.line == "played" else data["positions"][req.n - 1]["best"]["point"]
-    if req.point != first:
-        raise HTTPException(409, err_detail("practice.unavailable"))
-    engine = state.engine.engine
-    if not engine or engine.model.name != req.model or engine.backend != req.backend:
-        raise HTTPException(409, err_detail("practice.unavailable"))
-    return StreamingResponse(
-        variation_stream(
-            state.engine,
-            sgf.moves[: req.n - 1],
-            [first],
-            limit=10,
-            size=sgf.size,
-            komi=sgf.komi,
-            initial_stones=sgf.initial_stones,
-            initial_player=sgf.initial_player,
-            played_color=color,
-            current=lambda: state.engine.engine is engine,
-        ),
-        media_type="application/x-ndjson",
-    )
-
-
-def _review_progress(job: dict) -> dict:
-    return {
-        "status": job["status"],
-        "progress": job["progress"],
-        "total": job["total"],
-        "eta": job.get("eta"),
-        "record_version": job["version"],
-    }
-
-
-async def _review_status(file: str, job: dict, *, snapshot: bool = False) -> None:
-    event = {"type": "review_status", "file": file, **_review_progress(job)}
-    if snapshot:
-        event["analysis"] = job.get("analysis")
-    await state.broadcast(event)
-
-
-def _review_matches(data: dict | None, metadata: dict, game: SgfGame) -> bool:
-    if not data or not isinstance(data.get("positions"), list):
-        return False
-    return (
-        all(data.get(k) == v for k, v in metadata.items() if k not in {"visits", "file"})
-        and str(data.get("file")).replace("\\", "/") == metadata["file"].replace("\\", "/")
-        and type(data.get("visits")) is int
-        and data["visits"] >= metadata["visits"]
-        and len(data["positions"]) == len(game.moves) + 1
-        and all(valid_position(p, n, game.size**2) for n, p in enumerate(data["positions"]))
-    )
-
-
-def _verify_source(path: Path, version: str) -> None:
-    if hashlib.sha256(path.read_bytes()).hexdigest() != version:
-        raise RecordError(code="record.stale")
-
-
-def _check_review(job: dict, path: Path) -> None:
-    if state.engine.engine is not job["engine"]:
-        raise EngineError(code="engine.exited")
-    stat = path.stat()
-    if stat.st_mtime_ns != job["mtime"] or stat.st_size != job["size"]:
-        raise RecordError(code="record.stale")
-
-
-async def _review_write(func, *args):
-    # 取消协程不会中断文件线程。完成本次写入才允许后继任务复用相同临时路径。
-    write = asyncio.create_task(asyncio.to_thread(func, *args))
-    try:
-        return await asyncio.shield(write)
-    except asyncio.CancelledError:
-        await write
-        raise
-
-
-def _check_positions(valid: bool) -> None:
-    if not valid:
-        raise EngineError(code="review.invalid_result")
-
-
-async def _advance_review(
-    job: dict, game: SgfGame, path: Path, partial: Path, metadata: dict
-) -> None:
-    engine = job["engine"]
-    total = job["total"]
-    times: list[float] = []
-    while job["progress"] < total:
-        await job["gate"].wait()
-        if state.review_lock.locked():
-            job["status"] = "queued"
-            await _review_status(metadata["file"], job)
-        async with state.review_lock:
-            if not job["gate"].is_set():
-                continue
-            if job["status"] == "queued":
-                job["status"] = "running"
-                await _review_status(metadata["file"], job)
-            while job["progress"] < total and job["gate"].is_set():
-                _check_review(job, path)
-                n = job["progress"]
-                start = time.monotonic()
-                ana = await engine.analyze(
-                    list(game.moves[:n]),
-                    to_move=opponent(game.moves[n - 1][0]) if n else game.initial_player,
-                    max_visits=metadata["visits"],
-                    size=game.size,
-                    komi=game.komi,
-                    initial_stones=game.initial_stones,
-                    priority=-100,
-                    strict_review=True,
-                )
-                _check_review(job, path)
-                position = {
-                    "n": n,
-                    "winrate_black": ana.winrate_black,
-                    "score_lead_black": ana.score_lead_black,
-                    "best": _review_pick(ana),
-                    "ownership": ana.ownership,
-                }
-                _check_positions(valid_position(position, n, game.size**2))
-                # 先验证未经舍入的原始值，避免越界值和布尔值被取整为合法归属。
-                position["ownership"] = [round(v, 3) for v in ana.ownership]
-                await _review_write(append_position, partial, metadata, position)
-                _check_review(job, path)
-                job["analysis"]["positions"].append(position)
-                job["progress"] = n + 1
-                times.append(time.monotonic() - start)
-                if len(times) >= 3:
-                    job["eta"] = round(sum(times[-12:]) / min(12, len(times)) * (total - n - 1))
-                await state.broadcast(
-                    {
-                        "type": "review_progress",
-                        **_review_progress(job),
-                        "file": metadata["file"],
-                        "model": metadata["model"],
-                        "backend": metadata["backend"],
-                        "visits": metadata["visits"],
-                        "done": n + 1,
-                        "position": position,
-                    }
-                )
-
-
-async def _run_review(job: dict, req: ReviewReq, game: SgfGame, path: Path) -> None:
-    try:
-        engine = job["engine"] = await state.engine.ensure_started()
-        _check_review(job, path)
-        metadata = {
-            "file": req.file,
-            "visits": settings.review_visits(is_gpu=engine.is_gpu),
-            "perspective": "black",
-            "pick_version": 2,
-            "model": engine.model.name,
-            "backend": engine.backend,
-            "record_mtime_ns": job["mtime"],
-            "record_size": job["size"],
-            "record_version": job["version"],
-            "opening": review_opening(game),
-        }
-        partial = path.with_suffix(".analysis.partial.ndjson")
-        total = job["total"]
-        cached = None if req.force else await asyncio.to_thread(_read_review_analysis, path, game)
-        prefix = (
-            []
-            if req.force
-            else await asyncio.to_thread(load_prefix, partial, metadata, total, game.size)
-        )
-        if prefix or not _review_matches(cached, metadata, game):
-            data = metadata | {"positions": prefix}
-            job.update(analysis=data, progress=len(prefix))
-            if prefix:
-                await _review_status(req.file, job, snapshot=True)
-            await _advance_review(job, game, path, partial, metadata)
-            output = path.with_suffix(".analysis.json")
-            _check_positions(_review_matches(data, metadata, game))
-            temporary = await _review_write(write_complete, output, data)
-            await asyncio.to_thread(_verify_source, path, job["version"])
-            _check_review(job, path)
-            temporary.replace(output)
-            with contextlib.suppress(OSError):
-                partial.unlink(missing_ok=True)
-        job.update(done=True, status="done", progress=total)
-        state.refresh_records()
-        job.pop("analysis", None)
-        await state.broadcast(
-            {
-                "type": "review_done",
-                "file": req.file,
-                "total": total,
-                "record_version": job["version"],
-            }
-        )
-    except Exception as exc:
-        log.exception("复盘分析失败: %s", exc)
-        job.update(error=str(exc), status="error")
-        job.pop("analysis", None)
-        await state.broadcast(
-            {
-                "type": "review_error",
-                "file": req.file,
-                "error": payload_of(exc),
-                "record_version": job["version"],
-            }
-        )
-
-
-@app.post("/api/review/analyze")
-async def review_analyze(req: ReviewReq) -> dict:
-    key = _record_key(_record_path(req.file))
-    async with state.review_controls.setdefault(key, asyncio.Lock()):
-        return await _submit_review(req.model_copy(update={"file": key}))
-
-
-async def _submit_review(req: ReviewReq) -> dict:
-    sgf, path, version = _load_record(req.file)
-    if req.record_version is not None and req.record_version != version:
-        raise HTTPException(409, err_detail("record.stale"))
-    job = state.review_jobs.get(req.file)
-    pause = req.action in {"pause", "current"}
-    if job and job.get("task") and not job["task"].done():
-        if job["version"] != version or (
-            job["status"] == "paused"
-            and (
-                req.force
-                or (
-                    req.action == "resume"
-                    and job.get("engine") is not None
-                    and job["engine"] is not state.engine.engine
-                )
-            )
-        ):
-            job["task"].cancel()
-            await asyncio.gather(job["task"], return_exceptions=True)
-            # 取消期间文件可能再次被外部替换，不能把旧请求套到新内容。
-            sgf, path, version = _load_record(req.file)
-            if req.record_version is not None and req.record_version != version:
-                raise HTTPException(409, err_detail("record.stale"))
-        else:
-            if pause:
-                job["gate"].clear()
-                job["status"] = "paused"
-            elif req.action == "resume" and job["status"] == "paused":
-                job["status"] = "queued" if state.review_lock.locked() else "running"
-                job["gate"].set()
-            if req.action != "auto":
-                await _review_status(req.file, job)
-            return {
-                "ok": True,
-                "already_running": True,
-                **_review_progress(job),
-                "analysis": job.get("analysis"),
-            }
-    if pause:
-        return {"ok": True, "status": "done" if job and job.get("done") else "paused"}
-    stat = path.stat()
-    gate = asyncio.Event()
-    gate.set()
-    job = {
-        "progress": 0,
-        "done": False,
-        "total": len(sgf.moves) + 1,
-        "status": "queued" if state.review_lock.locked() else "running",
-        "gate": gate,
-        "version": version,
-        "mtime": stat.st_mtime_ns,
-        "size": stat.st_size,
-    }
-    state.review_jobs[req.file] = job
-    job["task"] = asyncio.create_task(_run_review(job, req, sgf, path))
-    return {"ok": True, **_review_progress(job)}
-
+review = ReviewAPI(current_state, review_takeover)
+router.include_router(review.router)
 
 # ── 引擎管理 ─────────────────────────────────────────────
 
 
-@app.get("/api/engines/status")
+@router.get("/api/engines/status")
 async def engine_status() -> dict:
-    st = state.engine.status()
-    st["downloading"] = state.downloads.busy
+    local = current_state()
+    st = local.engine.status()
+    st["downloading"] = local.downloads.busy
     st["installed"] = {i: installed(i) for i in item_ids()}
     return st
 
 
-@app.post("/api/engines/download")
+@router.post("/api/engines/download")
 async def engine_download(req: DownloadReq) -> dict:
-    if state.downloads.busy:
+    local = current_state()
+    if local.downloads.busy:
         raise HTTPException(409, err_detail("download.busy"))
 
     loop = asyncio.get_running_loop()
@@ -1538,16 +1068,16 @@ async def engine_download(req: DownloadReq) -> dict:
     def on_progress(ev: dict) -> None:
         # 下载回调来自工作线程，只能回到主循环后创建广播任务。
         loop.call_soon_threadsafe(
-            lambda: asyncio.create_task(state.broadcast({"type": "download", **ev}))
+            lambda: asyncio.create_task(local.broadcast({"type": "download", **ev}))
         )
 
     try:
-        state.downloads.start(req.ids, on_progress)
+        local.downloads.start(req.ids, on_progress)
     except DownloadError as e:
         raise HTTPException(409, err_detail(e.code, e.params)) from e
 
     # 仅成功下载后才重启以拾取新文件。保留显式选择，未选择时按安装状态推导。
-    download_task = state.downloads.task
+    download_task = local.downloads.task
     assert download_task is not None
 
     async def _after() -> None:
@@ -1555,53 +1085,55 @@ async def engine_download(req: DownloadReq) -> dict:
             await download_task
         except Exception:
             log.exception("引擎下载未完成，保留当前进程")
-            await state.broadcast({"type": "engine", "engine": state.engine.status()})
+            await local.broadcast({"type": "engine", "engine": local.engine.status()})
             return
         with contextlib.suppress(Exception):
-            await state.hints.cancel_all()
-            await state.engine.restart()
+            await local.hints.cancel_all()
+            await local.engine.restart()
         # 引擎重启会杀死在途查询，AI 回合可能无人再驱动——清缓存并补排一次
-        state._hint_cache = None
-        state._terr_cache = None
-        state._review_hint_cache.clear()
-        state.schedule_ai()
-        await state.broadcast({"type": "engine_restarted", "engine": state.engine.status()})
+        local._hint_cache = None
+        local._terr_cache = None
+        local.quick_cache.clear()
+        local.schedule_ai()
+        await local.broadcast({"type": "engine_restarted", "engine": local.engine.status()})
 
     asyncio.create_task(_after())
     return {"ok": True}
 
 
-@app.post("/api/engines/select")
+@router.post("/api/engines/select")
 async def engine_select(req: SelectReq) -> dict:
+    local = current_state()
     pkg = settings.PACKAGES.get(req.id)
     if pkg is None:
         raise HTTPException(400, err_detail("engine.bad_package", {"id": req.id}))
     if not package_installed(pkg):
         raise HTTPException(400, err_detail("engine.package_not_installed", {"id": req.id}))
     try:
-        await state.hints.cancel_all()
-        await state.engine.select(req.id)
+        await local.hints.cancel_all()
+        await local.engine.select(req.id)
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
     # 新引擎的判断与旧缓存无关；若正值 AI 回合，重启后需要重新驱动
-    state._hint_cache = None
-    state._terr_cache = None
-    state._review_hint_cache.clear()
-    state.schedule_ai()
-    await state.broadcast({"type": "engine_restarted", "engine": state.engine.status()})
+    local._hint_cache = None
+    local._terr_cache = None
+    local.quick_cache.clear()
+    local.schedule_ai()
+    await local.broadcast({"type": "engine_restarted", "engine": local.engine.status()})
     return {"ok": True}
 
 
 # ── WebSocket ────────────────────────────────────────────
 
 
-@app.websocket("/ws")
+@router.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
+    local = current_state()
     await ws.accept()
-    state.clients.add(ws)
+    local.clients.add(ws)
     try:
-        await ws.send_json({"type": "state", **state.view()})
-        await ws.send_json({"type": "engine", "engine": state.engine.status()})
+        await ws.send_json({"type": "state", **local.view()})
+        await ws.send_json({"type": "engine", "engine": local.engine.status()})
         while True:
             msg = await ws.receive_json()
             match msg.get("type"):
@@ -1610,7 +1142,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        state.clients.discard(ws)
+        local.clients.discard(ws)
 
 
 # ── 生命周期 ─────────────────────────────────────────────
@@ -1618,41 +1150,46 @@ async def ws_endpoint(ws: WebSocket) -> None:
 
 async def _ticker() -> None:
     """每 0.5s 驱动计时；状态变化或每秒广播时钟。"""
+    local = current_state()
     last_bcast = 0.0
     while True:
         await asyncio.sleep(0.5)
-        g = state.game
+        g = local.game
         if not g:
             continue
         changed = g.tick()
-        now = time.monotonic()
+        now = runtime.now()
         if changed:
-            state.changed(g)
+            local.changed(g)
             if g.status == STATUS_ENDED:
-                await finalize_game()
-            await state.hints.cancel_stale()
-            state.emit_state()
+                await local.sessions.finalize()
+            await local.hints.cancel_stale()
+            local.emit_state()
         elif now - last_bcast >= 1.0 and g.status == STATUS_PLAYING:
             last_bcast = now
-            previous = state.recovery.error
-            state.periodic_save(g, now)
-            state.emit_state(clocks_only=previous == state.recovery.error)
+            previous = local.recovery.error
+            local.periodic_save(g, now)
+            local.emit_state(clocks_only=previous == local.recovery.error)
 
 
 async def startup() -> None:
-    state.recovery.load(settings.RECORDS_DIR)
-    state.trials.load(settings.RECORDS_DIR)
-    if state.recovery.pending is not None:
-        await finalize_game()
+    local = current_state()
+    runtime.records_dir().mkdir(parents=True, exist_ok=True)
+    if isinstance(local.engine, EngineManager):
+        settings.prepare_engine_dirs()
+    local.recovery.load(runtime.records_dir())
+    local.trials.load(runtime.records_dir())
+    if local.recovery.pending is not None:
+        await local.sessions.finalize()
     _library().start()
-    state.ticker = asyncio.create_task(_ticker())
+    local.ticker = asyncio.create_task(_ticker())
 
     async def _warm_engine() -> None:
         try:
-            await state.engine.ensure_started()
+            await local.engine.ensure_started()
             # 预热查询：触发模型加载/OpenCL 调优，并探测引擎实例是否卡死
             # （卡死会被 EngineManager 自动重启重试，避免对局中才暴露）
-            await state.engine.analyze(
+            await local.engine.analyze(
                 [],
                 to_move=BLACK,
                 max_visits=5,
@@ -1660,23 +1197,28 @@ async def startup() -> None:
                 komi=settings.KOMI,
                 timeout=300,
             )
-            await state.broadcast({"type": "engine", "engine": state.engine.status()})
+            await local.broadcast({"type": "engine", "engine": local.engine.status()})
         except EngineError as e:
             log.warning("引擎不可用: %s", e)
-            await state.broadcast({"type": "engine", "engine": state.engine.status()})
+            await local.broadcast({"type": "engine", "engine": local.engine.status()})
 
-    state.warmup = asyncio.create_task(_warm_engine())
+    local.warmup = asyncio.create_task(_warm_engine())
 
 
 async def _stop_analysis() -> None:
-    state.engine.begin_shutdown()
-    tasks = [job["task"] for job in state.review_jobs.values() if job.get("task")]
-    tasks.extend(t for t in (state.ticker, state.warmup, state._ai_task) if t)
+    local = current_state()
+    local.engine.begin_shutdown()
+    tasks = [job["task"] for job in local.reviews.active.values() if job.get("task")]
+    tasks.extend(local.notifications)
+    tasks.extend(t for t in (local.ticker, local.warmup, local._ai_task) if t)
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
-    await state.hints.cancel_all()
-    await state.engine.shutdown()
+    # 在协程第一次运行前取消的任务没有机会执行 finally。
+    local.reviews.active.clear()
+    local.reviews.recent.clear()
+    await local.hints.cancel_all()
+    await local.engine.shutdown()
 
 
 async def _finish_exit(stop: Callable[[], None]) -> None:
@@ -1684,42 +1226,68 @@ async def _finish_exit(stop: Callable[[], None]) -> None:
     try:
         await _stop_analysis()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(state.broadcast({"type": "exiting"}), timeout=1)
+            await asyncio.wait_for(current_state().broadcast({"type": "exiting"}), timeout=1)
     finally:
         stop()
 
 
 async def shutdown() -> None:
-    g = state.game
-    if state.recovery.pending is not None:
-        await finalize_game()
+    local = current_state()
+    g = local.game
+    if local.recovery.pending is not None:
+        await local.sessions.finalize()
     elif g and g.cfg.takeover:
-        state.save_trial(g)
+        local.save_trial(g)
     elif g and g.status != STATUS_ENDED:
-        state.save(g)
-    if state.exit_task:
-        await asyncio.shield(state.exit_task)
+        local.save(g)
+    if local.exit_task:
+        await asyncio.shield(local.exit_task)
     else:
         await _stop_analysis()
-    if state.library:
-        await state.library.close(cancel_scan=True)
+    if local.library:
+        await local.library.close(cancel_scan=True)
 
 
-# ── 前端静态托管 ─────────────────────────────────────────
-
-
-if settings.FRONTEND_DIST.exists():
-    app.mount(
-        "/assets",
-        StaticFiles(directory=settings.FRONTEND_DIST / "assets"),
-        name="assets",
-    )
-
-    @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(settings.FRONTEND_DIST / "index.html")
-
-
-@app.exception_handler(HTTPException)
 async def http_exc_handler(_req, exc: HTTPException) -> JSONResponse:
     return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+
+def create_app(
+    *,
+    records: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    engine: EngineManager | None = None,
+    recovery: RecoveryStore | None = None,
+    trials: TrialStore | None = None,
+    record_writer=None,
+    _default: bool = False,
+) -> FastAPI:
+    local = (
+        state
+        if _default
+        else AppState(
+            records=records,
+            clock=clock,
+            engine=engine,
+            recovery=recovery,
+            trials=trials,
+            record_writer=record_writer,
+        )
+    )
+    api = FastAPI(title="弈 · PlayGo", dependencies=[Depends(_require_running)], lifespan=_lifespan)
+    api.state.playgo = local
+    api.add_middleware(runtime.ApplicationScope, resolve=lambda: state if _default else local)
+    api.exception_handler(HTTPException)(http_exc_handler)
+    api.include_router(router)
+    static = settings.FRONTEND_DIST
+    if (static / "assets").is_dir() and (static / "index.html").is_file():
+        api.mount("/assets", StaticFiles(directory=static / "assets"), name="assets")
+
+        @api.get("/", include_in_schema=False)
+        async def index() -> FileResponse:
+            return FileResponse(static / "index.html", headers={"Cache-Control": "no-store"})
+
+    return api
+
+
+app = create_app(_default=True)

@@ -315,7 +315,7 @@ Switching languages preserves the board size and position.
 
 ```
 ┌─────────────────────────── Browser ───────────────────────────┐
-│  TypeScript + Canvas 2D (no framework, ~40 KB gzipped)        │
+│  TypeScript + Canvas 2D, Vue 3 review panel        │
 │  main.ts (router)  board.ts (renderer)  audio.ts (WebAudio)   │
 │  screens/menu · play · review                                  │
 └───────▲───────────────────────────────────────▲───────────────┘
@@ -345,7 +345,7 @@ Switching languages preserves the board size and position.
 
 ```
 ├── start.bat               One-click launcher (build if needed → serve → open browser)
-├── dev.bat                 Debug entry (kill old instance → force frontend rebuild → serve)
+├── dev.bat                 Debug entry (save and exit → rebuild frontend → serve)
 ├── package.bat             Bundles frontend+backend+engines into dist-app/ (offline-ready)
 ├── backend/                Python package (uv-managed)
 │   ├── src/playgo/
@@ -375,7 +375,7 @@ Switching languages preserves the board size and position.
 │       ├── bundled/eigen-v1.19.0/   CPU engine
 │       ├── downloaded/       GPU engines, optional runtimes and model weights
 │       └── choice.json       User's package choice (written on explicit switch)
-├── frontend/               TypeScript + Vite (no runtime framework)
+├── frontend/               TypeScript + Vite and a Vue 3 review panel
 │   └── src/
 │       ├── board-art.ts    Shared board, stone and AI marker drawing
 │       ├── kit-picker.ts   Board style preview and local preferences
@@ -465,7 +465,7 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 |---|---|---|
 | Backend | **Python 3.11+ / FastAPI / uvicorn** | subprocess management and async I/O for the engine pipes; typed request models; first-class WebSocket |
 | Backend tooling | **uv** (deps + venv), **ruff** (lint/format), **pytest** | Built with `uv_build`. Run the local server with `uv run python -m playgo` |
-| Frontend | **TypeScript + Canvas 2D, Vite** | a Go board is one big custom-drawn surface; no framework overhead (~40 KB gz), full control of rendering, DPR-correct drawing |
+| Frontend | **TypeScript + Canvas 2D, Vite** | Canvas handles the board and pointer input. Vue 3 renders the review job controls and key moves |
 | Charts | hand-rolled canvas lines, colors validated for CVD | the win-rate curve is one diverging series; a charting library would outweigh it |
 | Audio | WebAudio synthesis | zero audio assets to license or ship |
 | Persistence | plain **SGF** files + JSON analysis cache | open format readable by any Go tool |
@@ -512,7 +512,7 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 ### Prerequisites
 
 - **Python 3.11+** and [uv](https://docs.astral.sh/uv/)
-- **Node.js 18+** (only to build the frontend once)
+- **Node.js 24.22.1 and npm** for source builds only
 - Optional GPU with OpenCL support. For TensorRT, use an NVIDIA RTX GPU with a
   driver that supports CUDA 13.2.
 
@@ -522,13 +522,14 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 double-click  start.bat
 ```
 
-The launcher builds the frontend if needed, syncs the backend dependencies and
+The launcher prepares Python 3.12 and locked dependencies online on first use. It builds missing frontend assets in a source checkout and
 opens your browser when the [PlayGo home page](http://127.0.0.1:8900/) is ready.
 Keep the terminal open while playing. Select **Exit PlayGo** in the top right and
 confirm, or press `Ctrl+C` in the terminal to stop the server.
 Double-click again to reopen the running game without restarting it.
-When upgrading from an earlier version, stop the old server, rebuild the frontend
-and start PlayGo with the updated launcher.
+Run `start.bat --prepare` once online and `start.bat --offline` for offline use. Only a matching service build and protocol may be reused. Save and exit the existing session first if there is a conflict. After a source upgrade, rebuild the frontend and rerun preparation.
+
+Packaged versions share records, recovery data and optional engines under `%LOCALAPPDATA%\PlayGo` or a dedicated `PLAYGO_HOME`. Source checkouts use `records/` and `backend/engines/`. Exit and back up the data before upgrading to a separate directory. To roll back, exit and launch the previous prepared folder. Run only one service per data directory.
 If the browser does not open, use the link above. If startup fails, the terminal
 stays open so you can read the error.
 
@@ -537,7 +538,7 @@ stays open so you can read the error.
 ```bash
 # 1. Frontend: install dev tools and build the static bundle
 cd frontend
-npm install
+npm ci
 npm run build            # outputs frontend/dist/
 
 # 2. Backend: install dependencies (creates .venv via uv)
@@ -580,7 +581,9 @@ Classic installations can start offline. Updates keep the old files, including
 the 19×19-specific `lionffen_b6c64`. Update CPU Lite for smaller boards.
 
 To distribute the default CPU-only offline copy: download the CPU package, then
-`package.bat` → `dist-app/PlayGo` (CPU engine/model and license texts included).
+`package.bat` → `dist-app/PlayGo-<build>` (CPU engine, model and license texts included). A modified source tree produces a local `candidate-<build>` folder. Use `start.bat --verify` to check the files against `manifest.json`.
+
+Run `python tools/check.py` at the repository root for isolated regression checks. See the [delivery guide](docs/engineering/delivery.md) for prerequisites and the CPU upgrade rehearsal.
 
 The default `package.bat` distribution includes only the CPU lite engine and model.
 GPU engines, NVIDIA runtimes, GPU models and Human SL (~95 MB) are optional
@@ -588,9 +591,7 @@ in-app downloads and are excluded from the release.
 
 ### Development mode
 
-One-click debug entry (restart + redeploy: kills any old instance on port
-8900, force-rebuilds the frontend, starts the server; safe to run
-repeatedly):
+The debug launcher checks Node 24.22.1, asks a matching development service to save and exit, then rebuilds and starts PlayGo. A conflicting port or failed save stops the restart.
 
 ```
 double-click  dev.bat

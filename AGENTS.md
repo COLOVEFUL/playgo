@@ -1,13 +1,13 @@
 # 弈 · PlayGo
 
-本地围棋程序。后端在 `backend/src/playgo/`（Python、FastAPI），前端在 `frontend/src/`（原生 TypeScript、Canvas，中英双语）。对弈、推荐、形势判断和复盘共用一个 KataGo analysis 子进程。
+本地围棋程序。后端在 `backend/src/playgo/`（Python、FastAPI），前端在 `frontend/src/`（TypeScript、Canvas、Vue 3 复盘右栏，中英双语）。对弈、推荐、形势判断和复盘共用一个 KataGo analysis 子进程。
 
 ## 操作边界与数据保护
 
-- **重启前先检查并保护未完棋局。** 每个服务最多一盘活动棋，返回菜单不会停表或暂停 AI。`dev.bat` 会强制停止 8900 上的服务并重建前端。
+- **重启前先检查并保护未完棋局。** 每个服务最多一盘活动棋，返回菜单不会停表或暂停 AI。`dev.bat` 先校验 Node，再请求同协议源码服务保存退出并重建前端。端口冲突或存盘失败时停止调试启动。
 - 测试开局、接管、终局、恢复或大棋谱库时，**用独立实例和临时棋谱目录**。确认前端连到测试端口，避免写入用户的 `records/`。
-- `start.bat` 会复用已有服务和前端产物。后端改动需重启，静态页面改动需重新构建。用 `python -m playgo` 绑定本机退出操作。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
-- 引擎程序、模型、`choice.json` 和 `KataGoData/` 不入库。`package.bat` 重建 `dist-app/`，按白名单打包 CPU 轻量引擎、模型及许可。
+- `start.bat` 只复用同一构建、协议的服务。发行包数据在 `%LOCALAPPDATA%\PlayGo`，开发环境仍用仓库目录。后端改动需重启，静态页面改动需重新构建。用 `python -m playgo` 绑定本机退出操作。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
+- 引擎程序、模型、`choice.json` 和 `KataGoData/` 不入库。`package.bat` 在 `dist-app/` 新建独立版本，按白名单打包 CPU 轻量引擎、模型及许可。
 
 ## OpenSpec 与交付
 
@@ -57,26 +57,29 @@
 
 | 目录 | 用途 | 命令 |
 | --- | --- | --- |
+| 根目录 | [Windows 隔离检查](docs/engineering/delivery.md)，需 Python 3.12、uv、npm、OpenSpec | `python tools/check.py` |
+| 根目录 | 本地 Windows CPU 双版本演练，需已下载 CPU 资源 | `python tools/rehearse.py --cold` |
+| `frontend/` | 更新或核对 [跨端协议](docs/engineering/ai-analysis.md) | `npm run contracts` 或 `npm run contracts:check` |
 | `backend/` | 安装依赖及开发工具 | `uv sync --group dev` |
 | `backend/` | 启动服务（端口空闲时） | `uv run python -m playgo --port 8900` |
 | `backend/` | 全量测试或只测超级劫 | `uv run pytest` 或 `uv run pytest tests/test_rules.py -k superko` |
 | `backend/` | 静态检查 | `uv run ruff check .` |
 | `backend/` | 引擎冒烟测试（需已安装引擎） | `uv run python scripts/smoke_engine.py` |
 | `backend/` | [棋力校准](docs/rank-calibration.md)，交换黑白 | `uv run python scripts/check_ranks.py --rank 10k --pairs 6` |
-| `frontend/` | 安装依赖并启动开发服 5173（默认代理到 8900） | `npm install` 后 `npm run dev` |
-| `frontend/` | 构建到 `frontend/dist/` 或仅检查类型 | `npm run build` 或 `npx tsc --noEmit` |
+| `frontend/` | 安装依赖并启动开发服 5173（默认代理到 8900） | Node 24.22.1 下 `npm ci` 后 `npm run dev` |
+| `frontend/` | 构建到 `frontend/dist/` 或仅检查类型 | `npm run build` 或 `npm run typecheck` |
 | `frontend/` | 单元测试，无需引擎 | `npm test` |
 | `frontend/` | Playwright 回归，先同步后端依赖 | `npm run test:recovery` |
 
 ## 核心约束与排错入口
 
-- [对局状态](docs/engineering/game-state.md)　`main.py` 的 `AppState` 持有活动会话。换局先核对 `session.revision`、校验目标并保存，再取消旧 AI。禁止回落到旧服务换局。异步回复核对会话与回合，点目还须处于 `scoring`。
+- [对局状态](docs/engineering/game-state.md)　`main.create_app` 注入实例资源，`AppState` 持有活动会话，`sessions.py` 协调交接。换局先核对 `session.revision`、校验目标并保存，再取消旧 AI。禁止回落到旧服务换局。异步回复核对会话与回合，点目还须处于 `scoring`。
 - [恢复与并发](docs/engineering/game-state.md#恢复与并发)　正式棋仅存一份恢复记录，重启后保持暂停。最近两盘试下独立保存，不覆盖正式棋、不写 SGF。`/api/game/resume` 用于退出点目，回到棋局画面不能调用它。
 - [棋谱与复盘](docs/engineering/record-compatibility.md)　普通新局限 9、13、19 路，棋谱与接管支持 2–19 路。接管核对原谱版本与手数，同名换谱从第 0 手打开。预览只读。[终局存谱](docs/engineering/record-compatibility.md#库内文件与导入)待处理时禁止交接，重试不能重复存谱。
 - **棋规与坐标**　`game.py` 管轮次、时钟和点目，`rules.py` 按盘面及下一行棋方判超级劫。左上为 0 点，与停着分开。`point = y * size + x`，y 向下递增。KataGo 列跳 I、行从底部数，SGF 不跳字母。
 - [AI 分析](docs/engineering/ai-analysis.md)　`analyze`、`pick_move` 显式传实际 `size`、`komi`。`reportAnalysisWinratesAs=BLACK`，胜率、目差、归属和整谱曲线固定黑方视角，仅展示和评价按落子方换算。对局缓存区分完整着法前缀，趋势与评级只用已接纳的报告。复盘单次快搜须携带详情的 `record_version`，两端核对版本、前缀手数和轮次。重下与两条推演均用 `basis` 校验题面。
 - [引擎运行与发行](docs/engineering/katago-runtime.md)　读取超长 JSON 行保留 `limit=2**22`。单次查询用 `auto_timeout`。回落不改偏好，切换后清理过期分析并复查 AI 回合。升级同步校验值、双语说明、许可和打包白名单。
-- **前端**　`main.ts` 路由到 `screens/`，`board.ts` 与 `board-art.ts` 负责棋盘绘制。`api.ts` 通过 REST 发命令、经 `/ws` 收状态。改协议同步后端 DTO 与前端 `types.ts`。
+- **前端**　`main.ts` 先核对构建，`app/start.ts` 经 `app/ports.ts` 装配各屏，禁止入口反引与运行时循环。`features/review/` 持有整谱合并逻辑及 Vue 右栏。`board.ts` 与 `board-art.ts` 负责棋盘绘制。`api.ts` 通过 REST 发命令、经 `/ws` 收状态。复盘整谱按版本、任务和序号合并，缺口只读补快照。传输模型见 `contracts.py`，从模型生成 `contracts/` 与 `frontend/src/generated/`，展示类型保留在 `types.ts`。
 
 ## 代码与提交
 

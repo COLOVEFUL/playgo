@@ -5,6 +5,7 @@ description = "弈 · PlayGo —— 本地围棋对弈（KataGo AI / 复盘 / �
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
+    "pydantic>=2.12,<3",
     "uvicorn[standard]>=0.30",
 ]
 

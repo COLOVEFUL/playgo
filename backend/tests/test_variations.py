@@ -95,7 +95,7 @@ def test_setup_white_first_capture_then_extend_with_real_history(app_state, gpu)
     assert call2.kwargs["initial_stones"] == ((BLACK, 0), (WHITE, 1))
     assert call2.kwargs["max_visits"] == (settings.HINT_VISITS if gpu else settings.HINT_VISITS_CPU)
     assert app_state.game.snapshot() == before
-    assert not app_state.review_jobs
+    assert not app_state.reviews.active
 
 
 def test_preview_rejects_stale_games_and_illegal_lines(app_state):

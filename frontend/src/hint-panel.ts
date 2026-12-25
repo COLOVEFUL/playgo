@@ -7,7 +7,8 @@ import {
   changeTitle, gradeTitle, hintWeight, HINT_LETTERS, MAX_HINTS, playedRate, playedTitle, rateText, winrateChange,
 } from "./hint-style";
 import { errText, t } from "./i18n";
-import { coordName, toast } from "./main";
+import { coordName } from "./domain/format";
+import { toast } from "./ui/dialog";
 import { assessMove, topPick, type Assessment } from "./move-grade";
 import type { PlayedMove, PositionHints, VariationMove } from "./types";
 
@@ -32,7 +33,7 @@ function choices(values: number[], key: string, label: string): string {
 }
 
 type Source = { file: string } | { game_id: string };
-type Variation = { moves: VariationMove[]; done: boolean };
+type Variation = Exclude<import("./types").VariationLine, { error: unknown }>;
 type DisplayHints = PositionHints & { played?: PlayedMove };
 type Selection = number | "played";
 

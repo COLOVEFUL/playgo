@@ -6,25 +6,25 @@
 
 ## 实施盘点
 
-**2026-12-25，M1 已通过[独立复验](../../openspec/verification/2026-12-25-isolate-review-quick-hints/round-2.md)并归档。** 首批九项尚余 M2–M9，按原估算合计 30–45 人日。这里按整项放行标准统计，已有的局部能力可以复用。范围以本次提交的源码为准。
+**2026-12-25**　M1 [独立复验并归档](../../openspec/verification/2026-12-25-isolate-review-quick-hints/round-2.md)。M2–M9 的 9 项任务已通过[独立验收](../../openspec/verification/2026-12-25-modernize-playgo-architecture/round-7.md)，正式规格已同步，[变更已归档](../../openspec/changes/archive/2026-12-25-modernize-playgo-architecture/tasks.md)。以下为实现索引，后文保留原计划估算。运行命令和未测试环境见[交付指南](../engineering/delivery.md)。
 
-| 里程碑 | 已有基础 | 达到设计目标还缺什么 |
-| --- | --- | --- |
-| M2　自动检查 | 后端和前端各有测试，浏览器回归可用隔离目录，已有快搜计时脚本 | 统一 Windows 检查命令与 CI、独立固定样例、协议实录、导入图和新增循环检查。[选题测试](../../frontend/tests/hints.test.mjs)仍读取产品原型 HTML |
-| M3　开发工具 | 两端已有锁文件 | 固定 Node 24 LTS 构建环境，分阶段升级 [Vite 5.4.21](../../frontend/package-lock.json)，在 [Python 依赖](../../backend/pyproject.toml)中显式声明 Pydantic，生成构建清单 |
-| M4　跨端契约 | 快搜已核对版本，前端有专用类型和拒收测试 | 拆分复盘 HTTP 控制应答和 WS 事件，补齐会话、快搜和流帧的后端模型，生成并检查 TS 类型。[复盘页](../../frontend/src/screens/review.ts)仍用同一个 ReviewStatus 描述不同载荷 |
-| M5　后端复盘模块 | 已有快搜缓存对象、同谱任务复用、暂停和断点 | [主服务](../../backend/src/playgo/main.py)仍管理谱源读取、复盘路由、任务字典和锁。需提取独立模块，补任务 ID、只读快照和资源回收 |
-| M6　前端解耦 | 已抽出快搜校验和上一手依据选择 | 仍有 9 个模块反向依赖 [main.ts](../../frontend/src/main.ts)。需分离复盘状态与界面、盘面重放与标记更新，验收跨层循环归零 |
-| M7　Vue 试点 | 现有原生 TS 和 Canvas 可作对照 | 尚未构建 Vue 右栏。按[试验标准](client.md#pilot)比较同一功能的改动范围、包体、帧耗时、焦点和重复请求，再决定是否扩展 |
-| M8　会话与生命周期 | 已有换局保护、恢复、终局存谱和退出回收 | 提取会话交接协调器及应用工厂，注入时钟、存储、引擎，消除[导入时创建数据目录](../../backend/src/playgo/settings.py)的副作用，验证同进程双实例隔离 |
-| M9　Windows 发行 | 已有启动脚本和 CPU 轻量资源白名单 | [打包脚本](../../package.bat)仍可复用旧前端。需全新暂存构建、版本与逐文件摘要、同版握手、干净环境离线使用及升级回退演练 |
+| 里程碑 | 交付件与核对入口 |
+| --- | --- |
+| M2 自动检查 | [Windows 隔离入口](../../tools/check.py)、[CI](../../.github/workflows/windows.yml)、独立 SGF 和选题样例、[导入与双语检查](../../frontend/tests/boundaries.test.mjs) |
+| M3 开发工具 | [构建环境](../../tools/build_info.py) 固定 Node 24.22.1，Vite 8.4.6，Pydantic 为直接依赖 |
+| M4 跨端契约 | [传输模型](../../backend/src/playgo/contracts.py)、[实录](../../contracts/examples.json)、OpenAPI、流帧模式与 [TS 生成物](../../frontend/src/generated/api.ts) |
+| M5 后端复盘 | [谱源](../../backend/src/playgo/records/source.py)、[作业](../../backend/src/playgo/review/jobs.py)、[路由](../../backend/src/playgo/review/routes.py)、只读快照、终态摘要与锁回收 |
+| M6 前端解耦 | [导航注入](../../frontend/src/app/ports.ts)、[连续进度接纳](../../frontend/src/features/review/state.ts)、[重放投影](../../frontend/src/domain/replay.ts)。入口反引从 9 降到 0，运行时循环为 0 |
+| M7 Vue 试点 | [同机对照与决策](pilot.md)。Vue 3 仅接管复盘任务和关键手列表，原生对照仅在工具目录 |
+| M8 会话生命周期 | [交接协调](../../backend/src/playgo/sessions.py)、[上下文](../../backend/src/playgo/runtime.py) 和 [双应用回归](../../backend/tests/test_factory.py) |
+| M9 Windows 发行 | [构建](../../tools/package_app.py)、[校验启动](../../tools/launch.py)、[双版本演练](../../tools/rehearse.py)。普通权限本机演练，冷启动未覆盖全新操作系统和拔网环境 |
 
 **尚未完成的跨阶段工作**
 
 - **分析与通信**　M1 覆盖两处单次 JSON 补算。推荐流仍用路径与修改时间标识谱源，变化图请求未携带内容版本。还需每连接独立发送队列、事件序号、缺口补快照、后台任务统一管理和排队耗时观测。
-- **数据与运行**　分离程序与用户数据目录、保护同一可写根、拆出索引中不可重建的续看位置，完成备份恢复演练。还需统一浏览器写操作与 WS 来源校验，改进端口占用识别，落实[诊断和性能验收](operations.md)。
+- **数据与运行**　发行包已分离程序和数据。还需保护同一可写根、拆出索引中不可重建的续看位置，完成备份恢复演练。还需统一浏览器写操作与 WS 来源校验，改进端口占用识别，落实[诊断和性能验收](operations.md)。
 - **个人学习**　现有关键手练习依赖打开的棋谱。[跨谱错题复练](practice.md)的独立题面、历史、复习安排、导出和 SQLite 存储仍属设计，先验证跨日复练需求。
-- **条件性选项**　扩大 Vue 迁移需要 M7 通过。大库索引换存储、调整分析并发或引入新宿主，分别由性能测量和发布反馈触发。桌面壳、.NET 或 Rust 重写没有排入首批交付。
+- **条件性选项**　后续扩大 Vue 迁移需要逐区对照。大库索引换存储、调整分析并发或引入新宿主，分别由性能测量和发布反馈触发。桌面壳、.NET 或 Rust 重写没有排入首批交付。
 
 ## 一、先做的九项
 
@@ -53,7 +53,7 @@
 | 3. 页面两入口 | 0.75–1 天 | URL 与接纳函数共用，旧响应丢弃，缺估值仍能回放。双语和相应文档同步 |
 | 4. 集成与复验 | 0.75–2 天 | 双页、真实 HTTP、固定首报和模拟引擎复验。全套检查与独立报告，未通过先修复 |
 
-完整工作项以 [OpenSpec tasks](../../openspec/changes/archive/2026-12-25-isolate-review-quick-hints/tasks.md) 为准。后续 M2–M9 是排期建议，**不提前创建八套未确认的变更**。
+完整工作项以 [OpenSpec tasks](../../openspec/changes/archive/2026-12-25-isolate-review-quick-hints/tasks.md) 为准。M2–M9 的实施情况见本页开头。
 
 ## 二、6–12 个月按证据推进
 
@@ -91,4 +91,4 @@
 | 发布可追溯性 | 每个试用包保存版本、摘要、通过与未测项、回退试验 | 用户能确认当前前后端来自同一构建。未验证的硬件不标通过 |
 | 棋手收益 | 主动选题且在揭晓前提交合法选择并看到对照的棋谱数，除以打开过且至少一题可练的棋谱数。按人、谱与周去重 | 观察趋势及跨日复练。同步访谈失败原因，不从小样本推断真实棋力提升 |
 
-**每次评审保留四项记录。** 记录当时的问题与证据、选择及舍弃项、触发复议的条件、实际验收和回退结果。涉及业务、接口、命令或全局约束的实施分别同步规格、工程专题、双语使用说明和必要的根指引。此次只新增规划稿与首项变更材料，未将建议写成现行约束。
+**每次评审保留四项记录。** 记录当时的问题与证据、选择及舍弃项、触发复议的条件、实际验收和回退结果。涉及业务、接口、命令或全局约束的实施分别同步规格、工程专题、双语使用说明和必要的根指引。现行约束以正式规格、根指引与工程专题为准。

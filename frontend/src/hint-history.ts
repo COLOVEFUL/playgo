@@ -51,6 +51,10 @@ export function preferReviewBasis(
   record: RecordDetail, count: number, previous: Previous, analysis: ReviewAnalysis | null,
 ): Previous {
   const before = previous.before;
+  // 运行中整谱的局面可能因重算或失败而失效。保留实时和快搜的独立报告。
+  if (typeof before !== "string" && "n" in before && before !== analysis?.positions[count - 1]) {
+    previous = { ...previous, before: "pending" };
+  }
   if (typeof before !== "string" && "move_count" in before && !("record_version" in before)) return previous;
   if (!analysis || (analysis.file && analysis.file !== record.file)
     || (analysis.record_version && analysis.record_version !== record.record_version)

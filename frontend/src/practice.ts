@@ -3,11 +3,12 @@ import { api } from "./api";
 import { GoBoard } from "./board";
 import { boardScaleControl, collapseScale } from "./board-scale";
 import { errText, t } from "./i18n";
-import { coordName } from "./main";
+import { coordName } from "./domain/format";
 import { analysisSource } from "./model-label";
 import { assessMove } from "./move-grade";
 import { keyMoveChange, keyMoves, type KeyMove } from "./key-moves";
-import { changeTitle, rateText } from "./hint-style";
+import { keysView, type Sidebar } from "./features/review/sidebar-view";
+import { rateText } from "./hint-style";
 import type { MoveEstimate, RecordDetail, ReviewAnalysis, VariationMove } from "./types";
 
 import { compareLines, practiceLine, type Line } from "./practice-lines";
@@ -35,7 +36,6 @@ export class Practice {
   private dialog: HTMLDialogElement | null = null;
   private cancel?: AbortController;
   private board?: GoBoard;
-  private lastList = "";
   private currentMove = 0;
   private cursor = 0;
   private alignment?: ResizeObserver;
@@ -45,7 +45,7 @@ export class Practice {
     return { record: this.record, side: this.side, all: this.all };
   }
 
-  constructor(private container: HTMLElement, private replay: Replay, private finish: (n: number) => void,
+  constructor(container: HTMLElement, private sidebar: Sidebar, private replay: Replay, private finish: (n: number) => void,
     private beforeOpen: () => void, filter?: Filter) {
     if (filter) {
       this.record = filter.record;
@@ -104,32 +104,7 @@ export class Practice {
     });
     const complete = data && data.positions.length === r.moves.length + 1 && data.pick_version === 2
       && data.record_version === r.record_version;
-    const status = t(!complete ? "practice.so_far" : this.all ? "practice.total" : "practice.picked", {
-      count: this.picks.length,
-    });
-    const html = `<div class="key-heading"><h3>${t("practice.title")}</h3>
-      <span class="key-status">${status}</span>
-      <button class="text-action" id="key-all">${t(this.all ? "practice.top" : "practice.all")}</button></div>
-      <div class="pick-sides" role="group" aria-label="${t("practice.select")}">
-        ${[1, 2, 0].map(i => `<button data-side="${i}" aria-pressed="${i === this.side}">${t(
-          i === 1 ? "stone.black" : i === 2 ? "stone.white" : "practice.both")}</button>`).join("")}
-      </div>
-      ${this.picks.length ? `<div class="key-columns" title="${t("practice.basis")}">
-        <span>${t("practice.move")}</span><span>${t("practice.rate_delta")}</span><span>${t("practice.vs_pick")}</span>
-      </div>` : ""}
-      <div class="key-list">${this.picks.map(q => {
-        const loss = t("practice.loss", { x: q.result.pointLoss.toFixed(1) });
-        const change = changeTitle(q.before.winrate_black, q.after.winrate_black, q.color);
-        return `<button data-n="${q.n}" title="${change} · ${loss}" aria-label="${t("practice.retry_move")} ${label(q)} · ${change} · ${loss}">
-          <span>${t("practice.row", { color: t(q.color === 1 ? "stone.black" : "stone.white"), n: q.n })}</span>${deltaCell(keyMoveChange(q), true)}
-          <b>${t("hint.points_lost", { points: q.result.pointLoss.toFixed(1) })}</b><span class="try-label">${t("practice.retry_move")}</span>
-        </button>`;
-      }).join("") || `<p>${t(complete || !r.moves.length ? "practice.empty" : "practice.wait")}</p>`}</div>`;
-    if (html !== this.lastList) {
-      this.container.innerHTML = html;
-      this.lastList = html;
-    }
-    this.container.querySelectorAll<HTMLButtonElement>("[data-n]").forEach(b=>b.classList.toggle("next-move",Number(b.dataset.n) === current?.n));
+    this.sidebar.keys(keysView(this.picks, current?.n, this.side, this.all, !!complete, !r.moves.length));
     this.refreshNext();
   }
 

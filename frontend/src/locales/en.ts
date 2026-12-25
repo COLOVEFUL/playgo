@@ -183,6 +183,7 @@ export const en: Record<MsgKey, string> = {
   "hint.basis": "Change vs. before (pp) · Loss vs. live pick",
   "hint.fallback": "Previous loss vs. before",
   // ── Header / shared ─────────────────────────────────
+  "app.mismatch": "The local service is unavailable or belongs to a different build. Save and exit in the original window, then launch the matching version.",
   "app.tagline": "Local Go game",
   "app.records_tip": "Game records",
   "app.lang_tip": "中文",

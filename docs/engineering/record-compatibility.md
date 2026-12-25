@@ -47,12 +47,12 @@
 
 任务登记按解析后的库内路径互斥，等待旧任务与其写入线程退出后重新读取源谱。别名共享同一条任务和缓存。整谱查询打开 `strict_review`，在通用字段映射前检查引擎原始报告，避免缺失值被默认值掩盖。每手在归属取整前核验着法坐标、胜率范围、有限估值及归属向量，发布前再核对整份。异常结果返回 `review.invalid_result`，保留原完整缓存。
 
-- 进入棋谱自动 `POST /api/review/analyze {file,record_version,force:false}`。同谱共享在途任务。可传 `action=pause|resume|current`，只看当前手暂停整谱并开启推荐。已暂停任务可用 `force:true` 重算。WS `review_status` 同步排队、暂停及已恢复的前缀。估时取最近最多 12 个样本。
+- 进入棋谱自动 `POST /api/review/analyze {file,record_version,force:false}`。同谱共享在途任务。可传 `action=pause|resume|current`，只看当前手暂停整谱并开启推荐。已暂停任务可用 `force:true` 重算。HTTP 返回 `idle` 或 `job`。WS `review_status` 在 `job` 中同步排队、暂停及已恢复的前缀。缺号用只读 `GET /api/review/snapshot` 按路径和版本核对，详见[跨端契约](ai-analysis.md)。估时取最近最多 12 个样本。
 - 整谱用异步锁串行，暂停让当前局面收尾后释放。按 [KataGo 的 priority 字段](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md) 给实战应答 100、前台默认 0、整谱 −100。不会抢占已开始的查询。
 - 每手在工作线程追加带校验值的 `*.analysis.partial.ndjson`。恢复时逐行核对连续手数、尺寸、开局、原谱摘要、修改时间和大小、模型、后端、预算及一选版本。损坏时保留已有完整结果，旧谱内容不用于新的练习。完成后再次核对来源、引擎和文件，再发布完整缓存。
 - `review_visits` 从最高档读取 CPU 160／GPU 800 visits。对 N+1 个前缀使用同一引擎实例，单次查询前后都检查实例，避免拼接不同模型。每个位置先更新进度再发 `review_progress`，含 `visits/position`。离页可继续，实时推荐不会回写曲线。
 - 详情读取时首先检查 `perspective:"black"` 和 `opening`。野狐、让子、摆子或白先局的 `opening` 记录 `komi/player/stones`，不符或缺失就不展示。普通空盘黑先可缺省该项。旧低预算结果若通过这两项检查，可以暂显。
-- 自动复用还需文件路径匹配（兼容 Windows 分隔符），`model/backend/record_mtime_ns/pick_version` 匹配，`visits` 足额且 `positions` 有 N+1 项。旧 64 visits 或缺元数据的结果自动重算。完成后用临时文件原子替换 `*.analysis.json`，`review_done` 触发重载。失败发 `review_error` 并允许重试，保留旧完整文件。两种结束路径都释放任务中的局面数据。
+- 详情、索引和整谱作业共用路径核对。旧缓存及断点中的 Windows 反斜杠按正斜杠比较。相同路径向客户端一律返回库内规范路径，磁盘文件保持原样。不同目录的同名文件不能混用。自动复用还需文件路径匹配，`model/backend/record_mtime_ns/pick_version` 匹配，`visits` 足额且 `positions` 有 N+1 项。旧 64 visits 或缺元数据的结果自动重算。完成后用临时文件原子替换 `*.analysis.json`，`review_done` 触发重载。失败发 `review_error` 并允许重试，保留旧完整文件。两种结束路径都释放任务中的局面数据。
 
 ## 曲线与回归
 

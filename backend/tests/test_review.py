@@ -12,10 +12,12 @@ from urllib.parse import urlencode
 import pytest
 from fastapi import HTTPException, Response
 
+from playgo import contracts as wire
 from playgo import main, settings
 from playgo.game import GameConfig, GameSession
 from playgo.katago import Analysis, EngineError
 from playgo.practice import PracticeBasis, PracticeReq
+from playgo.review.jobs import ReviewReq
 from playgo.review_cache import _line, _parse
 from playgo.rules import BLACK, WHITE
 from playgo.sgf import SgfGame
@@ -69,7 +71,7 @@ def test_takeover_any_position_and_return_source(review_env, moves):
     game.resign(game.to_play)
     with pytest.MonkeyPatch.context() as patch:
         save = Mock()
-        patch.setattr(main, "save_record", save)
+        patch.setattr("playgo.sessions.save_record", save)
         asyncio.run(main.finalize_game())
         save.assert_not_called()
 
@@ -171,17 +173,20 @@ def test_concurrent_replacements_use_one_job(review_env, tmp_path, rewritten):
     async def run():
         _, calls = setup_review_engine(review_env)
         file = "sample.sgf"
-        await main.review_analyze(main.ReviewReq(file=file))
-        await main.review_analyze(main.ReviewReq(file=file, action="pause"))
+        await main.review.review_analyze(ReviewReq(file=file))
+        await main.review.review_analyze(ReviewReq(file=file, action="pause"))
         assert not calls
         if rewritten:
             (tmp_path / file).write_bytes(b"(;SZ[9];B[aa];W[bb])")
         first, second = await asyncio.gather(
-            *[main.review_analyze(main.ReviewReq(file=file, force=not rewritten)) for _ in range(2)]
+            *[
+                main.review.review_analyze(ReviewReq(file=file, force=not rewritten))
+                for _ in range(2)
+            ]
         )
         assert first.get("already_running") is None
         assert second["already_running"]
-        await review_env.review_jobs[file]["task"]
+        await review_env.reviews.active[file]["task"]
         assert len(calls) == (3 if rewritten else 5)
         events = [item.args[0]["type"] for item in review_env.broadcast.await_args_list]
         assert events.count("review_done") == 1
@@ -192,14 +197,14 @@ def test_concurrent_replacements_use_one_job(review_env, tmp_path, rewritten):
 def test_alias_controls_do_not_create_another_job(review_env):
     async def run():
         _, calls = setup_review_engine(review_env)
-        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
-        await main.review_analyze(main.ReviewReq(file="./sample.sgf", action="pause"))
-        result = await main.review_analyze(main.ReviewReq(file=".\\sample.sgf"))
-        assert result["status"] == "paused"
+        await main.review.review_analyze(ReviewReq(file="sample.sgf"))
+        await main.review.review_analyze(ReviewReq(file="./sample.sgf", action="pause"))
+        result = await main.review.review_analyze(ReviewReq(file=".\\sample.sgf"))
+        assert result["job"]["status"] == "paused"
         assert result["already_running"]
-        assert list(review_env.review_jobs) == ["sample.sgf"]
-        await main.review_analyze(main.ReviewReq(file="./sample.sgf", action="resume"))
-        await review_env.review_jobs["sample.sgf"]["task"]
+        assert list(review_env.reviews.active) == ["sample.sgf"]
+        await main.review.review_analyze(ReviewReq(file="./sample.sgf", action="resume"))
+        await review_env.reviews.active["sample.sgf"]["task"]
         assert len(calls) == 5
 
     asyncio.run(asyncio.wait_for(run(), 5))
@@ -209,9 +214,9 @@ def test_alias_controls_do_not_create_another_job(review_env):
 def test_invalid_engine_position_never_replaces_good_cache(review_env, tmp_path, invalid):
     async def run():
         engine, _ = setup_review_engine(review_env)
-        req = main.ReviewReq(file="sample.sgf", force=True)
-        await main.review_analyze(req)
-        await review_env.review_jobs[req.file]["task"]
+        req = ReviewReq(file="sample.sgf", force=True)
+        await main.review.review_analyze(req)
+        await review_env.reviews.active[req.file]["task"]
         cache = tmp_path / "sample.analysis.json"
         before = cache.read_bytes()
         original = engine.analyze
@@ -234,8 +239,8 @@ def test_invalid_engine_position_never_replaces_good_cache(review_env, tmp_path,
             return a
 
         engine.analyze = broken
-        await main.review_analyze(req)
-        job = review_env.review_jobs[req.file]
+        await main.review.review_analyze(req)
+        job = review_env.reviews.active[req.file]
         await job["task"]
         assert job["status"] == "error"
         assert job["progress"] == 1
@@ -260,19 +265,19 @@ def test_review_pause_releases_queue_and_resumes_one_prefix(review_env, tmp_path
             return await query(moves, **kwargs)
 
         engine.analyze = block_first
-        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
+        await main.review.review_analyze(ReviewReq(file="sample.sgf"))
         await started.wait()
-        other = await main.review_analyze(main.ReviewReq(file="other.sgf"))
-        assert other["status"] == "queued"
-        await main.review_analyze(main.ReviewReq(file="sample.sgf", action="current"))
+        other = await main.review.review_analyze(ReviewReq(file="other.sgf"))
+        assert other["job"]["status"] == "queued"
+        await main.review.review_analyze(ReviewReq(file="sample.sgf", action="current"))
         release.set()
-        await review_env.review_jobs["other.sgf"]["task"]
-        job = review_env.review_jobs["sample.sgf"]
+        await review_env.reviews.active["other.sgf"]["task"]
+        job = review_env.reviews.active["sample.sgf"]
         assert job["progress"] == 1
         assert job["status"] == "paused"
         assert len(calls) == 3
         assert not (tmp_path / "sample.analysis.json").exists()
-        await main.review_analyze(main.ReviewReq(file="sample.sgf", action="resume"))
+        await main.review.review_analyze(ReviewReq(file="sample.sgf", action="resume"))
         await job["task"]
         assert len(calls) == 7
         assert job["progress"] == 5
@@ -288,9 +293,9 @@ def test_review_pause_releases_queue_and_resumes_one_prefix(review_env, tmp_path
 def test_review_restart_checks_prefix_metadata(review_env, tmp_path, monkeypatch, change):
     async def run():
         engine, _ = setup_review_engine(review_env)
-        args = main.ReviewReq(file="sample.sgf")
-        await main.review_analyze(args)
-        await review_env.review_jobs[args.file]["task"]
+        args = ReviewReq(file="sample.sgf")
+        await main.review.review_analyze(args)
+        await review_env.reviews.active[args.file]["task"]
         complete = tmp_path / "sample.analysis.json"
         before = complete.read_bytes()
         analyze = engine.analyze
@@ -301,8 +306,8 @@ def test_review_restart_checks_prefix_metadata(review_env, tmp_path, monkeypatch
             return await analyze(moves, **kwargs)
 
         engine.analyze = interrupt
-        await main.review_analyze(main.ReviewReq(file=args.file, force=True))
-        await review_env.review_jobs[args.file]["task"]
+        await main.review.review_analyze(ReviewReq(file=args.file, force=True))
+        await review_env.reviews.active[args.file]["task"]
         assert complete.read_bytes() == before
         partial = tmp_path / "sample.analysis.partial.ndjson"
         assert len(partial.read_bytes().splitlines()) == 3
@@ -322,14 +327,14 @@ def test_review_restart_checks_prefix_metadata(review_env, tmp_path, monkeypatch
         elif change == "rating":
             lines = partial.read_bytes().splitlines(keepends=True)
             partial.write_bytes(_line(_parse(lines[0]) | {"pick_version": 1}) + b"".join(lines[1:]))
-        await main.review_analyze(args)
-        await restarted.review_jobs[args.file]["task"]
+        await main.review.review_analyze(args)
+        await restarted.reviews.active[args.file]["task"]
         if change in {"damage", "rating"}:
             assert not calls
             assert complete.read_bytes() == before
         else:
             assert len(calls[0][0]) == (2 if change == "none" else 0)
-            assert restarted.review_jobs[args.file]["done"]
+            assert restarted.reviews.recent[args.file]["status"] == "done"
 
     asyncio.run(run())
 
@@ -337,7 +342,7 @@ def test_review_restart_checks_prefix_metadata(review_env, tmp_path, monkeypatch
 async def _quick(path, moves, version=None):
     if version is None:
         version = hashlib.sha256(path.read_bytes()).hexdigest()
-    return await main.review_hint(path.name, moves, version, Response())
+    return await main.review.review_hint(path.name, moves, version, Response())
 
 
 def test_quick_hint_http_contract(review_env, tmp_path):
@@ -525,7 +530,7 @@ def test_quick_hint_does_not_publish_stale(review_env, tmp_path, change, status,
             assert err.value.status_code == status
             assert err.value.detail["code"] == code
         if change == "shutdown":
-            assert not review_env._review_hint_cache._entries
+            assert not review_env.quick_cache._entries
             return
         if change == "engine":
             assert (await _quick(path, 1))["winrate_black"] == pytest.approx(0.61)
@@ -698,12 +703,12 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, move
         assert detail["takeover_with_move"] is True
         assert detail["initial_player"] == WHITE
         assert detail["initial_stones"] == [{"color": c, "point": p} for c, p in stones]
-        await main.review_analyze(main.ReviewReq(file="setup.sgf"))
-        await review_env.review_jobs["setup.sgf"]["task"]
+        await main.review.review_analyze(ReviewReq(file="setup.sgf"))
+        await review_env.reviews.active["setup.sgf"]["task"]
         assert [hist for hist, _ in calls] == [[], [(WHITE, 9)]]
         assert [opts["to_move"] for _, opts in calls] == [WHITE, BLACK]
         assert (await _quick(tmp_path / "setup.sgf", 0))["to_play"] == WHITE
-        await check_white_to_play(await main.review_hint_stream("setup.sgf", 0))
+        await check_white_to_play(await main.review.review_hint_stream("setup.sgf", 0))
         req = _takeover("setup.sgf", moves, point)
         snap = await main.review_takeover(req)
         assert snap["review_source"] == {
@@ -767,16 +772,16 @@ def test_practice_estimate_isolated_and_versioned(review_env, tmp_path):
             "pick_version": 2,
             "perspective": "black",
         }
-        review_env.review_jobs[file] = {"analysis": data}
+        review_env.reviews.active[file] = {"analysis": data}
         with pytest.raises(HTTPException, match="occupied"):
-            await main.practice(req)
+            await main.review.practice(req)
         req.point = None
-        assert (await main.practice(req))["estimate"]["winrate_black"] == 0.6
+        assert (await main.review.practice(req))["estimate"]["winrate_black"] == 0.6
         req.point = 9
-        assert (await main.practice(req))["move"]["captured"] == [0]
+        assert (await main.review.practice(req))["move"]["captured"] == [0]
         assert not calls
         req.point = 15
-        assert (await main.practice(req))["estimate"]["score_lead_black"] == 2
+        assert (await main.review.practice(req))["estimate"]["score_lead_black"] == 2
         assert calls[-1][0] == [(BLACK, 1), (WHITE, 0), (BLACK, 15)]
         assert calls[-1][1]["max_visits"] == 160
         # 打开的旧题即使遇到同一原谱、模型和预算，也不能沿用新的答案或估值。
@@ -784,23 +789,23 @@ def test_practice_estimate_isolated_and_versioned(review_env, tmp_path):
         req.point = None
         positions[2]["best"]["point"] = 15
         with pytest.raises(HTTPException, match="unavailable"):
-            await main.practice(req)
+            await main.review.practice(req)
         req.line = None
         positions[2]["best"]["point"] = None
         positions[3]["winrate_black"] = 0.23
         with pytest.raises(HTTPException, match="unavailable"):
-            await main.practice(req)
+            await main.review.practice(req)
         positions[3]["winrate_black"] = 0.2
         del positions[2]["best"]["point"]
         with pytest.raises(HTTPException, match="unavailable"):
-            await main.practice(req)
+            await main.review.practice(req)
         positions[2]["best"]["point"] = None
         req.point = 15
         review_env.engine.engine = None
-        assert (await main.practice(req))["estimate"] is None
+        assert (await main.review.practice(req))["estimate"] is None
         req.record_version = "different"
         with pytest.raises(HTTPException, match="stale"):
-            await main.practice(req)
+            await main.review.practice(req)
         assert review_env.game is game
         assert not game.moves
         assert (tmp_path / "sample.sgf").read_bytes() == raw
@@ -817,8 +822,8 @@ def test_fox_review_does_not_reuse_old_komi(review_env, tmp_path):
         _engine, calls = setup_review_engine(review_env)
         assert (await main.record_detail("fox.sgf"))["analysis"] is None
         for _ in range(2):
-            await main.review_analyze(main.ReviewReq(file="fox.sgf"))
-            await review_env.review_jobs["fox.sgf"]["task"]
+            await main.review.review_analyze(ReviewReq(file="fox.sgf"))
+            await review_env.reviews.active["fox.sgf"]["task"]
         assert [opts["komi"] for _, opts in calls] == [7.5, 7.5]
         data = (await main.record_detail("fox.sgf"))["analysis"]
         assert data["opening"] == {"komi": 7.5, "player": BLACK, "stones": []}
@@ -830,8 +835,8 @@ def test_fox_review_does_not_reuse_old_komi(review_env, tmp_path):
 def test_review_budget_prefixes_and_progressive_curve(review_env, tmp_path, gpu):
     async def scenario():
         _engine, calls = setup_review_engine(review_env, gpu=gpu)
-        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
-        await review_env.review_jobs["sample.sgf"]["task"]
+        await main.review.review_analyze(ReviewReq(file="sample.sgf"))
+        await review_env.reviews.active["sample.sgf"]["task"]
         budget = settings.DIFFICULTY_PRESETS["max"]["visits" if gpu else "cpu_visits"]
         assert len(calls) == 5
         for n, (hist, kwargs) in enumerate(calls):
@@ -846,15 +851,18 @@ def test_review_budget_prefixes_and_progressive_curve(review_env, tmp_path, gpu)
                 "initial_stones": (),
             }
         events = [call.args[0] for call in review_env.broadcast.await_args_list]
-        assert [event["position"]["n"] for event in events[:-1]] == list(range(5))
-        assert [event["done"] for event in events[:-1]] == [1, 2, 3, 4, 5]
-        assert all(event["visits"] == budget for event in events[:-1])
+        assert events[0]["type"] == "review_status"
+        assert events[0]["job"]["progress"] == 0
+        assert [e["job"]["seq"] for e in events] == list(range(1, len(events) + 1))
+        assert [event["position"]["n"] for event in events[1:-1]] == list(range(5))
+        assert [event["job"]["progress"] for event in events[1:-1]] == [1, 2, 3, 4, 5]
+        assert all(event["job"]["visits"] == budget for event in events[1:-1])
         assert events[-1]["type"] == "review_done"
         data = json.loads((tmp_path / "sample.analysis.json").read_text(encoding="utf-8"))
         assert data["visits"] == budget
         assert data["perspective"] == "black"
         assert data["positions"][1]["winrate_black"] == 0.61  # 轮白走也不翻转
-        assert review_env.review_jobs["sample.sgf"]["progress"] == 5
+        assert review_env.reviews.recent["sample.sgf"]["progress"] == 5
         assert (await main.record_detail("sample.sgf"))["analysis"] == data
 
     asyncio.run(scenario())
@@ -879,12 +887,12 @@ def test_review_keeps_top_pick_pair_in_live_progress_and_saved_analysis(review_e
             )
 
         engine.analyze = analyze
-        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
-        await review_env.review_jobs["sample.sgf"]["task"]
+        await main.review.review_analyze(ReviewReq(file="sample.sgf"))
+        await review_env.reviews.active["sample.sgf"]["task"]
         events = [call.args[0] for call in review_env.broadcast.await_args_list]
         data = (await main.record_detail("sample.sgf"))["analysis"]
         assert data["pick_version"] == 2
-        assert [event["position"] for event in events[:-1]] == data["positions"]
+        assert [event["position"] for event in events[1:-1]] == data["positions"]
         assert [pos["best"] for pos in data["positions"]] == [pick, passing, None, None, None]
 
     asyncio.run(scenario())
@@ -893,8 +901,8 @@ def test_review_keeps_top_pick_pair_in_live_progress_and_saved_analysis(review_e
 @pytest.mark.parametrize("change", [None, "force", "budget", "model", "record", "legacy", "pick"])
 def test_review_reuses_sufficient_cache_and_upgrades_old_results(review_env, tmp_path, change):
     async def run(force=False):
-        await main.review_analyze(main.ReviewReq(file="sample.sgf", force=force))
-        await review_env.review_jobs["sample.sgf"]["task"]
+        await main.review.review_analyze(ReviewReq(file="sample.sgf", force=force))
+        await review_env.reviews.active["sample.sgf"]["task"]
 
     async def scenario():
         _engine, calls = setup_review_engine(review_env)
@@ -931,14 +939,14 @@ def test_review_duplicate_request_restores_progress_without_duplicate_search(rev
             return await original(moves, **kwargs)
 
         engine.analyze = analyze
-        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
+        await main.review.review_analyze(ReviewReq(file="sample.sgf"))
         await started.wait()
-        response = await main.review_analyze(main.ReviewReq(file="sample.sgf"))
+        response = await main.review.review_analyze(ReviewReq(file="sample.sgf"))
         assert response["already_running"]
-        assert response["progress"] == 1
-        assert len(response["analysis"]["positions"]) == 1
+        assert response["job"]["progress"] == 1
+        assert len(response["job"]["analysis"]["positions"]) == 1
         release.set()
-        await review_env.review_jobs["sample.sgf"]["task"]
+        await review_env.reviews.active["sample.sgf"]["task"]
         assert len(calls) == 5
 
     asyncio.run(scenario())
@@ -948,8 +956,8 @@ def test_review_duplicate_request_restores_progress_without_duplicate_search(rev
 def test_review_interruption_keeps_previous_saved_curve(review_env, tmp_path, failure):
     async def scenario():
         engine, _calls = setup_review_engine(review_env)
-        await main.review_analyze(main.ReviewReq(file="sample.sgf"))
-        await review_env.review_jobs["sample.sgf"]["task"]
+        await main.review.review_analyze(ReviewReq(file="sample.sgf"))
+        await review_env.reviews.active["sample.sgf"]["task"]
         saved = (tmp_path / "sample.analysis.json").read_bytes()
 
         async def analyze(*args, **kwargs):
@@ -959,10 +967,174 @@ def test_review_interruption_keeps_previous_saved_curve(review_env, tmp_path, fa
             return Analysis(BLACK, 0.2, -2.0, [0.0] * 81)
 
         engine.analyze = analyze
-        await main.review_analyze(main.ReviewReq(file="sample.sgf", force=True))
-        await review_env.review_jobs["sample.sgf"]["task"]
+        await main.review.review_analyze(ReviewReq(file="sample.sgf", force=True))
+        await review_env.reviews.active["sample.sgf"]["task"]
         assert (tmp_path / "sample.analysis.json").read_bytes() == saved
         assert review_env.broadcast.await_args.args[0]["type"] == "review_error"
-        assert "analysis" not in review_env.review_jobs["sample.sgf"]
+        assert "sample.sgf" not in review_env.reviews.active
 
     asyncio.run(scenario())
+
+
+def test_transport_samples_and_job_lifetime(review_env, tmp_path):
+    from playgo.variations import variation_stream  # noqa: PLC0415
+
+    async def run():
+        engine, calls = setup_review_engine(review_env)
+        path = tmp_path / "tiny.sgf"
+        path.write_bytes(b"(;SZ[3];B[aa];W[])")
+        version = hashlib.sha256(path.read_bytes()).hexdigest()
+        service = review_env.reviews
+        req = ReviewReq(file=path.name, record_version=version)
+        idle = await service.submit(req.model_copy(update={"action": "pause"}))
+        assert idle == await service.get(path.name, version)
+        assert not calls
+        assert not service.controls
+        assert not service.active
+        quick = await _quick(path, 2)
+        wire.ReviewQuickHint.model_validate(quick)
+        first = await service.submit(req)
+        assert first == await service.get(path.name, version)
+        task = service.active[path.name]["task"]
+        await task
+        events = [a.args[0] for a in review_env.broadcast.await_args_list]
+        assert not service.active
+        assert not service.controls
+        last = await service.get(path.name, version)
+        assert last["job"] == events[-1]["job"]
+        assert len(calls) == 4
+        again = await service.submit(req.model_copy(update={"force": True}))
+        assert again["job"]["job_id"] != first["job"]["job_id"]
+        engine.analyze = AsyncMock(side_effect=EngineError(code="engine.exited"))
+        await service.active[path.name]["task"]
+        failure = review_env.broadcast.await_args.args[0]
+        assert failure["type"] == "review_error"
+        assert not service.active
+        assert not service.controls
+        for event in [*events, failure]:
+            wire.review_event.validate_python(event)
+            event["job"]["job_id"] = "two" if event is failure else "one"
+        lines = [
+            json.loads(line)
+            async for line in variation_stream(
+                review_env.engine,
+                [],
+                [0, None],
+                limit=1,
+                size=3,
+                komi=7.5,
+                initial_stones=(),
+                initial_player=1,
+            )
+        ]
+        wire.VariationFrame.model_validate(lines[0])
+        assert [m["point"] for m in lines[0]["moves"]] == [0, None]
+        return {
+            "idle": idle,
+            "quick": quick,
+            "events": events,
+            "failure": failure,
+            "variation": lines[0],
+        }
+
+    sample = asyncio.run(run())
+    fixture = Path(__file__).parents[2] / "contracts/examples.json"
+    assert sample == json.loads(fixture.read_text("utf-8"))
+
+
+def test_practice_media_types_and_frame_validation():
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    routes = main.app.openapi()["paths"]
+    for path, method in (
+        ("/api/game/hint/stream", "get"),
+        ("/api/review/hint/stream", "get"),
+        ("/api/hint/variation", "post"),
+    ):
+        assert set(routes[path][method]["responses"]["200"]["content"]) == {"application/x-ndjson"}
+    content = routes["/api/review/practice"]["post"]["responses"]["200"]["content"]
+    assert set(content) == {"application/json", "application/x-ndjson"}
+    with pytest.raises(ValidationError):
+        wire.ReviewPosition.model_validate(
+            {
+                "n": 0,
+                "winrate_black": float("nan"),
+                "score_lead_black": 0.0,
+                "best": None,
+                "ownership": [],
+            }
+        )
+    with pytest.raises(ValidationError):
+        wire.VariationFrame.model_validate({"done": True, "moves": [{"color": 1, "captured": []}]})
+
+
+def test_recompute_notifies_before_engine_and_drops_paused_prefix(review_env, tmp_path):
+    async def run():
+        engine, _ = setup_review_engine(review_env)
+        service = review_env.reviews
+        req = ReviewReq(file="sample.sgf")
+        entered = asyncio.Event()
+        analyze = engine.analyze
+
+        async def blocked(moves, **kw):
+            if len(moves) == 2:
+                entered.set()
+                await asyncio.Event().wait()
+            return await analyze(moves, **kw)
+
+        engine.analyze = blocked
+        old = await service.submit(req)
+        await entered.wait()
+        paused = await service.submit(req.model_copy(update={"action": "pause"}))
+        assert len(paused["job"]["analysis"]["positions"]) == 2
+        wait = asyncio.Event()
+
+        async def startup():
+            wait.set()
+            await asyncio.Event().wait()
+
+        review_env.engine.ensure_started = AsyncMock(side_effect=startup)
+        new = await service.submit(req.model_copy(update={"force": True}))
+        await wait.wait()
+        event = review_env.broadcast.await_args.args[0]
+        assert event["type"] == "review_status"
+        assert event["job"]["job_id"] == new["job"]["job_id"]
+        assert event["job"]["job_id"] != old["job"]["job_id"]
+        assert event["job"]["progress"] == 0
+        assert "analysis" not in event["job"]
+        assert not (tmp_path / "sample.analysis.json").exists()
+        assert (await service.get(req.file, new["job"]["record_version"]))["job"] == event["job"]
+        task = service.active[req.file]["task"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert not service.active
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_nested_cache_reports_only_confirmed_filename(review_env, tmp_path):
+    async def run():
+        _, calls = setup_review_engine(review_env)
+        key = "imported/probe.sgf"
+        path = tmp_path / key
+        path.parent.mkdir()
+        path.write_bytes(b"(;SZ[9];B[aa];W[])")
+        req = ReviewReq(file=key)
+        await review_env.reviews.submit(req)
+        await review_env.reviews.active[key]["task"]
+        cache = path.with_suffix(".analysis.json")
+        data = json.loads(cache.read_bytes())
+        stored = json.dumps(data | {"file": r"imported\probe.sgf"}).encode()
+        cache.write_bytes(stored)
+        detail = await main.record_detail(r"imported\probe.sgf")
+        assert detail["analysis"]["file"] == key
+        assert detail["file"] == key
+        await review_env.reviews.submit(req)
+        await review_env.reviews.active[key]["task"]
+        assert len(calls) == 3
+        assert cache.read_bytes() == stored
+        for mismatch in ({"file": r"other\probe.sgf"}, {"record_version": "old"}, {"file": None}):
+            cache.write_bytes(json.dumps(data | mismatch).encode())
+            assert (await main.record_detail(key))["analysis"] is None
+
+    asyncio.run(run())

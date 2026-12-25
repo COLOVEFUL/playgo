@@ -1,5 +1,7 @@
 # 02　目标系统与后端边界
 
+> 本文保留原始设计和当时的基线。M2–M9 当前实现见[路线图](roadmap.md#实施盘点)、[右栏实测](pilot.md)及[交付指南](../engineering/delivery.md)。
+
 [总提案](README.md) · [现状证据](evidence.md) · [跨端协议](client.md) · [运行与发布](operations.md)
 
 **目标形态为按业务组织的模块化单体。** 保留单个 Uvicorn 进程、单个应用实例和一个共享的 KataGo analysis 子进程。每个模块只对自己拥有的数据进行写入。Python 包可以独立测试，发行仍为一套。下列模块、方法名和目录均为拟议结构。

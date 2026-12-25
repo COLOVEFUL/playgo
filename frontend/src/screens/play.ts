@@ -14,7 +14,9 @@ import { errPayloadText, errText, t } from "../i18n";
 import { difficultyDetails, difficultyLabel, difficultySummary } from "../difficulty";
 import type { GameState, PositionHints, SessionInfo, TerritoryData, WsEvent } from "../types";
 import { gameClocks, restoreTrial, restoringTrial, session, setSession, suspendGame, trialInfo } from "../session";
-import { beforeLastStone, closeDialog, coordName, engineStatus, fmtClock, showDialog, showScreen, toast } from "../main";
+import { beforeLastStone, coordName, fmtClock } from "../domain/format";
+import { closeDialog, showDialog, toast } from "../ui/dialog";
+import { engineStatus, showScreen } from "../app/ports";
 
 const BLACK = 1;
 

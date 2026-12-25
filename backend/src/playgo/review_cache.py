@@ -77,7 +77,20 @@ def review_opening(game: SgfGame) -> dict | None:
     return None
 
 
-def read_analysis(path: Path, opening: dict | None, size: int, total: int) -> dict | None:
+def _match_file(data: dict, key: str) -> bool:
+    """只统一等价路径分隔符。无文件字段的旧估值仍须由调用者检查复用条件。"""
+    if "file" not in data:
+        return True
+    stored = data["file"]
+    if not isinstance(stored, str) or stored.replace("\\", "/") != key:
+        return False
+    data["file"] = key
+    return True
+
+
+def read_analysis(
+    path: Path, opening: dict | None, size: int, total: int, *, key: str
+) -> dict | None:
     """详情与索引共用读取校验。旧评级最多展示可靠的根估计，不能用来出题。"""
     try:
         data = json.loads(path.with_suffix(".analysis.json").read_bytes())
@@ -85,6 +98,7 @@ def read_analysis(path: Path, opening: dict | None, size: int, total: int) -> di
         return None
     if (
         not isinstance(data, dict)
+        or not _match_file(data, key)
         or data.get("perspective") != "black"
         or data.get("opening") != opening
         or not isinstance(data.get("positions"), list)
@@ -106,7 +120,12 @@ def load_prefix(path: Path, metadata: dict, total: int, size: int) -> list[dict]
     try:
         positions = []
         with path.open("rb") as f:
-            if _parse(f.readline()) != metadata:
+            header = _parse(f.readline())
+            if (
+                not isinstance(header, dict)
+                or not _match_file(header, metadata.get("file", ""))
+                or header != metadata
+            ):
                 return []
             for n, line in enumerate(f):
                 p = _parse(line)

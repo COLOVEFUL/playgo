@@ -1,7 +1,9 @@
+import { versionHeaders } from "./build";
 /** 棋谱库与复盘共用本地棋谱导入，原始字节直接发送至本机服务。 */
 import { ApiError } from "./api";
 import { errText, t } from "./i18n";
-import { showScreen, toast } from "./main";
+import { toast } from "./ui/dialog";
+import { showScreen } from "./app/ports";
 
 let importing = false;
 
@@ -26,7 +28,7 @@ export function bindRecordImport(button: HTMLButtonElement, input: HTMLInputElem
       if (file.size > 2 * 1024 * 1024) throw new ApiError("record.too_large", { max_mb: 2 });
       const type = file.name.toLowerCase().endsWith(".sgf") ? "application/x-go-sgf" : "application/octet-stream";
       const response = await fetch(`/api/records/import?filename=${encodeURIComponent(file.name)}`, {
-        method: "POST", headers: { "Content-Type": type }, body: file,
+        method: "POST", headers: { ...versionHeaders, "Content-Type": type }, body: file,
       });
       const result = await response.json();
       if (!response.ok) throw new ApiError(result.detail.code, result.detail.args ?? {});

@@ -191,7 +191,8 @@ def test_exit_keeps_clock_and_scoring_even_after_disconnect(local, tmp_path, sco
             await release.wait()
 
         local.broadcast = broadcast
-        local.review_jobs["sample"] = {"task": asyncio.create_task(asyncio.sleep(60))}
+        job = asyncio.create_task(asyncio.sleep(60))
+        local.reviews.active["sample"] = {"task": job}
         request = asyncio.create_task(post(local.revision))
         await asyncio.wait_for(entered.wait(), 2)
         request.cancel()
@@ -199,7 +200,8 @@ def test_exit_keeps_clock_and_scoring_even_after_disconnect(local, tmp_path, sco
             await request
         release.set()
         await local.exit_task
-        assert local.review_jobs["sample"]["task"].cancelled()
+        assert job.cancelled()
+        assert not local.reviews.active
         local.request_exit.assert_called_once()
         restored = load_paused(tmp_path)
         assert restored.status == game.status

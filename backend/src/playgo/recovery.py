@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import os
-import time
 from dataclasses import fields
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
@@ -15,7 +14,7 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, field_validator
 
-from playgo import settings
+from playgo import runtime, settings
 from playgo.game import STATUS_SCORING, GameConfig, GameSession
 from playgo.rules import BLACK, WHITE, IllegalMove
 from playgo.sgf import RecordFile
@@ -81,7 +80,7 @@ class Checkpoint(BaseModel):
         if game.cfg.takeover or status not in ("playing", "scoring"):
             msg = "只能保存未终局的正式棋"
             raise ValueError(msg)
-        now = time.monotonic()
+        now = runtime.now()
 
         def clock(color: int) -> SavedClock:
             v = game.clock_at_pause(color, now)
@@ -316,7 +315,7 @@ class RecoveryStore:
         saved = Checkpoint.capture(game)
         if self.path is not None:
             self._replace(self.path, saved.model_dump_json().encode("utf-8"))
-        self.last_write = time.monotonic()
+        self.last_write = runtime.now()
         self.error = None
         return saved
 

@@ -1,0 +1,2458 @@
+{
+  "HintLine": {
+    "$defs": {
+      "ErrPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "args"
+        ],
+        "title": "ErrPayload",
+        "type": "object"
+      },
+      "Failure": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/$defs/ErrPayload"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "Failure",
+        "type": "object"
+      },
+      "HintFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_visits": {
+            "minimum": 0,
+            "title": "Ai Visits",
+            "type": "integer"
+          },
+          "budget_visits": {
+            "minimum": 0,
+            "title": "Budget Visits",
+            "type": "integer"
+          },
+          "move_count": {
+            "minimum": 0,
+            "title": "Move Count",
+            "type": "integer"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/$defs/HintMove"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "ownership": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Ownership",
+            "type": "array"
+          },
+          "pass_score_lead_black": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass Score Lead Black"
+          },
+          "pass_winrate_black": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass Winrate Black"
+          },
+          "recommend_pass": {
+            "title": "Recommend Pass",
+            "type": "boolean"
+          },
+          "retained": {
+            "default": false,
+            "title": "Retained",
+            "type": "boolean"
+          },
+          "score_lead_black": {
+            "title": "Score Lead Black",
+            "type": "number"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "visits",
+                  "idle",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "thinking": {
+            "title": "Thinking",
+            "type": "boolean"
+          },
+          "to_play": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "To Play",
+            "type": "integer"
+          },
+          "visits": {
+            "minimum": 0,
+            "title": "Visits",
+            "type": "integer"
+          },
+          "winrate_black": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Winrate Black",
+            "type": "number"
+          }
+        },
+        "required": [
+          "winrate_black",
+          "score_lead_black",
+          "to_play",
+          "move_count",
+          "recommend_pass",
+          "pass_winrate_black",
+          "pass_score_lead_black",
+          "moves",
+          "visits",
+          "budget_visits",
+          "ai_visits",
+          "ownership",
+          "thinking",
+          "stop_reason"
+        ],
+        "title": "HintFrame",
+        "type": "object"
+      },
+      "HintMove": {
+        "additionalProperties": false,
+        "properties": {
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "point": {
+            "minimum": 0,
+            "title": "Point",
+            "type": "integer"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prior"
+          },
+          "pv": {
+            "items": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Pv",
+            "type": "array"
+          },
+          "score_lead_black": {
+            "title": "Score Lead Black",
+            "type": "number"
+          },
+          "winrate_black": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Winrate Black",
+            "type": "number"
+          }
+        },
+        "required": [
+          "winrate_black",
+          "score_lead_black",
+          "point",
+          "order"
+        ],
+        "title": "HintMove",
+        "type": "object"
+      }
+    },
+    "anyOf": [
+      {
+        "$ref": "#/$defs/HintFrame"
+      },
+      {
+        "$ref": "#/$defs/Failure"
+      }
+    ]
+  },
+  "ReviewControlReply": {
+    "$defs": {
+      "ErrPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "args"
+        ],
+        "title": "ErrPayload",
+        "type": "object"
+      },
+      "Idle": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "idle",
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "paused",
+              "done"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "status"
+        ],
+        "title": "Idle",
+        "type": "object"
+      },
+      "JobReply": {
+        "additionalProperties": false,
+        "properties": {
+          "already_running": {
+            "default": false,
+            "title": "Already Running",
+            "type": "boolean"
+          },
+          "job": {
+            "$ref": "#/$defs/ReviewSnapshot"
+          },
+          "kind": {
+            "const": "job",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "job"
+        ],
+        "title": "JobReply",
+        "type": "object"
+      },
+      "Pick": {
+        "additionalProperties": false,
+        "properties": {
+          "point": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "score_lead_black": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Lead Black"
+          },
+          "winrate_black": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winrate Black"
+          }
+        },
+        "required": [
+          "point",
+          "winrate_black",
+          "score_lead_black"
+        ],
+        "title": "Pick",
+        "type": "object"
+      },
+      "Prefix": {
+        "additionalProperties": true,
+        "properties": {
+          "backend": {
+            "title": "Backend",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "perspective": {
+            "const": "black",
+            "title": "Perspective",
+            "type": "string"
+          },
+          "pick_version": {
+            "title": "Pick Version",
+            "type": "integer"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/$defs/ReviewPosition"
+            },
+            "title": "Positions",
+            "type": "array"
+          },
+          "record_version": {
+            "title": "Record Version",
+            "type": "string"
+          },
+          "visits": {
+            "minimum": 0,
+            "title": "Visits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "record_version",
+          "model",
+          "backend",
+          "visits",
+          "perspective",
+          "pick_version",
+          "positions"
+        ],
+        "title": "Prefix",
+        "type": "object"
+      },
+      "ReviewPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "best": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Pick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "n": {
+            "minimum": 0,
+            "title": "N",
+            "type": "integer"
+          },
+          "ownership": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Ownership",
+            "type": "array"
+          },
+          "score_lead_black": {
+            "title": "Score Lead Black",
+            "type": "number"
+          },
+          "winrate_black": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Winrate Black",
+            "type": "number"
+          }
+        },
+        "required": [
+          "winrate_black",
+          "score_lead_black",
+          "n",
+          "best",
+          "ownership"
+        ],
+        "title": "ReviewPosition",
+        "type": "object"
+      },
+      "ReviewSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Prefix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backend"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrPayload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "eta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eta"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "progress": {
+            "minimum": 0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "record_version": {
+            "title": "Record Version",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "done",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 1,
+            "title": "Total",
+            "type": "integer"
+          },
+          "visits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Visits"
+          }
+        },
+        "required": [
+          "job_id",
+          "file",
+          "record_version",
+          "status",
+          "progress",
+          "total",
+          "seq"
+        ],
+        "title": "ReviewSnapshot",
+        "type": "object"
+      }
+    },
+    "discriminator": {
+      "mapping": {
+        "idle": "#/$defs/Idle",
+        "job": "#/$defs/JobReply"
+      },
+      "propertyName": "kind"
+    },
+    "oneOf": [
+      {
+        "$ref": "#/$defs/Idle"
+      },
+      {
+        "$ref": "#/$defs/JobReply"
+      }
+    ]
+  },
+  "ReviewEvent": {
+    "$defs": {
+      "DoneEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/$defs/ReviewSnapshot"
+          },
+          "type": {
+            "const": "review_done",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "job"
+        ],
+        "title": "DoneEvent",
+        "type": "object"
+      },
+      "ErrPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "args"
+        ],
+        "title": "ErrPayload",
+        "type": "object"
+      },
+      "ErrorEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/$defs/ErrPayload"
+          },
+          "job": {
+            "$ref": "#/$defs/ReviewSnapshot"
+          },
+          "type": {
+            "const": "review_error",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "job",
+          "error"
+        ],
+        "title": "ErrorEvent",
+        "type": "object"
+      },
+      "Pick": {
+        "additionalProperties": false,
+        "properties": {
+          "point": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "score_lead_black": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Lead Black"
+          },
+          "winrate_black": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winrate Black"
+          }
+        },
+        "required": [
+          "point",
+          "winrate_black",
+          "score_lead_black"
+        ],
+        "title": "Pick",
+        "type": "object"
+      },
+      "Prefix": {
+        "additionalProperties": true,
+        "properties": {
+          "backend": {
+            "title": "Backend",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "perspective": {
+            "const": "black",
+            "title": "Perspective",
+            "type": "string"
+          },
+          "pick_version": {
+            "title": "Pick Version",
+            "type": "integer"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/$defs/ReviewPosition"
+            },
+            "title": "Positions",
+            "type": "array"
+          },
+          "record_version": {
+            "title": "Record Version",
+            "type": "string"
+          },
+          "visits": {
+            "minimum": 0,
+            "title": "Visits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "record_version",
+          "model",
+          "backend",
+          "visits",
+          "perspective",
+          "pick_version",
+          "positions"
+        ],
+        "title": "Prefix",
+        "type": "object"
+      },
+      "ProgressEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/$defs/ReviewSnapshot"
+          },
+          "position": {
+            "$ref": "#/$defs/ReviewPosition"
+          },
+          "type": {
+            "const": "review_progress",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "job",
+          "position"
+        ],
+        "title": "ProgressEvent",
+        "type": "object"
+      },
+      "ReviewPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "best": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Pick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "n": {
+            "minimum": 0,
+            "title": "N",
+            "type": "integer"
+          },
+          "ownership": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Ownership",
+            "type": "array"
+          },
+          "score_lead_black": {
+            "title": "Score Lead Black",
+            "type": "number"
+          },
+          "winrate_black": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Winrate Black",
+            "type": "number"
+          }
+        },
+        "required": [
+          "winrate_black",
+          "score_lead_black",
+          "n",
+          "best",
+          "ownership"
+        ],
+        "title": "ReviewPosition",
+        "type": "object"
+      },
+      "ReviewSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Prefix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backend"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrPayload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "eta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eta"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "progress": {
+            "minimum": 0,
+            "title": "Progress",
+            "type": "integer"
+          },
+          "record_version": {
+            "title": "Record Version",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "done",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 1,
+            "title": "Total",
+            "type": "integer"
+          },
+          "visits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Visits"
+          }
+        },
+        "required": [
+          "job_id",
+          "file",
+          "record_version",
+          "status",
+          "progress",
+          "total",
+          "seq"
+        ],
+        "title": "ReviewSnapshot",
+        "type": "object"
+      },
+      "StatusEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/$defs/ReviewSnapshot"
+          },
+          "type": {
+            "const": "review_status",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "job"
+        ],
+        "title": "StatusEvent",
+        "type": "object"
+      }
+    },
+    "discriminator": {
+      "mapping": {
+        "review_done": "#/$defs/DoneEvent",
+        "review_error": "#/$defs/ErrorEvent",
+        "review_progress": "#/$defs/ProgressEvent",
+        "review_status": "#/$defs/StatusEvent"
+      },
+      "propertyName": "type"
+    },
+    "oneOf": [
+      {
+        "$ref": "#/$defs/StatusEvent"
+      },
+      {
+        "$ref": "#/$defs/ProgressEvent"
+      },
+      {
+        "$ref": "#/$defs/DoneEvent"
+      },
+      {
+        "$ref": "#/$defs/ErrorEvent"
+      }
+    ]
+  },
+  "SessionView": {
+    "$defs": {
+      "Captures": {
+        "additionalProperties": false,
+        "properties": {
+          "black": {
+            "title": "Black",
+            "type": "integer"
+          },
+          "white": {
+            "title": "White",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "black",
+          "white"
+        ],
+        "title": "Captures",
+        "type": "object"
+      },
+      "ClockView": {
+        "additionalProperties": false,
+        "properties": {
+          "byo_left": {
+            "title": "Byo Left",
+            "type": "number"
+          },
+          "byo_periods": {
+            "title": "Byo Periods",
+            "type": "integer"
+          },
+          "display": {
+            "title": "Display",
+            "type": "number"
+          },
+          "in_byo": {
+            "title": "In Byo",
+            "type": "boolean"
+          },
+          "main": {
+            "title": "Main",
+            "type": "number"
+          },
+          "unlimited": {
+            "title": "Unlimited",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "main",
+          "byo_periods",
+          "byo_left",
+          "in_byo",
+          "unlimited",
+          "display"
+        ],
+        "title": "ClockView",
+        "type": "object"
+      },
+      "GameState": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_color": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Color"
+          },
+          "ai_style": {
+            "enum": [
+              "rank",
+              "human"
+            ],
+            "title": "Ai Style",
+            "type": "string"
+          },
+          "ai_thinking": {
+            "title": "Ai Thinking",
+            "type": "boolean"
+          },
+          "board": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Board",
+            "type": "array"
+          },
+          "captures": {
+            "$ref": "#/$defs/Captures"
+          },
+          "clocks": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ClockView"
+            },
+            "title": "Clocks",
+            "type": "object"
+          },
+          "dead_stones": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Dead Stones",
+            "type": "array"
+          },
+          "difficulty": {
+            "title": "Difficulty",
+            "type": "string"
+          },
+          "human_color": {
+            "title": "Human Color",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "komi": {
+            "title": "Komi",
+            "type": "number"
+          },
+          "last_move": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Move"
+          },
+          "mode": {
+            "enum": [
+              "pvp",
+              "ai"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/$defs/MoveInfo"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "names": {
+            "$ref": "#/$defs/Names"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Result"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Source"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved File"
+          },
+          "score_preview": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScorePreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "playing",
+              "scoring",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "takeover": {
+            "title": "Takeover",
+            "type": "boolean"
+          },
+          "time": {
+            "$ref": "#/$defs/Timing"
+          },
+          "to_play": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "To Play",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "difficulty",
+          "ai_style",
+          "human_color",
+          "ai_color",
+          "komi",
+          "takeover",
+          "review_source",
+          "time",
+          "names",
+          "status",
+          "to_play",
+          "board",
+          "size",
+          "moves",
+          "captures",
+          "last_move",
+          "clocks",
+          "result",
+          "dead_stones",
+          "score_preview",
+          "ai_thinking",
+          "saved_file"
+        ],
+        "title": "GameState",
+        "type": "object"
+      },
+      "MoveInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "captured": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": "Captured",
+            "type": "array"
+          },
+          "clock_left": {
+            "title": "Clock Left",
+            "type": "number"
+          },
+          "color": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "Color",
+            "type": "integer"
+          },
+          "n": {
+            "minimum": 0,
+            "title": "N",
+            "type": "integer"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          }
+        },
+        "required": [
+          "color",
+          "point",
+          "captured",
+          "n",
+          "clock_left"
+        ],
+        "title": "MoveInfo",
+        "type": "object"
+      },
+      "Names": {
+        "additionalProperties": false,
+        "properties": {
+          "black": {
+            "title": "Black",
+            "type": "string"
+          },
+          "white": {
+            "title": "White",
+            "type": "string"
+          }
+        },
+        "required": [
+          "black",
+          "white"
+        ],
+        "title": "Names",
+        "type": "object"
+      },
+      "PausedGame": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "pvp",
+              "ai"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "move_count": {
+            "minimum": 0,
+            "title": "Move Count",
+            "type": "integer"
+          },
+          "names": {
+            "$ref": "#/$defs/Names"
+          },
+          "saved_at": {
+            "title": "Saved At",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "playing",
+              "scoring"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_play": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "To Play",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "saved_at",
+          "size",
+          "move_count",
+          "status",
+          "mode",
+          "names",
+          "to_play"
+        ],
+        "title": "PausedGame",
+        "type": "object"
+      },
+      "Result": {
+        "additionalProperties": false,
+        "properties": {
+          "margin": {
+            "title": "Margin",
+            "type": "number"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "sgf_result": {
+            "title": "Sgf Result",
+            "type": "string"
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winner"
+          }
+        },
+        "required": [
+          "winner",
+          "reason",
+          "margin",
+          "sgf_result"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "ScorePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "black_area": {
+            "title": "Black Area",
+            "type": "number"
+          },
+          "margin": {
+            "title": "Margin",
+            "type": "number"
+          },
+          "ownership": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Ownership",
+            "type": "array"
+          },
+          "white_area": {
+            "title": "White Area",
+            "type": "number"
+          },
+          "winner": {
+            "title": "Winner",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "black_area",
+          "white_area",
+          "winner",
+          "margin",
+          "ownership"
+        ],
+        "title": "ScorePreview",
+        "type": "object"
+      },
+      "SessionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finishing": {
+            "title": "Finishing",
+            "type": "boolean"
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PausedGame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovered": {
+            "title": "Recovered",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "trial_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Error"
+          },
+          "trials": {
+            "items": {
+              "$ref": "#/$defs/TrialSummary"
+            },
+            "title": "Trials",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "paused",
+          "recovered",
+          "finishing",
+          "error",
+          "trials",
+          "trial_error"
+        ],
+        "title": "SessionInfo",
+        "type": "object"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "moves": {
+            "minimum": 0,
+            "title": "Moves",
+            "type": "integer"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "file",
+          "moves",
+          "version"
+        ],
+        "title": "Source",
+        "type": "object"
+      },
+      "Timing": {
+        "additionalProperties": false,
+        "properties": {
+          "byo": {
+            "title": "Byo",
+            "type": "integer"
+          },
+          "main": {
+            "title": "Main",
+            "type": "integer"
+          },
+          "periods": {
+            "title": "Periods",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "main",
+          "byo",
+          "periods"
+        ],
+        "title": "Timing",
+        "type": "object"
+      },
+      "TrialSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_move": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Move"
+          },
+          "move_count": {
+            "minimum": 0,
+            "title": "Move Count",
+            "type": "integer"
+          },
+          "names": {
+            "$ref": "#/$defs/Names"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "source_move": {
+            "minimum": 0,
+            "title": "Source Move",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "playing",
+              "scoring",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "file",
+          "source_move",
+          "size",
+          "names",
+          "move_count",
+          "last_move",
+          "status"
+        ],
+        "title": "TrialSummary",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "game": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GameState"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "session": {
+        "$ref": "#/$defs/SessionInfo"
+      }
+    },
+    "required": [
+      "game",
+      "session"
+    ],
+    "title": "SessionView",
+    "type": "object"
+  },
+  "StateEvent": {
+    "$defs": {
+      "Captures": {
+        "additionalProperties": false,
+        "properties": {
+          "black": {
+            "title": "Black",
+            "type": "integer"
+          },
+          "white": {
+            "title": "White",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "black",
+          "white"
+        ],
+        "title": "Captures",
+        "type": "object"
+      },
+      "ClockView": {
+        "additionalProperties": false,
+        "properties": {
+          "byo_left": {
+            "title": "Byo Left",
+            "type": "number"
+          },
+          "byo_periods": {
+            "title": "Byo Periods",
+            "type": "integer"
+          },
+          "display": {
+            "title": "Display",
+            "type": "number"
+          },
+          "in_byo": {
+            "title": "In Byo",
+            "type": "boolean"
+          },
+          "main": {
+            "title": "Main",
+            "type": "number"
+          },
+          "unlimited": {
+            "title": "Unlimited",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "main",
+          "byo_periods",
+          "byo_left",
+          "in_byo",
+          "unlimited",
+          "display"
+        ],
+        "title": "ClockView",
+        "type": "object"
+      },
+      "GameState": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_color": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Color"
+          },
+          "ai_style": {
+            "enum": [
+              "rank",
+              "human"
+            ],
+            "title": "Ai Style",
+            "type": "string"
+          },
+          "ai_thinking": {
+            "title": "Ai Thinking",
+            "type": "boolean"
+          },
+          "board": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Board",
+            "type": "array"
+          },
+          "captures": {
+            "$ref": "#/$defs/Captures"
+          },
+          "clocks": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ClockView"
+            },
+            "title": "Clocks",
+            "type": "object"
+          },
+          "dead_stones": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Dead Stones",
+            "type": "array"
+          },
+          "difficulty": {
+            "title": "Difficulty",
+            "type": "string"
+          },
+          "human_color": {
+            "title": "Human Color",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "komi": {
+            "title": "Komi",
+            "type": "number"
+          },
+          "last_move": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Move"
+          },
+          "mode": {
+            "enum": [
+              "pvp",
+              "ai"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/$defs/MoveInfo"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "names": {
+            "$ref": "#/$defs/Names"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Result"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Source"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved File"
+          },
+          "score_preview": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScorePreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "playing",
+              "scoring",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "takeover": {
+            "title": "Takeover",
+            "type": "boolean"
+          },
+          "time": {
+            "$ref": "#/$defs/Timing"
+          },
+          "to_play": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "To Play",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "difficulty",
+          "ai_style",
+          "human_color",
+          "ai_color",
+          "komi",
+          "takeover",
+          "review_source",
+          "time",
+          "names",
+          "status",
+          "to_play",
+          "board",
+          "size",
+          "moves",
+          "captures",
+          "last_move",
+          "clocks",
+          "result",
+          "dead_stones",
+          "score_preview",
+          "ai_thinking",
+          "saved_file"
+        ],
+        "title": "GameState",
+        "type": "object"
+      },
+      "MoveInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "captured": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": "Captured",
+            "type": "array"
+          },
+          "clock_left": {
+            "title": "Clock Left",
+            "type": "number"
+          },
+          "color": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "Color",
+            "type": "integer"
+          },
+          "n": {
+            "minimum": 0,
+            "title": "N",
+            "type": "integer"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          }
+        },
+        "required": [
+          "color",
+          "point",
+          "captured",
+          "n",
+          "clock_left"
+        ],
+        "title": "MoveInfo",
+        "type": "object"
+      },
+      "Names": {
+        "additionalProperties": false,
+        "properties": {
+          "black": {
+            "title": "Black",
+            "type": "string"
+          },
+          "white": {
+            "title": "White",
+            "type": "string"
+          }
+        },
+        "required": [
+          "black",
+          "white"
+        ],
+        "title": "Names",
+        "type": "object"
+      },
+      "PausedGame": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "pvp",
+              "ai"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "move_count": {
+            "minimum": 0,
+            "title": "Move Count",
+            "type": "integer"
+          },
+          "names": {
+            "$ref": "#/$defs/Names"
+          },
+          "saved_at": {
+            "title": "Saved At",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "playing",
+              "scoring"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_play": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "To Play",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "saved_at",
+          "size",
+          "move_count",
+          "status",
+          "mode",
+          "names",
+          "to_play"
+        ],
+        "title": "PausedGame",
+        "type": "object"
+      },
+      "Result": {
+        "additionalProperties": false,
+        "properties": {
+          "margin": {
+            "title": "Margin",
+            "type": "number"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "sgf_result": {
+            "title": "Sgf Result",
+            "type": "string"
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winner"
+          }
+        },
+        "required": [
+          "winner",
+          "reason",
+          "margin",
+          "sgf_result"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "ScorePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "black_area": {
+            "title": "Black Area",
+            "type": "number"
+          },
+          "margin": {
+            "title": "Margin",
+            "type": "number"
+          },
+          "ownership": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Ownership",
+            "type": "array"
+          },
+          "white_area": {
+            "title": "White Area",
+            "type": "number"
+          },
+          "winner": {
+            "title": "Winner",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "black_area",
+          "white_area",
+          "winner",
+          "margin",
+          "ownership"
+        ],
+        "title": "ScorePreview",
+        "type": "object"
+      },
+      "SessionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finishing": {
+            "title": "Finishing",
+            "type": "boolean"
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PausedGame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovered": {
+            "title": "Recovered",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "trial_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Error"
+          },
+          "trials": {
+            "items": {
+              "$ref": "#/$defs/TrialSummary"
+            },
+            "title": "Trials",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "paused",
+          "recovered",
+          "finishing",
+          "error",
+          "trials",
+          "trial_error"
+        ],
+        "title": "SessionInfo",
+        "type": "object"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "moves": {
+            "minimum": 0,
+            "title": "Moves",
+            "type": "integer"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "file",
+          "moves",
+          "version"
+        ],
+        "title": "Source",
+        "type": "object"
+      },
+      "Timing": {
+        "additionalProperties": false,
+        "properties": {
+          "byo": {
+            "title": "Byo",
+            "type": "integer"
+          },
+          "main": {
+            "title": "Main",
+            "type": "integer"
+          },
+          "periods": {
+            "title": "Periods",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "main",
+          "byo",
+          "periods"
+        ],
+        "title": "Timing",
+        "type": "object"
+      },
+      "TrialSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_move": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Move"
+          },
+          "move_count": {
+            "minimum": 0,
+            "title": "Move Count",
+            "type": "integer"
+          },
+          "names": {
+            "$ref": "#/$defs/Names"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "source_move": {
+            "minimum": 0,
+            "title": "Source Move",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "playing",
+              "scoring",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "file",
+          "source_move",
+          "size",
+          "names",
+          "move_count",
+          "last_move",
+          "status"
+        ],
+        "title": "TrialSummary",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "game": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GameState"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "session": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "type": {
+        "const": "state",
+        "title": "Type",
+        "type": "string"
+      }
+    },
+    "required": [
+      "game",
+      "session",
+      "type"
+    ],
+    "title": "StateEvent",
+    "type": "object"
+  },
+  "VariationLine": {
+    "$defs": {
+      "ErrPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "args"
+        ],
+        "title": "ErrPayload",
+        "type": "object"
+      },
+      "Failure": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/$defs/ErrPayload"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "Failure",
+        "type": "object"
+      },
+      "LineMove": {
+        "additionalProperties": false,
+        "properties": {
+          "captured": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": "Captured",
+            "type": "array"
+          },
+          "color": {
+            "enum": [
+              1,
+              2
+            ],
+            "title": "Color",
+            "type": "integer"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          }
+        },
+        "required": [
+          "color",
+          "point",
+          "captured"
+        ],
+        "title": "LineMove",
+        "type": "object"
+      },
+      "VariationFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "boolean"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/$defs/LineMove"
+            },
+            "title": "Moves",
+            "type": "array"
+          }
+        },
+        "required": [
+          "moves",
+          "done"
+        ],
+        "title": "VariationFrame",
+        "type": "object"
+      }
+    },
+    "anyOf": [
+      {
+        "$ref": "#/$defs/VariationFrame"
+      },
+      {
+        "$ref": "#/$defs/Failure"
+      }
+    ]
+  }
+}

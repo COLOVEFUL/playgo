@@ -181,6 +181,7 @@ export const zh = {
   "hint.basis": "变化较落子前（百分点） · 损失较实时一选",
   "hint.fallback": "上一手损失对比落子前",
   // ── 顶栏 / 通用 ──────────────────────────────────────
+  "app.mismatch": "页面与本机服务版本不一致或服务不可用。请在原页面保存并退出，再从同一版本启动。",
   "app.tagline": "本地围棋对弈",
   "app.records_tip": "棋谱库",
   "app.lang_tip": "English",

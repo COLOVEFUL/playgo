@@ -49,7 +49,7 @@ def test_import_preserves_comments_first_mainline_and_current_game(tmp_path, mon
         assert detail["komi"] == 6.5
         assert [record["size"] for record in await main.records()] == [size, size]
         assert app_state.game is current
-        assert not app_state.review_jobs  # 打开复盘后才自动分析，导入不改对局或调度引擎
+        assert not app_state.reviews.active  # 打开复盘后才自动分析，导入不改对局或调度引擎
 
     asyncio.run(scenario())
 

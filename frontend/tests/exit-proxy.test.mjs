@@ -21,7 +21,7 @@ test("开发代理保留退出请求的同源地址", async (t) => {
   const vite = await createVite({
     configFile: false,
     server: {
-      middlewareMode: true, hmr: false, watch: null,
+      middlewareMode: true, hmr: false, ws: false, watch: null,
       proxy: { "/api": typeof api === "string" ? target : { ...api, target } },
     },
     optimizeDeps: { noDiscovery: true },

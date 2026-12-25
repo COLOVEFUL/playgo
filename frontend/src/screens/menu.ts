@@ -13,7 +13,8 @@ import { kit } from "../kit";
 import { icon } from "../icons";
 import type { EnginePackageInfo, EngineStatus, GameReply, GameState, RecordItem, SessionView } from "../types";
 import { acceptGame, gameClocks, protect, refreshSaveNotice, restoreGame, restoreTrial, savedInfo, session, trialInfo } from "../session";
-import { closeDialog, escapeHtml, refreshNav, setEngineStatus, showDialog, showScreen, toast } from "../main";
+import { closeDialog, escapeHtml, showDialog, toast } from "../ui/dialog";
+import { refreshNav, setEngineStatus, showScreen } from "../app/ports";
 
 // 选项表携带字面量键，渲染期再 t()（语言切换后可重渲染）
 const TIMES: { id: string; label: string; noteKey: MsgKey }[] = [

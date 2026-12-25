@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
 PROJECT_DIR = BASE_DIR.parent  # 仓库根
-ENGINES_DIR = BASE_DIR / "engines"
-BUNDLED_DIR = ENGINES_DIR / "bundled"
+PROTOCOL = 2
+RELEASE = PROJECT_DIR / "release.json"
+BUILD_ID = json.loads(RELEASE.read_text("utf-8"))["build"] if RELEASE.is_file() else "source"
+HOME = Path(
+    os.environ.get("PLAYGO_HOME", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PlayGo")
+).resolve()
+ENGINES_DIR = (HOME if RELEASE.is_file() else BASE_DIR) / "engines"
+BUNDLED_DIR = BASE_DIR / "engines/bundled"
 DOWNLOADED_DIR = ENGINES_DIR / "downloaded"
-RECORDS_DIR = PROJECT_DIR / "records"
+RECORDS_DIR = HOME / "records" if RELEASE.is_file() else PROJECT_DIR / "records"
 RECORD_IMPORT_MAX_BYTES = 2 * 1024 * 1024  # 本地SGF导入上限，流式读取防止无界内存占用
 FRONTEND_DIST = PROJECT_DIR / "frontend" / "dist"
 LOGS_DIR = ENGINES_DIR / "logs"
 
-for _d in (ENGINES_DIR, BUNDLED_DIR, DOWNLOADED_DIR, RECORDS_DIR, LOGS_DIR):
-    _d.mkdir(parents=True, exist_ok=True)
+
+def prepare_engine_dirs() -> None:
+    for folder in (ENGINES_DIR, BUNDLED_DIR, DOWNLOADED_DIR, LOGS_DIR):
+        folder.mkdir(parents=True, exist_ok=True)
+
 
 HOST = "127.0.0.1"
 PORT = 8900
@@ -95,15 +106,18 @@ class EnginePackage:
         return self.model
 
 
+def lite_model() -> Path:
+    folder = BASE_DIR / "engines/downloaded" if RELEASE.is_file() else DOWNLOADED_DIR
+    return folder / LITE_MODEL_NAME
+
+
 def engine_packages() -> dict[str, EnginePackage]:
     """保留旧包 ID。两套 OpenCL 共用程序，两个 Transformer 包共用同一份权重。"""
     eigen = engine_dir("eigen") / "katago.exe"
     opencl = engine_dir("opencl") / "katago.exe"
     transformer = DOWNLOADED_DIR / TRANSFORMER_MODEL_NAME
     return {
-        "cpu": EnginePackage(
-            "cpu", "eigen", eigen, DOWNLOADED_DIR / LITE_MODEL_NAME, ("eigen-exe", "lite-model")
-        ),
+        "cpu": EnginePackage("cpu", "eigen", eigen, lite_model(), ("eigen-exe", "lite-model")),
         "gpu": EnginePackage(
             "gpu",
             "opencl",

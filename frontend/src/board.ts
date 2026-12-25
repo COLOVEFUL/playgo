@@ -47,6 +47,7 @@ export class GoBoard {
   private anims = new Map<number, Anim>();
   private hover: number | null = null;
   private raf = 0;
+  private readonly inputs = new AbortController();
   private observer: ResizeObserver;
   private cssSize = 0;
   private dpr = 1;
@@ -77,6 +78,7 @@ export class GoBoard {
   }
 
   dispose(): void {
+    this.inputs.abort();
     window.removeEventListener("playgo-kit", this.kitChanged);
     this.background = null;
     this.observer.disconnect();
@@ -246,13 +248,13 @@ export class GoBoard {
         this.cb.onHover?.(p);
         this.render();
       }
-    });
+    }, { signal: this.inputs.signal });
     this.canvas.addEventListener("mouseleave", () => {
       this.hover = null;
       this.updateHintTitle();
       this.cb.onHover?.(null);
       this.render();
-    });
+    }, { signal: this.inputs.signal });
     this.canvas.addEventListener("click", (e) => {
       if (this.preview) return;
       const p = this.pointAt(e);
@@ -262,7 +264,7 @@ export class GoBoard {
       } else if (this.canPlayAt(p)) {
         this.cb.onPlay?.(p);
       }
-    });
+    }, { signal: this.inputs.signal });
   }
 
   private canPlayAt(point: number): boolean {
@@ -286,7 +288,7 @@ export class GoBoard {
   // ── 渲染 ─────────────────────────────────────────────
 
   private schedule(): void {
-    if (this.raf) return;
+    if (this.raf || this.inputs.signal.aborted) return;
     const loop = () => {
       const now = performance.now();
       let active = false;
@@ -294,13 +296,18 @@ export class GoBoard {
         if (now - a.t0 > a.dur + 60) this.anims.delete(p);
         else active = true;
       }
-      this.render();
+      this.paint();
       this.raf = active ? requestAnimationFrame(loop) : 0;
     };
     this.raf = requestAnimationFrame(loop);
   }
 
+  // 同一帧里的盘面、候选和归属变更只绘制最后一份状态。
   render(): void {
+    this.schedule();
+  }
+
+  private paint(): void {
     const { ctx } = this;
     const S = this.cssSize;
     if (!S) return;

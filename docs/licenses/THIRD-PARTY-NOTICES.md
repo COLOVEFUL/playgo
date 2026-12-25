@@ -15,9 +15,11 @@ PlayGo 自身代码以 MIT 许可发布（见仓库根 LICENSE）。以下为 Pl
 | [b18c384nbt-humanv0](https://github.com/lightvector/KataGo/releases/tag/v1.15.0) 人类棋风网络 | 20K～9D 人类策略，按需下载约95MB | KataGo Neural Network License（MIT 式） | `KATAGO-NETWORK-LICENSE.txt` |
 | [KaTrain](https://github.com/sanderland/katrain) Calibrated Rank 算法 | 旧版快速练习参考的候选数与关键着规则，保留原许可 | MIT | `KATRAIN-LICENSE.txt` |
 
-说明：KataGo 发行 zip 内已包含其自身第三方库（clblast、half、nlohmann_json 等）
-的许可文件，随发行包原样分发即满足要求。引擎与模型不入 git 仓库，首次使用时
-从官方源下载到本地 `backend/engines/`。
+引擎与模型不入 Git。源码开发使用 `backend/engines/`。发行包内含指定 CPU 资源，可选组件写入独立数据根。
+
+## 前端运行时
+
+Vue 3.5.48 用于复盘任务和关键手列表，随本地构建产物分发。打包时从锁定安装复制 MIT 许可至 `docs/licenses/VUE-LICENSE.txt`。
 
 ## Python 运行时依赖（backend，随 uv 安装）
 
@@ -35,7 +37,7 @@ PlayGo 自身代码以 MIT 许可发布（见仓库根 LICENSE）。以下为 Pl
 | Vite | MIT |
 | TypeScript | Apache-2.0 |
 
-发行包中的前端产物（`frontend/dist/`）为 PlayGo 自身源码编译输出，不含上述库的代码。
+构建工具本身无需在用户机器上安装。
 
 ## 其他
 
