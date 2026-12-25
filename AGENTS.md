@@ -1,6 +1,6 @@
 # 弈 · PlayGo
 
-本地围棋程序。后端在 `backend/src/playgo/`（Python、FastAPI），前端在 `frontend/src/`（TypeScript、Canvas、Vue 3 复盘右栏，中英双语）。对弈、推荐、形势判断和复盘共用一个 KataGo analysis 子进程。
+本地围棋程序。后端在 `backend/src/playgo/`（Python、FastAPI），前端在 `frontend/src/`（Vue 3、TypeScript、Canvas，中英双语）。对弈、推荐、形势判断和复盘共用一个 KataGo analysis 子进程。
 
 ## 操作边界与数据保护
 
@@ -80,7 +80,7 @@
 - **棋规与坐标**　`game.py` 管轮次、时钟和点目，`rules.py` 按盘面及下一行棋方判超级劫。左上为 0 点，与停着分开。`point = y * size + x`，y 向下递增。KataGo 列跳 I、行从底部数，SGF 不跳字母。
 - [AI 分析](docs/engineering/ai-analysis.md)　`analyze`、`pick_move` 显式传实际 `size`、`komi`。`reportAnalysisWinratesAs=BLACK`，胜率、目差、归属和整谱曲线固定黑方视角，仅展示和评价按落子方换算。对局缓存区分完整着法前缀，趋势与评级只用已接纳的报告。复盘快搜、推荐流、变化图携带详情的 `record_version`，逐批核对版本、前缀和轮次。对局查询用 `position_id` 核对完整前缀。重下与两条推演均用 `basis` 校验题面。
 - [引擎运行与发行](docs/engineering/katago-runtime.md)　读取超长 JSON 行保留 `limit=2**22`。单次查询用 `auto_timeout`。`analysis_queue.py` 管两槽准入和短查询共享，排队失败不重启。诊断临时开启，仅记录匿名耗时。回落不改偏好，切换后清理过期分析并复查 AI 回合。升级同步校验值、双语说明、许可和打包白名单。
-- **前端**　`main.ts` 先核对构建，`app/start.ts` 经 `app/ports.ts` 装配各屏，禁止入口反引与运行时循环。`features/review/` 持有整谱合并逻辑及 Vue 右栏。`board.ts` 与 `board-art.ts` 负责棋盘绘制。`api.ts` 经 REST 发命令、`/ws` 收状态。`events.py` 每页独立发送，按 `instance_id/state_seq` 识别迟到帧，缺口只读补状态。复盘整谱按版本、任务和序号合并，缺口只读补快照。传输模型见 `contracts.py`，从模型生成 `contracts/` 与 `frontend/src/generated/`，JSON 命令经 `command` 校验参数类型，入站检查由 `guards.ts` 生成，展示类型保留在 `types.ts`。
+- **前端**　`main.ts` 先核对构建，`app/start.ts` 经 `app/ports.ts` 装配各屏，禁止入口反引与运行时循环。`features/` 与 `ui/` 采用 Vue 单文件组件，快照浅层更新，页面控制器持有业务与画布。`features/review/` 持有整谱合并逻辑。禁止动态拼装 HTML。见[界面生命周期](docs/engineering/ui.md)。`board.ts` 与 `board-art.ts` 负责棋盘绘制。`api.ts` 经 REST 发命令、`/ws` 收状态。`events.py` 每页独立发送，按 `instance_id/state_seq` 识别迟到帧，缺口只读补状态。复盘整谱按版本、任务和序号合并，缺口只读补快照。传输模型见 `contracts.py`，从模型生成 `contracts/` 与 `frontend/src/generated/`，JSON 命令经 `command` 校验参数类型，入站检查由 `guards.ts` 生成，展示类型保留在 `types.ts`。
 
 ## 代码与提交
 

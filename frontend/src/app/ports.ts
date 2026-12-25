@@ -22,3 +22,13 @@ export let engineStatus: EngineStatus | null = null;
 export function setEngineStatus(s: EngineStatus): void {
   engineStatus = s;
 }
+
+// 响应可以更新受版本保护的本机事实，跳转和弹窗则只属于发起它的那次导航。
+let navigation = Symbol();
+export function nextView() {
+  navigation = Symbol();
+}
+export function viewOwner(): () => boolean {
+  const source = navigation;
+  return () => source === navigation;
+}

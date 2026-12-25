@@ -7,16 +7,34 @@ import "../review.css";
 import "../kit.css";
 import "../board-scale.css";
 import { boardScaleControl, collapseScale } from "../board-scale";
+import { nextView } from "./ports";
+import { leaveImportView } from "../record-import";
 import { openKit } from "../kit-picker";
-import { icon } from "../icons";
+import { createApp } from "vue";
+import Shell from "./Shell.vue";
+import Exited from "./Exited.vue";
 import { api, connectWs, disconnectWs, onWs } from "../api";
 import { confirmExit } from "../exit";
 import { initLang, lang, onLangChange, setLang, t } from "../i18n";
 import type { EngineStatus, WsEvent } from "../types";
-import { initMenu, refreshMenu, refreshResume } from "../screens/menu";
-import { initPlay, syncMenuGame, currentGame, activatePlay, deactivatePlay, onGameEvent, reapplyPlay } from "../screens/play";
+import { deactivateMenu, initMenu, refreshMenu, refreshResume } from "../screens/menu";
+import {
+  initPlay,
+  syncMenuGame,
+  currentGame,
+  activatePlay,
+  deactivatePlay,
+  onGameEvent,
+  reapplyPlay,
+} from "../screens/play";
 import { restoreGame, session } from "../session";
-import { currentReview, hasReviewSource, initReview, activateReview, deactivateReview } from "../screens/review";
+import {
+  currentReview,
+  hasReviewSource,
+  initReview,
+  activateReview,
+  deactivateReview,
+} from "../screens/review";
 
 import { closeDialog } from "../ui/dialog";
 import { connectNavigation, setEngineStatus } from "./ports";
@@ -28,28 +46,7 @@ window.matchMedia("(max-width:1040px)").addEventListener("change", collapseScale
 // ── 骨架 ──
 connectNavigation({ showScreen, refreshNav, currentGame, syncMenuGame });
 const app = document.getElementById("app")!;
-app.innerHTML = `
-  <header>
-    <button class="logo" id="nav-home"><span class="badge">弈</span><span class="name">PlayGo</span><span class="sub">${t("app.tagline")}</span></button>
-    <nav class="navigation">
-      <button id="nav-desk"></button>
-      <button id="nav-play" hidden></button>
-      <button id="nav-review" hidden></button>
-      <button id="nav-records"></button>
-    </nav>
-    <div class="spacer"></div>
-    <span class="mode-chip" id="top-chip" style="display:none"></span>
-    <button class="icon-btn" id="nav-kit">${icon("board")}<span></span></button>
-    <button class="icon-btn" id="nav-lang" title="${t("app.lang_tip")}">EN</button>
-    <button class="icon-btn" id="nav-exit" aria-haspopup="dialog">${icon("power")}<span></span></button>
-  </header>
-  <div id="save-notice" role="alert" hidden><span></span><button class="btn" id="retry-save"></button></div>
-  <section class="screen" id="screen-menu"></section>
-  <section class="screen" id="screen-play"></section>
-  <section class="screen" id="screen-review"></section>
-  <div class="overlay" id="overlay"><div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1"></div></div>
-  <div id="toast"></div>
-`;
+createApp(Shell).mount(app);
 
 /** 顶栏文案按当前语言刷新（语言切换时只改文本，不重建、监听器不丢）。 */
 function updateHeader(): void {
@@ -73,25 +70,30 @@ function updateHeader(): void {
   document.getElementById("nav-records")!.title = t("app.records_tip");
 }
 
-
 function refreshNav(): void {
   const game = currentGame();
   const source = currentReview() ?? game?.review_source;
   const page = document.querySelector(".screen.active")?.id;
-  const active = page === "screen-menu"
-    ? (document.getElementById(page)?.classList.contains("library") ? "records" : "desk")
-    : page?.slice(7);
+  const active =
+    page === "screen-menu"
+      ? document.getElementById(page)?.classList.contains("library")
+        ? "records"
+        : "desk"
+      : page?.slice(7);
   const play = document.getElementById("nav-play")!;
   play.hidden = active !== "play" && (!game || game.status === "ended") && !session?.paused;
   play.textContent = t(game?.takeover && game.status !== "ended" ? "nav.trial" : "nav.play");
-  document.getElementById("nav-review")!.hidden = active !== "review" && (!source || !hasReviewSource(source.file));
-  document.querySelectorAll(".navigation button").forEach(button => {
+  document.getElementById("nav-review")!.hidden =
+    active !== "review" && (!source || !hasReviewSource(source.file));
+  document.querySelectorAll(".navigation button").forEach((button) => {
     if (button.id === "nav-" + active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
 }
 
 function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "records"): void {
+  nextView();
+  leaveImportView();
   collapseScale();
   document.querySelectorAll<HTMLElement>(".screen").forEach((s) => s.classList.remove("active"));
   document.getElementById(`screen-${name}`)!.classList.add("active");
@@ -99,6 +101,7 @@ function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "record
   else deactivatePlay();
   if (name === "review") activateReview();
   else deactivateReview();
+  deactivateMenu();
   if (name === "menu") {
     document.querySelector<HTMLElement>("#screen-menu .menu-main")!.scrollTop = 0;
     void refreshMenu(focus ?? "engine");
@@ -120,7 +123,10 @@ document.getElementById("nav-review")!.onclick = () => {
     document.getElementById("card-resume-review")!.click();
   }
 };
-window.addEventListener("review-loaded", () => { refreshNav(); refreshResume(); });
+window.addEventListener("review-loaded", () => {
+  refreshNav();
+  refreshResume();
+});
 document.getElementById("nav-kit")!.addEventListener("click", openKit);
 document.getElementById("nav-exit")!.onclick = () => confirmExit(session?.revision, finishExit);
 document.getElementById("nav-lang")!.addEventListener("click", () => {
@@ -130,23 +136,27 @@ document.getElementById("nav-lang")!.addEventListener("click", () => {
 /** 退出响应和广播可能先后抵达。保留原有节点供在途回调收尾。 */
 function finishExit(): void {
   if (app.hidden) return;
+  nextView();
+  leaveImportView();
+  deactivateMenu();
   disconnectWs();
   app.hidden = true;
   app.querySelector(".screen.active")?.classList.remove("active");
   deactivatePlay();
   deactivateReview();
-  document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach(d => d.close());
+  document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((d) => d.close());
   const notice = document.createElement("main");
   notice.id = "exit-screen";
   notice.tabIndex = -1;
-  notice.innerHTML = `<span class="logo"><span class="badge">弈</span></span>
-    <h1>${t("exit.done")}</h1><p>${t("exit.close_tab")}</p>`;
+  createApp(Exited).mount(notice);
   document.body.append(notice);
   notice.focus();
 }
 
 // 语言切换：重建三屏并重放当前状态（棋局在后端，曲线历史等模块内保留）
 onLangChange(() => {
+  nextView();
+  leaveImportView();
   updateHeader();
   closeDialog();
   initMenu();

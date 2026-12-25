@@ -191,7 +191,7 @@
 
 ```
 ┌─────────────────────────── 浏览器 ────────────────────────────┐
-│  TypeScript + Canvas 2D，复盘右栏使用 Vue 3           │
+│  Vue 3 + TypeScript + Canvas 2D                  │
 │  main.ts（路由） board.ts（棋盘渲染） audio.ts（WebAudio 音效）│
 │  screens/menu · play · review（三屏）                          │
 └───────▲───────────────────────────────────────▲───────────────┘
@@ -250,7 +250,7 @@
 │       ├── bundled/eigen-v1.19.0/   CPU 引擎
 │       ├── downloaded/       GPU 引擎、可选运行库与网络权重
 │       └── choice.json       用户引擎包选择（仅显式切换时写入）
-├── frontend/               TypeScript + Vite（复盘右栏使用 Vue 3）
+├── frontend/               Vue 3 + TypeScript + Canvas 2D + Vite
 │   └── src/
 │       ├── board-art.ts    共用盘材、棋子与 AI 标记绘制
 │       ├── kit-picker.ts   棋具预览与本机偏好
@@ -333,7 +333,7 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 |---|---|---|
 | 后端 | **Python 3.11+ / FastAPI / uvicorn** | 子进程与管道的异步管理；类型化请求模型；原生 WebSocket |
 | 后端工具 | **uv**（依赖+虚拟环境）、**ruff**（lint/format）、**pytest** | 用 `uv_build` 打包，`uv run python -m playgo` 启动本机服务 |
-| 前端 | **TypeScript + Canvas 2D + Vite** | Canvas 保留棋盘绘制和点击命中，Vue 3 只管理整谱任务与关键手列表 |
+| 前端 | **Vue 3 + TypeScript + Canvas 2D + Vite** | Vue 管理棋桌、棋谱库、引擎、对局、复盘及对话框，Canvas 保留棋盘绘制和点击命中 |
 | 图表 | 手绘 Canvas 折线，配色经 CVD 校验 | 胜率曲线是单一分叉序列，引图表库得不偿失 |
 | 音效 | WebAudio 实时合成 | 无音频资源需要许可或分发 |
 | 持久化 | 标准 **SGF** 文件 + JSON 分析缓存 | 开放格式，任何围棋软件可读 |
@@ -500,6 +500,8 @@ cd frontend && npm test && npx tsc --noEmit
 **界面语言**：中英双语——首次访问跟随浏览器语言，顶栏可随时切换（本地记忆）。
 
 AI 响应慢时，打开棋桌的引擎管理，选择**本机诊断**。可记录 10 分钟，预览匿名耗时后手动保存为 JSONL，不会上传。持续深化一次只占用一个分析槽。不同局面的推荐若等待超时，可先关闭其他标签页不用的推荐。
+
+复盘滑杆获得焦点后，方向键每次移动一手。导入期间若切到其他页面或打开另一份棋谱，文件仍会保存，完成时保留当前页面。棋谱列表更新时，只要原棋谱仍在当前页，它的复盘按钮就能保留键盘焦点。开发说明见[界面生命周期](docs/engineering/ui.md)。
 
 本机协议 3 会在更新棋局和评级前核验会话与分析消息。切换版本前请从原程序正常退出旧服务。
 

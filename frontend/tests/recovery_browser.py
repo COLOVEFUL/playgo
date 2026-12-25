@@ -259,8 +259,24 @@ def two_tabs(ctx, url):
     a.click('#seg-time [data-v="standard"]')
     a.click("#dlg-start")
     move_count(a, 0)
+    # 每次重新挂载都应保持单一的棋盘、提示面板和操作处理器。
+    sent=[]
+    def watch(request):
+        if request.method=="POST" and request.url.endswith("/api/game/move"):
+            sent.append(request.url)
+    a.on("request",watch)
+    for _ in range(6):
+        a.click("#nav-lang")
+        a.click("#nav-desk")
+        a.click("#card-resume")
+        expect(a.locator("#screen-play #play-canvas")).to_have_count(1)
+        expect(a.locator("#screen-play .hint-panel")).to_have_count(1)
+        expect(a.locator("#screen-review .variation-bar")).to_have_count(1)
     a.click("#play-canvas")
     move_count(a, 1)
+    assert len(sent)==1
+    a.remove_listener("request",watch)
+    print("通过：六轮组件换语言、棋桌往返后单次棋盘动作只发送一个命令")
     a.click("#btn-menu")
     a.click("#nav-records")
     expect(a.locator("#library-clock")).to_be_visible()
@@ -1949,17 +1965,290 @@ def exit_program(ctx, url, folder):
     print("通过：退出确认、旧服务、断线、保存失败、重复点击、双语双页停止轮询与重连")
 
 
-def local_diagnostics(ctx,url):
-    menu(ctx.new_page(),url)
-    p=ctx.pages[-1]
-    if not p.locator("#btn-diagnostics").is_visible():p.click("#engine-toggle")
+def library_focus_and_safe_text(ctx, url):
+    page = ctx.new_page()
+    page.clock.install()
+    name = '<img src=x onerror="window.name=1">'
+    row = {
+        "file": 'a & "1".sgf',
+        "date": "2026-12-25",
+        "size": 9,
+        "black": name,
+        "white": "W",
+        "moves": 1,
+        "cursor": 0,
+        "result": "?",
+        "analysis_status": "none",
+    }
+    catalog = {
+        "total": 2,
+        "items": [{**row, "file": "old.sgf", "black": "B"}, row],
+        "revision": 1,
+        "invalid": 0,
+        "error": False,
+        "scanned": 2,
+        "found": 2,
+        "scanning": False,
+    }
+    page.route("**/api/records?*", lambda route: route.fulfill(json=catalog))
+    menu(page, url)
+    page.click("#nav-records")
+    button = page.locator(".records button[data-f]").last
+    button.focus()
+    handle = button.element_handle()
+    expect(page.locator(".records")).to_contain_text(name)
+    expect(page.locator(".records img")).to_have_count(0)
+    row["moves"] = 8
+    catalog["items"].reverse()
+    with page.expect_response("**/api/records?*"):
+        page.clock.fast_forward(4500)
+    expect(page.locator(".records tbody td").nth(5)).to_contain_text("8")
+    assert handle.evaluate("el=>el===document.activeElement && el.dataset.row==='0'")
+    page.close()
+    print("通过：列表真实变化后按钮仍是原节点并保留焦点，外部棋手名只按文字显示")
+
+
+def delayed_detail(ctx, url, folder):
+    """即使底层读取没有及时响应 abort 也不能在离屏后打开旧请求的棋谱。"""
+    for name in ("Alpha", "Beta"):
+        (folder / (name + ".sgf")).write_text(
+            f"(;SZ[9]PB[{name}];B[cc];W[];B[gg])", encoding="ascii"
+        )
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    page = ctx.new_page()
+    menu(page, url)
+    page.evaluate("""()=>{
+      const send=window.fetch;
+      window.errors=0;window.writes=[];
+      window.fetch=async (path,init)=>{
+        if(path==='/api/review/analyze'){
+          const {file,record_version}=JSON.parse(init.body);
+          window.writes.push([path,file]);
+          return Response.json({kind:'job',job:{file,record_version,status:'running',seq:1,
+            job_id:'review-'+file,progress:0,total:4}});
+        }
+        if(path==='/api/records/cursor')window.writes.push([path,JSON.parse(init.body).file]);
+        if(path!=='/api/records/Beta.sgf' || !window.delayDetail)return send(path,init);
+        window.delayDetail=false;
+        init.signal.addEventListener('abort',()=>window.aborted=true,{once:true});
+        const response=await send(path,{...init,signal:undefined});
+        await new Promise(done=>window.releaseDetail=done);
+        return window.corrupt?Response.json({detail:{code:'record.invalid_sgf',args:{}}},{status:400}):response;
+      };
+      new MutationObserver(()=>window.errors++).observe(document.getElementById('toast'),{childList:true,subtree:true});
+    }""")
+    page.click("#nav-records")
+    page.click('[data-f="Alpha.sgf"]')
+    expect(page.locator("#rv-black")).to_have_text("Alpha")
+    page.click("#rv-next")
+    page.click("#rv-next")
+    expect(page.locator("#rv-label")).to_have_text("2 / 3")
+    saved = page.evaluate("sessionStorage.getItem('playgo.review')")
+    for attempt in ("late", "error", "return"):
+        page.click("#nav-records")
+        page.evaluate(
+            """bad=>{
+          window.delayDetail=true;window.corrupt=bad;window.aborted=false;window.releaseDetail=null;
+        }""",
+            attempt == "error",
+        )
+        page.click('[data-f="Beta.sgf"]')
+        page.wait_for_function("()=>!!window.releaseDetail")
+        page.click("#nav-desk")
+        expect(page.locator("#card-resume-review")).to_contain_text("Alpha")
+        assert page.evaluate("aborted")
+        if attempt == "return":
+            page.click("#card-resume-review")
+            expect(page.locator("#rv-black")).to_have_text("Alpha")
+            expect(page.locator("#rv-label")).to_have_text("2 / 3")
+        page.evaluate("""()=>{window.errors=0;window.releaseDetail();
+          return new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))}""")
+        assert page.evaluate("errors") == 0
+        assert page.evaluate("sessionStorage.getItem('playgo.review')") == saved
+        assert not page.evaluate("writes.filter(([_,file])=>file==='Beta.sgf')")
+    page.click("#nav-records")
+    page.click('[data-f="Beta.sgf"]')
+    expect(page.locator("#rv-black")).to_have_text("Beta")
+    expect(page.locator("#rv-label")).to_have_text("0 / 3")
+    assert (
+        page.evaluate(
+            "writes.filter(([path,file])=>file==='Beta.sgf' && path.endsWith('/analyze')).length"
+        )
+        == 1
+    )
+    page.close()
+    print("通过：离屏放弃详情，迟到成功、错误与重返均保留已接纳游标，主动重开只启动一次")
+
+
+def delayed_menu(ctx, url):
+    """离屏后开局读取、设置和下载都不能接管新页面或关掉后开的窗口。"""
+    page = ctx.new_page()
+    menu(page, url)
+    if not page.locator("#btn-human-download").is_visible():
+        page.click("#engine-toggle")
+    page.evaluate("""()=>{
+      const previous=window.fetch;
+      window.fetch=async (path,init)=>{
+        if(path==='/api/engines/download'){
+          return await new Promise(ok=>window.finishDownload=()=>ok(Response.json({ok:true})));
+        }
+        if(path==='/api/state' && window.deferOpen){
+          window.deferOpen=false;
+          const result=await previous(path,{...init,signal:undefined});
+          await new Promise(done=>window.finishSetup=done);
+          return result;
+        }
+        if(path==='/api/diagnostics'){
+          window.observing=true;
+          return new Promise((_,reject)=>{
+            init.signal.addEventListener("abort",()=>{
+              window.stopped=true;reject(new DOMException('Closed','AbortError'))
+            },{once:true});
+          });
+        }
+        return previous(path,init);
+      };
+    }""")
+
+    def settle(function):
+        page.evaluate(
+            "()=>{window."
+            + function
+            + "();return new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))}"
+        )
+
+    page.evaluate("window.deferOpen=true")
+    page.click("#card-pvp")
+    page.wait_for_function("()=>!!window.finishSetup")
+    page.click("#card-records")
+    page.click("#lib-home")
+    settle("finishSetup")
+    expect(page.locator("#dlg-start")).to_have_count(0)
+    for go_to_library in (True, False):
+        page.evaluate("window.finishDownload=null")
+        page.click("#btn-human-download")
+        page.wait_for_function("()=>!!window.finishDownload")
+        if go_to_library:
+            page.click("#nav-records")
+            expect(page.locator("#lib-home")).to_be_visible()
+            settle("finishDownload")
+            expect(page.locator("#lib-home")).to_be_visible()
+            page.click("#lib-home")
+        else:
+            page.click("#card-pvp")
+            page.fill("#in-black", "Keep my draft")
+            settle("finishDownload")
+            expect(page.locator("#in-black")).to_have_value("Keep my draft")
+            expect(page.locator("#in-black")).to_be_focused()
+            page.click("#dlg-cancel")
+    page.click("#btn-diagnostics")
+    page.wait_for_function("()=>window.observing")
+    page.keyboard.press("Escape")
+    page.wait_for_function("()=>window.stopped")
+    expect(page.locator("#diagnostics")).to_have_count(0)
+    page.close()
+    print("通过：迟到下载和开局读取不覆盖当前页，诊断关闭取消读取")
+
+
+def delayed_import_and_keys(ctx, url, folder):
+    """发起页失去导航权后，已保存的文件留在库里，旧操作不能抢走新选择。"""
+
+    def sgf(name):
+        return f"(;SZ[9]PB[{name}];B[cc];W[];B[gg];W[gc])".encode()
+
+    for name in ("First", "Chosen"):
+        (folder / (name + ".sgf")).write_bytes(sgf(name))
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    page = ctx.new_page()
+    menu(page, url)
+
+    def choose(name):
+        page.click("#nav-records")
+        page.click(f'[data-f="{name}.sgf"]')
+        expect(page.locator("#rv-black")).to_have_text(name)
+
+    choose("First")
+    slider = page.locator("#rv-slider")
+    for _ in range(2):
+        page.click("#rv-home")
+        for direction, move in [("Right", 1), ("Right", 2), ("Left", 1)]:
+            slider.press("Arrow" + direction)
+            expect(page.locator("#rv-label")).to_have_text(f"{move} / 4")
+            expect(slider).to_be_focused()
+        page.click("#nav-lang")
+    # 保留真实请求和响应，在浏览器消费响应之前插入导航。
+    page.evaluate("""()=>{
+      const send=window.fetch;
+      window.fetch=async (path,init)=>{
+        const result=await send(path,init);
+        if (!String(path).startsWith('/api/records/import?'))return result;
+        window.saved=await result.clone().json();
+        await new Promise(done=>window.releaseImport=done);
+        return result;
+      };
+    }""")
+    files = []
+    for i in range(3):
+        page.evaluate("()=>{window.releaseImport=null;window.saved=null}")
+        page.locator("#rv-import-file").set_input_files(
+            {
+                "name": "game.sgf",
+                "mimeType": "application/x-go-sgf",
+                "buffer": sgf("Late") if i != 1 else b"bad",
+            }
+        )
+        page.wait_for_function("()=>!!window.releaseImport")
+        result = page.evaluate("saved")
+        if i == 1:
+            assert "detail" in result
+        else:
+            item = (folder / result["file"]).resolve()
+            assert item.parent == (folder / "imported").resolve()
+            assert item.exists()
+            files.append(item)
+        page.click("#nav-desk")
+        if i == 1:
+            page.click("#nav-lang")
+        choose("Chosen" if i != 1 else "First")
+        page.click("#rv-home")
+        page.click("#rv-next")
+        expect(page.locator("#rv-label")).to_have_text("1 / 4")
+        page.evaluate(
+            "()=>{window.arrivals=0;window.addEventListener('open-review',()=>window.arrivals++,{once:true})}"
+        )
+        page.evaluate(
+            "()=>{window.releaseImport();return new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))}"
+        )
+        assert page.evaluate("arrivals") == 0
+        expect(page.locator("#rv-label")).to_have_text("1 / 4")
+        expect(page.locator("#rv-black")).to_have_text("Chosen" if i != 1 else "First")
+        if i == 1:
+            page.click("#nav-lang")
+    assert all(item.is_file() for item in files)
+    # 未改导航时仍应打开本次导入的棋谱。
+    page.evaluate("()=>{window.releaseImport=null}")
+    page.locator("#rv-import-file").set_input_files(
+        {"name": "final.sgf", "mimeType": "application/x-go-sgf", "buffer": sgf("Opened")}
+    )
+    page.wait_for_function("()=>!!window.releaseImport")
+    page.evaluate("()=>window.releaseImport()")
+    expect(page.locator("#rv-black")).to_have_text("Opened")
+    page.close()
+    print("通过：聚焦滑杆一次步进一手，迟到的成功和错误不打断重新选择，当前导入自动打开")
+
+
+def local_diagnostics(ctx, url):
+    menu(ctx.new_page(), url)
+    p = ctx.pages[-1]
+    if not p.locator("#btn-diagnostics").is_visible():
+        p.click("#engine-toggle")
     p.click("#btn-diagnostics")
     p.click("#diag-switch")
     expect(p.locator("#diagnostics [role=status]")).to_contain_text("记录中")
     with p.expect_download() as d:
         p.click("#diag-export")
-    assert d.value.suggested_filename=="playgo-diagnostics.jsonl"
-    assert d.value.path().read_text("utf-8")==p.locator("#diagnostics pre").text_content()
+    assert d.value.suggested_filename == "playgo-diagnostics.jsonl"
+    assert d.value.path().read_text("utf-8") == p.locator("#diagnostics pre").text_content()
     p.click("#diag-switch")
     expect(p.locator("#diagnostics [role=status]")).to_contain_text("已关闭")
     p.keyboard.press("Escape")
@@ -1987,9 +2276,13 @@ def main():
                 ctx.on(
                     "page", lambda page: page.on("pageerror", lambda err: errors.append(str(err)))
                 )
-                local_diagnostics(ctx,url)
+                library_focus_and_safe_text(ctx, url)
+                local_diagnostics(ctx, url)
                 kit_and_library(ctx, url)
                 recent_polling(ctx, url)
+                delayed_detail(ctx,url,folder)
+                delayed_menu(ctx, url)
+                delayed_import_and_keys(ctx, url, folder)
                 page = two_tabs(ctx, url)
                 board_size(ctx, url)
                 save_retry(page, folder)
@@ -1999,7 +2292,7 @@ def main():
                 review_snapshot_race(ctx, url, folder)
                 review_recompute(ctx, url, folder)
                 review_subscription(ctx, url, folder)
-                review_reject_bad_cache(ctx,url,folder)
+                review_reject_bad_cache(ctx, url, folder)
                 review_windows_cache(ctx, url, folder)
                 review_late_control(ctx, url, folder)
                 stale_reports(ctx,url,folder)

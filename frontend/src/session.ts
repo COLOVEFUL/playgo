@@ -1,11 +1,21 @@
+import { createApp } from "vue";
+import SessionGuard from "./ui/SessionGuard.vue";
 /** 未完局的版本随棋局变更，普通的秒级走时不改变版本。 */
 import { api, command, ApiError, order } from "./api";
 import { errPayloadText, errText, lang, t } from "./i18n";
 import { coordName, fmtClock } from "./domain/format";
 import { closeDialog, toast } from "./ui/dialog";
-import { showScreen } from "./app/ports";
+import { viewOwner, showScreen } from "./app/ports";
 import { currentGame, syncMenuGame } from "./app/ports";
-import type { ClockView, GameReply, GameState, PausedGame, SessionInfo, SessionView, TrialSummary } from "./types";
+import type {
+  ClockView,
+  GameReply,
+  GameState,
+  PausedGame,
+  SessionInfo,
+  SessionView,
+  TrialSummary,
+} from "./types";
 
 export let session: SessionInfo | undefined;
 let serverKnown = false;
@@ -27,7 +37,8 @@ export function refreshSaveNotice(): void {
     bar.querySelector("button")!.hidden = true;
     return;
   }
-  const error = next.trial_error === "trial.save_failed" ? next.trial_error : next.error ?? next.trial_error;
+  const error =
+    next.trial_error === "trial.save_failed" ? next.trial_error : (next.error ?? next.trial_error);
   bar.hidden = !error;
   if (!error) return;
   const btn = bar.querySelector("button")!;
@@ -60,25 +71,44 @@ export function gameClocks(game: GameState): string {
     return t(session?.trials ? "trial.active" : "save.active_trial");
   }
   if (game.clocks["1"].unlimited) return t("time.free_label");
-  const remaining = (v: ClockView) => fmtClock(v.display, v.in_byo)
-    + (v.in_byo ? " " + t("save.byo", { n: v.byo_periods }) : "");
-  return [t("save.timing"), t("stone.black") + " " + remaining(game.clocks["1"]),
-    t("stone.white") + " " + remaining(game.clocks["2"])].join("  ·  ");
+  const remaining = (v: ClockView) =>
+    fmtClock(v.display, v.in_byo) + (v.in_byo ? " " + t("save.byo", { n: v.byo_periods }) : "");
+  return [
+    t("save.timing"),
+    t("stone.black") + " " + remaining(game.clocks["1"]),
+    t("stone.white") + " " + remaining(game.clocks["2"]),
+  ].join("  ·  ");
 }
 
 export function savedInfo(saved: PausedGame, showPhase = true): string {
   const date = new Date(saved.saved_at).toLocaleString(lang() === "zh" ? "zh-CN" : "en", {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
   });
-  const phase = saved.status === "scoring" ? t("save.scoring")
-    : t("save.turn", { color: t(saved.to_play === 1 ? "stone.black" : "stone.white") });
-  return [t("board.lines", { n: saved.size }), t("save.move_count", { n: saved.move_count }),
-    showPhase && phase, t("save.saved_at", { date })].filter(Boolean).join(" · ");
+  const phase =
+    saved.status === "scoring"
+      ? t("save.scoring")
+      : t("save.turn", { color: t(saved.to_play === 1 ? "stone.black" : "stone.white") });
+  return [
+    t("board.lines", { n: saved.size }),
+    t("save.move_count", { n: saved.move_count }),
+    showPhase && phase,
+    t("save.saved_at", { date }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** 不把 REST 旧快照覆盖到 WS 先到的 AI 回复上。 */
 export function acceptGame(game: GameReply, decision: Decision): void {
-  if (session?.revision === decision.revision && game.session && order.http({ ...game, session:game.session })) {
+  if (
+    session?.revision === decision.revision &&
+    game.session &&
+    order.http({ ...game, session: game.session })
+  ) {
     syncMenuGame(game, game.session);
   } else if (currentGame()?.id !== game.id) {
     throw new ApiError("game.stale", {});
@@ -89,15 +119,16 @@ export async function suspendGame(btn: HTMLButtonElement): Promise<void> {
   if (btn.disabled || !session) return;
   const revision = session.revision;
   btn.disabled = true;
+  const current = viewOwner();
   try {
     const view = await command("/api/game/suspend", { revision });
     if (session.revision === revision && order.http(view)) syncMenuGame(null, view.session);
-    if (session?.revision === view.session?.revision) {
+    if (current() && session?.revision === view.session?.revision) {
       showScreen("menu");
       toast(t("save.done"));
     }
   } catch (e) {
-    toast(errText(e), true);
+    if (current()) toast(errText(e), true);
   } finally {
     btn.disabled = false;
   }
@@ -106,15 +137,17 @@ export async function suspendGame(btn: HTMLButtonElement): Promise<void> {
 export async function restoreGame(btn?: HTMLButtonElement): Promise<void> {
   if (!session?.paused || btn?.disabled) return;
   if (btn) btn.disabled = true;
+  const current = viewOwner();
   try {
     const decision = await protect("restore");
-    if (!decision) return;
+    if (!decision || !current()) return;
     const game = await command("/api/game/restore", decision);
     acceptGame(game, decision);
+    if (!current()) return;
     closeDialog();
     showScreen("play");
   } catch (e) {
-    toast(errText(e), true);
+    if (current()) toast(errText(e), true);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -128,12 +161,16 @@ export function trialInfo(trial: TrialSummary, active?: GameState): string {
   return [
     t("board.lines", { n: trial.size }),
     t("trial.moves", { from: trial.source_move, n }),
-    n > 0 && point !== undefined && t("trial.last", {
-      move: point === null ? t("play.passed") : coordName(point, trial.size),
-    }),
+    n > 0 &&
+      point !== undefined &&
+      t("trial.last", {
+        move: point === null ? t("play.passed") : coordName(point, trial.size),
+      }),
     phase === "ended" ? t("trial.ended") : phase === "scoring" ? t("save.scoring") : "",
     t("menu.vs", trial.names),
-  ].filter(Boolean).join(" · ");
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export let restoringTrial: string | null = null;
@@ -146,14 +183,16 @@ export async function restoreTrial(trial: TrialSummary, button: HTMLButtonElemen
   }
   restoringTrial = trial.id;
   button.disabled = true;
+  const current = viewOwner();
   try {
     const decision = await protect("resumeTrial");
-    if (!decision) return;
+    if (!decision || !current()) return;
     const game = await command("/api/session/trial", { ...decision, id: trial.id });
     acceptGame(game, decision);
+    if (!current()) return;
     showScreen("play");
   } catch (e) {
-    toast(errText(e), true);
+    if (current()) toast(errText(e), true);
   } finally {
     restoringTrial = null;
     button.disabled = false;
@@ -169,8 +208,10 @@ export async function protect(kind: Action): Promise<Decision | null> {
   // 旧服务没有原子替换能力；一次空盘查询也不能证明提交时仍为空盘。
   if (!session?.revision) throw new Error(t("save.legacy"));
   if (session.finishing) {
-    throw new ApiError(session.error === "recovery.result_invalid"
-      ? "recovery.result_invalid" : "recovery.result_pending", {});
+    throw new ApiError(
+      session.error === "recovery.result_invalid" ? "recovery.result_invalid" : "recovery.result_pending",
+      {},
+    );
   }
   const version = session.revision;
   const game = currentGame();
@@ -187,63 +228,24 @@ export async function protect(kind: Action): Promise<Decision | null> {
   dialog.id = "session-guard";
   dialog.className = "dialog guard";
   dialog.setAttribute("aria-labelledby", "guard-title");
-  dialog.innerHTML = `<h2 id="guard-title"></h2>
-    <div class="guard-games"></div><p class="guard-copy"></p>
-    <div class="actions">
-      <button class="btn" id="guard-cancel"></button>
-      <button class="btn" id="guard-secondary"></button>
-      <button class="btn primary" id="guard-return" autofocus></button>
-    </div>`;
-  const heading = dialog.querySelector("h2")!;
-  const description = dialog.querySelector("p")!;
-  const back = dialog.querySelector<HTMLButtonElement>("#guard-return")!;
-  const cancel = dialog.querySelector<HTMLButtonElement>("#guard-cancel")!;
-  const action = dialog.querySelector<HTMLButtonElement>("#guard-secondary")!;
-  function detail(names: GameState["names"], text: string, status: string): void {
-    const row = document.createElement("div");
-    const name = document.createElement("strong");
-    name.textContent = t("menu.vs", names);
-    const meta = document.createElement("span");
-    meta.textContent = text;
-    const label = document.createElement("b");
-    label.textContent = status;
-    row.append(name, meta, label);
-    dialog.querySelector(".guard-games")!.append(row);
-  }
-  if (active) {
-    detail(active.names, [
-      t("board.lines", { n: active.size }), t("save.move_count", { n: active.moves.length }),
-    ].join(" · "), gameClocks(active));
-    dialog.querySelector("b")!.id = "guard-clock";
-    dialog.dataset.revision = version;
-  }
-  if (paused) detail(paused.names, savedInfo(paused), t("save.paused"));
-  heading.textContent = title;
-  description.textContent = saveTrial ? t("save.trial_body")
-    : [active?.takeover && t("save.trial_exit"), kind === "new" && !onlyTrial && t("save.one_slot"),
-      kind === "trial" && paused && t("save.trial_saved_safe")].filter(Boolean).join(" ");
-  cancel.textContent = t(kind === "trial" ? "save.stay" : "ng.cancel");
-  back.textContent = t(active?.takeover ? "menu.resume_trial" : active ? "menu.resume"
-    : paused?.status === "scoring" ? "save.score" : "save.play");
-  action.textContent = t(saveTrial ? "save.trial_action" : onlyTrial ? "save.leave_trial" : "save.discard");
-  if (!saveTrial) action.classList.add("danger");
-  const choice = await new Promise<string>(resolve => {
-    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue) };
-    cancel.onclick = () => dialog.close();
-    back.onclick = () => dialog.close("return");
-    action.onclick = () => {
-      if (saveTrial) return dialog.close("suspend");
-      heading.textContent = t("save.confirm");
-      description.textContent = t("save.confirm_body");
-      back.hidden = true;
-      cancel.textContent = t("save.keep");
-      action.id = "guard-confirm";
-      action.textContent = t(kind === "new" ? "save.replace_new" : kind === "trial" ? "save.replace_trial" : "save.replace_restore");
-      action.onclick = (event) => {
-        // 连点第一步按钮不能顺带确认不可恢复的放弃操作。
-        if (event.detail <= 1) dialog.close("discard");
-      };
-      cancel.focus();
+  dialog.dataset.revision = version;
+  const choice = await new Promise<string>((resolve) => {
+    const app = createApp(SessionGuard, {
+      gameClocks,
+      savedInfo,
+      title,
+      active,
+      paused,
+      kind,
+      saveTrial,
+      onlyTrial,
+      finish: (value: string) => dialog.close(value),
+    });
+    app.mount(dialog);
+    dialog.onclose = () => {
+      app.unmount();
+      dialog.remove();
+      resolve(dialog.returnValue);
     };
     document.body.append(dialog);
     dialog.showModal();

@@ -315,7 +315,7 @@ Switching languages preserves the board size and position.
 
 ```
 ┌─────────────────────────── Browser ───────────────────────────┐
-│  TypeScript + Canvas 2D, Vue 3 review panel        │
+│  Vue 3 + TypeScript + Canvas 2D                  │
 │  main.ts (router)  board.ts (renderer)  audio.ts (WebAudio)   │
 │  screens/menu · play · review                                  │
 └───────▲───────────────────────────────────────▲───────────────┘
@@ -376,7 +376,7 @@ Switching languages preserves the board size and position.
 │       ├── bundled/eigen-v1.19.0/   CPU engine
 │       ├── downloaded/       GPU engines, optional runtimes and model weights
 │       └── choice.json       User's package choice (written on explicit switch)
-├── frontend/               TypeScript + Vite and a Vue 3 review panel
+├── frontend/               Vue 3 + TypeScript + Canvas 2D + Vite
 │   └── src/
 │       ├── board-art.ts    Shared board, stone and AI marker drawing
 │       ├── kit-picker.ts   Board style preview and local preferences
@@ -472,7 +472,7 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 |---|---|---|
 | Backend | **Python 3.11+ / FastAPI / uvicorn** | subprocess management and async I/O for the engine pipes; typed request models; first-class WebSocket |
 | Backend tooling | **uv** (deps + venv), **ruff** (lint/format), **pytest** | Built with `uv_build`. Run the local server with `uv run python -m playgo` |
-| Frontend | **TypeScript + Canvas 2D, Vite** | Canvas handles the board and pointer input. Vue 3 renders the review job controls and key moves |
+| Frontend | **Vue 3 + TypeScript + Canvas 2D, Vite** | Vue renders the desk, records, engines, play, review and dialogs. Canvas handles board drawing and pointer input |
 | Charts | hand-rolled canvas lines, colors validated for CVD | the win-rate curve is one diverging series; a charting library would outweigh it |
 | Audio | WebAudio synthesis | zero audio assets to license or ship |
 | Persistence | plain **SGF** files + JSON analysis cache | open format readable by any Go tool |
@@ -674,6 +674,8 @@ without affecting a live game.
 visit, switchable anytime from the header toggle (persisted).
 
 For slow AI responses, open **Local diagnostics** under engine management. Trace for 10 minutes, preview the anonymous timings and save JSONL locally. Nothing is uploaded. Only one continuous search runs at a time. Close an unused recommendation stream in another tab if the first result times out.
+
+Arrow keys step one move at a time on the review slider. If you leave or open a different record during import, a successful import stays in the library without interrupting the current view. When the library refreshes, the focused game stays selected for keyboard use as long as its row is still on the page. For UI development, see the [view lifecycle guide](docs/engineering/ui.md).
 
 Local protocol 3 checks the session and analysis messages before updating the board or grades. Close older local builds normally before switching versions.
 

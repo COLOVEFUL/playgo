@@ -19,12 +19,22 @@
 | M8 会话生命周期 | [交接协调](../../backend/src/playgo/sessions.py)、[上下文](../../backend/src/playgo/runtime.py) 和 [双应用回归](../../backend/tests/test_factory.py) |
 | M9 Windows 发行 | [构建](../../tools/package_app.py)、[校验启动](../../tools/launch.py)、[双版本演练](../../tools/rehearse.py)。普通权限本机演练，冷启动未覆盖全新操作系统和拔网环境 |
 
-**尚未完成的跨阶段工作**
+## 后续实施盘点
 
-- **分析与通信**　M1 覆盖两处单次 JSON 补算。推荐流仍用路径与修改时间标识谱源，变化图请求未携带内容版本。还需每连接独立发送队列、事件序号、缺口补快照、后台任务统一管理和排队耗时观测。
-- **数据与运行**　发行包已分离程序和数据。还需保护同一可写根、拆出索引中不可重建的续看位置，完成备份恢复演练。还需统一浏览器写操作与 WS 来源校验，改进端口占用识别，落实[诊断和性能验收](operations.md)。
-- **个人学习**　现有关键手练习依赖打开的棋谱。[跨谱错题复练](practice.md)的独立题面、历史、复习安排、导出和 SQLite 存储仍属设计，先验证跨日复练需求。
-- **条件性选项**　后续扩大 Vue 迁移需要逐区对照。大库索引换存储、调整分析并发或引入新宿主，分别由性能测量和发布反馈触发。桌面壳、.NET 或 Rust 重写没有排入首批交付。
+2026-12-26。每项独立验收通过后才同步、归档。下文第一批计划、耗时和当时的触发条件保留为历史决策记录。
+
+| 阶段 | 范围 | 核对 |
+| --- | --- | --- |
+| M10 隔离分析来源 | 对局与棋谱身份、引擎绑定、取消与迟到帧 | [任务](../../openspec/changes/archive/2026-12-25-isolate-analysis-streams/tasks.md) · [独立验收](../../openspec/verification/2026-12-25-isolate-analysis-streams/accepted.md) |
+| M11 多页同步 | 独立发送队列、版本与序号、缺口补快照 | [任务](../../openspec/changes/archive/2026-12-25-synchronize-local-sessions/tasks.md) · [独立验收](../../openspec/verification/2026-12-25-synchronize-local-sessions/accepted.md) |
+| M12 数据保护 | 同源保护、单根写锁、游标、备份恢复和回退 | [任务](../../openspec/changes/archive/2026-12-25-protect-local-data/tasks.md) · [独立验收](../../openspec/verification/2026-12-25-protect-local-data/accepted.md) |
+| M13 对局命令 | 会话写入者、分组 API、跨读秒与版本冲突 | [任务](../../openspec/changes/archive/2026-12-25-centralize-game-commands/tasks.md) · [独立验收](../../openspec/verification/2026-12-25-centralize-game-commands/accepted.md) |
+| M14 本机契约 | 协议 3、生成传输类型和运行时检查 | [任务](../../openspec/changes/archive/2026-12-25-complete-local-contracts/tasks.md) · [独立验收](../../openspec/verification/2026-12-25-complete-local-contracts/accepted.md) |
+| M15 引擎调度 | 两槽准入、同源共享、真实断连、[本机诊断与双轮实测](../engineering/performance.md) | [任务](../../openspec/changes/archive/2026-12-26-schedule-and-measure-analysis/tasks.md) · [独立验收](../../openspec/verification/2026-12-26-schedule-and-measure-analysis/accepted.md) |
+| M16 跨谱错题 | 暂缓。保留[设计样例](practice.md)和原有单谱关键手练习 | 未启动变更 |
+| M17 界面迁移 | Vue 3 单文件组件，快照与页面动作分离，Canvas 独立 | [交付说明](../engineering/ui.md) · [验收记录目录](../../openspec/verification/) |
+
+**剩余评估**　全新 Windows 环境、GPU、慢盘和长期资源趋势需分别采样。五万谱强制扫描与热首页有明显差异，大库索引如需调整应先测各阶段开销。桌面宿主和后端换语言仍属有条件选项。
 
 ## 一、先做的九项
 

@@ -1,5 +1,8 @@
 # 03　客户端与通信协议
 
+本页保留选型时的方案与触发条件。M10–M15、M17 实施后的约束见[运行中的协议与调度](../engineering/ai-analysis.md)和[界面边界](../engineering/ui.md)。
+
+
 > 本文保留原始设计和当时的基线。M2–M9 当前实现见[路线图](roadmap.md#实施盘点)、[右栏实测](pilot.md)及[交付指南](../engineering/delivery.md)。
 
 [总提案](README.md) · [后端边界](system.md) · [练习样例](practice.md) · [路线图](roadmap.md)

@@ -1,10 +1,11 @@
+import vue from "@vitejs/plugin-vue";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createServer } from "vite";
 
 // 用项目已有的 Vite 加载 TypeScript；不启动 HTTP 服务或真实棋局。
 const vite = await createServer({
-  configFile: false,
+  configFile: false,plugins:[vue()],
   server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 });

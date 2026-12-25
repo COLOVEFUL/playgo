@@ -65,3 +65,20 @@ test("两份词典的键和参数一致", async () => {
   const args = s => [...new Set(s.match(/\{\w+\}/g))].sort();
   for (const key of Object.keys(zh)) assert.deepEqual(args(en[key]), args(zh[key]), key);
 });
+
+test("界面层不在运行时拼接 HTML 或用未转义内容挂载组件", () => {
+  const sources=readdirSync("src",{recursive:true}).filter(f=>/\.(ts|vue)$/.test(f));
+  for(const f of sources){
+    const code=readFileSync("src/"+f,"utf8");
+    assert.doesNotMatch(code,/\.innerHTML\s*=|\.outerHTML\s*=|\.insertAdjacentHTML\(|\bv-html\s*=/,f);
+  }
+});
+
+test("双语文案不携带 HTML 片段", async()=>{
+  const {zh}=await import("../src/locales/zh.ts");
+  const {en}=await import("../src/locales/en.ts");
+  for(const dictionary of [zh,en]) for(const [key,value] of Object.entries(dictionary)){
+    assert.doesNotMatch(value,/<\/?[a-z][^>]*>/i,key);
+    assert.equal(value.split("**").length%2,1,key);
+  }
+});

@@ -1,3 +1,9 @@
+import { h, render } from "vue";
+import PracticePrompt from "./features/practice/PracticePrompt.vue";
+import PracticeAnswer from "./features/practice/PracticeAnswer.vue";
+import Impact from "./features/practice/Impact.vue";
+import LineSteps from "./features/practice/LineSteps.vue";
+import PracticeDialog from "./features/practice/PracticeDialog.vue";
 /** 独立的复盘练习。进入时固定题目，后台新增分析只更新待选清单。 */
 import { command } from "./api";
 import { GoBoard } from "./board";
@@ -21,12 +27,6 @@ function label(key: KeyMove) {
   return t("practice.question", { n: key.n, color: t(key.color === 1 ? "stone.black" : "stone.white") });
 }
 
-function deltaCell(delta: string | null, compact = false): string {
-  if (!delta) return "";
-  const sign = delta.startsWith("+") ? "gain" : delta.startsWith("−") ? "loss" : "flat";
-  return `<span class="key-delta" data-sign="${sign}">${compact ? delta : t("practice.delta", { delta })}</span>`;
-}
-
 export class Practice {
   private side = 0;
   private all = false;
@@ -45,24 +45,30 @@ export class Practice {
     return { record: this.record, side: this.side, all: this.all };
   }
 
-  constructor(container: HTMLElement, private sidebar: Sidebar, private replay: Replay, private finish: (n: number) => void,
-    private beforeOpen: () => void, filter?: Filter) {
+  constructor(
+    container: HTMLElement,
+    private sidebar: Sidebar,
+    private replay: Replay,
+    private finish: (n: number) => void,
+    private beforeOpen: () => void,
+    filter?: Filter,
+  ) {
     if (filter) {
       this.record = filter.record;
       this.side = filter.side;
       this.all = filter.all;
     }
     this.quick.onclick = () => {
-      const q = this.picks.find(p=>p.n === this.cursor + 1);
+      const q = this.picks.find((p) => p.n === this.cursor + 1);
       if (q && this.data) this.open(q, this.data);
     };
-    container.addEventListener("click", event => {
+    container.addEventListener("click", (event) => {
       const button = (event.target as HTMLElement).closest("button");
       if (!button) return;
       const { side, n } = button.dataset;
       if (side != null) this.side = Number(side);
       else if (n != null) {
-        const item = this.picks.find(p => p.n === Number(n));
+        const item = this.picks.find((p) => p.n === Number(n));
         if (item && this.data) this.open(item, this.data);
         return;
       } else this.all = !this.all;
@@ -75,7 +81,14 @@ export class Practice {
     this.alignment?.disconnect();
     this.board?.dispose();
     this.dialog?.close();
-    this.dialog?.remove();
+    if (this.dialog) {
+      for (const el of this.dialog.querySelectorAll<HTMLElement>(
+        "#practice-steps,#practice-outcome,#practice-body",
+      ))
+        render(null, el);
+      render(null, this.dialog);
+      this.dialog.remove();
+    }
     this.dialog = null;
     this.board = undefined;
   }
@@ -97,20 +110,25 @@ export class Practice {
     if (!r) return;
     const data = this.data;
     this.picks = keyMoves(r, data, this.side, this.all);
-    const current = this.picks.find(p=>p.n === this.cursor + 1);
+    const current = this.picks.find((p) => p.n === this.cursor + 1);
     this.quick.hidden = !current;
-    if (current) this.quick.textContent = t("practice.short", {
-      n: current.n, color:t(current.color === 1 ? "stone.black" : "stone.white"),
-    });
-    const complete = data && data.positions.length === r.moves.length + 1 && data.pick_version === 2
-      && data.record_version === r.record_version;
+    if (current)
+      this.quick.textContent = t("practice.short", {
+        n: current.n,
+        color: t(current.color === 1 ? "stone.black" : "stone.white"),
+      });
+    const complete =
+      data &&
+      data.positions.length === r.moves.length + 1 &&
+      data.pick_version === 2 &&
+      data.record_version === r.record_version;
     this.sidebar.keys(keysView(this.picks, current?.n, this.side, this.all, !!complete, !r.moves.length));
     this.refreshNext();
   }
 
   private nextPick(): KeyMove | undefined {
     // 分析推进后精选清单可能变化，按题面手数向后找，不依赖旧下标。
-    return this.picks.find(q => q.n > this.currentMove);
+    return this.picks.find((q) => q.n > this.currentMove);
   }
 
   private refreshNext(): void {
@@ -128,36 +146,28 @@ export class Practice {
     this.dialog = dialog;
     dialog.className = "practice-dialog";
     dialog.setAttribute("aria-labelledby", "practice-title");
-    dialog.innerHTML = `<div class="practice-inner">
-        <div class="practice-guide">
-          <canvas class="bowl" id="practice-bowl" width="480" height="480" aria-hidden="true"></canvas>
-          <small>${t("practice.title")} · ${t("board.lines", {n: record.size})}</small>
-          <h2 id="practice-title">${label(item)}</h2>
-          <div id="practice-outcome"></div>
-        </div>
-        <div class="practice-board board-frame"><canvas id="practice-canvas" aria-label="${label(item)}"></canvas></div>
-        <div class="practice-content">
-          <div id="practice-body"></div>
-          <p id="practice-note" role="status"></p>
-          <button class="btn" id="practice-back">${t("practice.back", { n: item.n })}</button>
-        </div></div>`;
+    render(h(PracticeDialog, { size: record.size, title: label(item), n: item.n }), dialog);
     collapseScale();
     dialog.querySelector(".practice-inner")!.append(boardScaleControl());
     document.body.append(dialog);
     const el = (id: string) => dialog.querySelector<HTMLElement>("#practice-" + id)!;
-    const body = el("body"), note = el("note");
-    const exit = () => { this.close(); this.finish(item.n); };
+    const body = el("body"),
+      note = el("note");
+    const exit = () => {
+      this.close();
+      this.finish(item.n);
+    };
     const leavePair = () => {
       this.cancel?.abort();
       dialog.scrollTop = 0;
-      el("pair").focus({ preventScroll:true });
+      el("pair").focus({ preventScroll: true });
     };
-    dialog.oncancel = event => {
+    dialog.oncancel = (event) => {
       event.preventDefault();
       if (dialog.classList.contains("comparing")) leavePair();
       else exit();
     };
-    dialog.onkeydown = event => {
+    dialog.onkeydown = (event) => {
       event.stopPropagation();
       if (dialog.classList.contains("comparing") || !dialog.classList.contains("showing-line")) return;
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -189,23 +199,30 @@ export class Practice {
     dialog.showModal();
     const grid = new Int8Array(record.size ** 2);
     this.replay(grid, record, item.n - 1);
-    const board = this.board = new GoBoard(el("canvas") as HTMLCanvasElement, { onPlay: p => void submit(p) });
+    const board = (this.board = new GoBoard(el("canvas") as HTMLCanvasElement, {
+      onPlay: (p) => void submit(p),
+    }));
     board.setSize(record.size);
     board.mode = "review";
     board.setHistory(record.moves, item.n - 1);
     board.setPosition(grid, record.moves[item.n - 2]?.point ?? null, item.color);
     board.clickableColor = item.color;
     const best = item.before.best!;
-    const pair = (value: MoveEstimate): [number,number] => {
-      if (value.winrate_black == null || value.score_lead_black == null) throw new Error(t("practice.unavailable"));
+    const pair = (value: MoveEstimate): [number, number] => {
+      if (value.winrate_black == null || value.score_lead_black == null)
+        throw new Error(t("practice.unavailable"));
       return [value.winrate_black, value.score_lead_black];
     };
     const request = {
-      file: record.file, record_version: record.record_version, n: item.n,
-      model: data.model, backend: data.backend, visits: data.visits,
+      file: record.file,
+      record_version: record.record_version,
+      n: item.n,
+      model: data.model,
+      backend: data.backend,
+      visits: data.visits,
       basis: { point: best.point, before: pair(item.before), best: pair(best), after: pair(item.after) },
     };
-    const coord = (p: number | null) => p === null ? t("rv.pass_move") : coordName(p, record.size);
+    const coord = (p: number | null) => (p === null ? t("rv.pass_move") : coordName(p, record.size));
     const start = () => {
       this.cancel?.abort();
       this.cancel = new AbortController();
@@ -223,7 +240,9 @@ export class Practice {
         compare(value);
       } catch (e) {
         if (!signal.aborted) note.textContent = errText(e);
-      } finally { busy = false; }
+      } finally {
+        busy = false;
+      }
     };
     const restoreCompare = () => {
       this.cancel?.abort();
@@ -231,7 +250,7 @@ export class Practice {
       el("steps").hidden = true;
       note.textContent = "";
       board.setVariation(null);
-      dialog.querySelectorAll("[data-line]").forEach(b=>b.setAttribute("aria-pressed","false"));
+      dialog.querySelectorAll("[data-line]").forEach((b) => b.setAttribute("aria-pressed", "false"));
     };
     const showLine = async (line: Line) => {
       if (dialog.querySelector(`[data-line="${line}"][aria-pressed="true"]`)) return restoreCompare();
@@ -239,24 +258,35 @@ export class Practice {
       const steps = el("steps");
       const mark = t(line === "played" ? "played.mark" : "practice.topmark");
       note.textContent = t("practice.estimate");
-      board.setVariation([],mark);
+      board.setVariation([], mark);
       dialog.classList.add("showing-line");
       steps.hidden = false;
-      steps.innerHTML = `<button class="btn" disabled id="practice-prev" aria-label="${t("rv.prev")}">‹</button>
-        <span id="practice-step"></span><button class="btn" disabled id="practice-forward" aria-label="${t("rv.next")}">›</button>`;
+      render(null, steps);
+      render(h(LineSteps), steps);
       for (const btn of dialog.querySelectorAll<HTMLButtonElement>("[data-line]")) {
         btn.setAttribute("aria-pressed", String(btn.dataset.line === line));
       }
-      let moves: VariationMove[] = [], index = 1;
+      let moves: VariationMove[] = [],
+        index = 1;
       const display = () => {
         board.setVariation(moves.slice(0, index), mark);
-        el("step").textContent = t("practice.line", { i: index - 1, n: moves.length - 1 })
-          + " · " + coord(moves[index - 1].point);
+        el("step").textContent =
+          t("practice.line", { i: index - 1, n: moves.length - 1 }) + " · " + coord(moves[index - 1].point);
         (el("prev") as HTMLButtonElement).disabled = index <= 1;
         (el("forward") as HTMLButtonElement).disabled = index >= moves.length;
       };
-      el("prev").onclick = () => { if (index > 1) { index--; display(); } };
-      el("forward").onclick = () => { if (index < moves.length) { index++; display(); } };
+      el("prev").onclick = () => {
+        if (index > 1) {
+          index--;
+          display();
+        }
+      };
+      el("forward").onclick = () => {
+        if (index < moves.length) {
+          index++;
+          display();
+        }
+      };
       try {
         for await (const chunk of practiceLine(request, item, line, signal)) {
           if (signal.aborted) return;
@@ -274,43 +304,66 @@ export class Practice {
     const compare = (mine?: Estimate) => {
       board.clickableColor = null;
       const marks = new Map<number, Marker>();
-      if (mine && mine.move.point !== null) marks.set(mine.move.point,{label:t("practice.mymark"),kind:"mine"});
-      if (item.point !== null) marks.set(item.point,{label:t("played.mark"),kind:"played"});
-      if (best.point !== null) marks.set(best.point,{label:t("practice.topmark"),kind:"first"});
+      if (mine && mine.move.point !== null)
+        marks.set(mine.move.point, { label: t("practice.mymark"), kind: "mine" });
+      if (item.point !== null) marks.set(item.point, { label: t("played.mark"), kind: "played" });
+      if (best.point !== null) marks.set(best.point, { label: t("practice.topmark"), kind: "first" });
       board.setComparison(marks);
       dialog.classList.add("revealed");
       el("bowl").hidden = true;
-      el("outcome").innerHTML = `<div class="practice-impact">${t("practice.check")}
-        <strong>${t("hint.points_lost", {points:item.result.pointLoss.toFixed(1)})}</strong></div>
-        <p>${analysisSource(data.model,data.visits)}</p>`;
+      render(
+        h(Impact, {
+          points: item.result.pointLoss.toFixed(1),
+          source: analysisSource(data.model, data.visits),
+        }),
+        el("outcome"),
+      );
       const choice = mine?.estimate;
       const grade = mine && choice ? assessMove(item.before, choice, mine.move.point, item.color) : null;
       note.textContent = mine && !grade ? t("practice.unavailable") : "";
-      const result = grade?.grade === "preferred" ? t("practice.match")
-        : grade?.grade === "good" ? t("practice.good") : grade
-          ? t("practice.loss", { x: grade.pointLoss.toFixed(1) }) : "—";
-      body.innerHTML = `<h3>${t("practice.answer")}</h3><div class="compare-list">
-          <p class="compare-before">${t("practice.before", { rate: rateText(item.before.winrate_black, item.color) })}</p>
-          <div><span>${t("practice.actual")}</span><b>${coord(item.point)}</b>${deltaCell(keyMoveChange(item))}<em>${t("practice.loss",{x:item.result.pointLoss.toFixed(1)})}</em></div>
-          ${mine ? `<div><span>${t("practice.mine")}</span><b>${coord(mine.move.point)}</b>${deltaCell(keyMoveChange(item, choice ?? null))}<em>${result}</em></div>` : ""}
-          <div><span>${t("practice.best")}</span><b>${coord(best.point)}</b>${deltaCell(keyMoveChange(item, best))}</div>
-        </div>
-        <details><summary>${t("practice.details")}</summary>
-          ${t("practice.actual")} ${rateText(item.after.winrate_black, item.color)} ·
-          ${choice?.winrate_black != null ? t("practice.mine") + " " + rateText(choice.winrate_black, item.color) + " · " : ""}
-          ${t("practice.best")} ${rateText(best.winrate_black!, item.color)}<br>
-          ${analysisSource(data.model, data.visits)}</details>
-        <div class="practice-actions">
-          <button class="btn" data-line="played">${t("practice.played_line")}</button>
-          <button class="btn" data-line="top">${t("practice.best_line")}</button>
-        </div>
-        <div id="practice-steps" hidden></div>
-        <button class="btn" id="practice-plain">${t("practice.solo")}</button>
-        <button class="btn" id="practice-pair">${t("practice.dual")}</button>
-        <div class="practice-actions">
-          <button class="btn" id="practice-reset">${t("practice.reset")}</button>
-          <button class="btn primary" id="practice-next">${t("practice.next")}</button>
-        </div>`;
+      const result =
+        grade?.grade === "preferred"
+          ? t("practice.match")
+          : grade?.grade === "good"
+            ? t("practice.good")
+            : grade
+              ? t("practice.loss", { x: grade.pointLoss.toFixed(1) })
+              : "—";
+      render(
+        h(PracticeAnswer, {
+          before: rateText(item.before.winrate_black, item.color),
+          rows: [
+            {
+              name: t("practice.actual"),
+              point: coord(item.point),
+              delta: keyMoveChange(item),
+              loss: t("practice.loss", { x: item.result.pointLoss.toFixed(1) }),
+            },
+            ...(mine
+              ? [
+                  {
+                    name: t("practice.mine"),
+                    point: coord(mine.move.point),
+                    delta: keyMoveChange(item, choice ?? null),
+                    loss: result,
+                  },
+                ]
+              : []),
+            { name: t("practice.best"), point: coord(best.point), delta: keyMoveChange(item, best) },
+          ],
+          details: [
+            t("practice.actual") + " " + rateText(item.after.winrate_black, item.color),
+            choice?.winrate_black != null
+              ? t("practice.mine") + " " + rateText(choice.winrate_black, item.color)
+              : "",
+            t("practice.best") + " " + rateText(best.winrate_black!, item.color),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          source: analysisSource(data.model, data.visits),
+        }),
+        body,
+      );
       el("plain").onclick = restoreCompare;
       el("pair").onclick = () => {
         restoreCompare();
@@ -326,14 +379,12 @@ export class Practice {
       }
       this.refreshNext();
     };
-    body.innerHTML = `<p class="practice-prompt">${t("practice.prompt")}</p>
-      <p class="practice-help">${t("practice.left")}</p>
-      <div class="practice-actions">
-        <button class="btn" id="practice-pass">${t("play.pass")}</button>
-        <button class="btn primary" id="practice-reveal">${t("practice.show")}</button>
-      </div>`;
+    render(h(PracticePrompt, {}), body);
     dialog.scrollTop = 0;
     el("pass").onclick = () => void submit(null);
-    el("reveal").onclick = () => { this.cancel?.abort(); compare(); };
+    el("reveal").onclick = () => {
+      this.cancel?.abort();
+      compare();
+    };
   }
 }
