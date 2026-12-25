@@ -6,6 +6,7 @@ import json
 from typing import TYPE_CHECKING
 
 from playgo import settings
+from playgo.contracts import variation_line
 from playgo.errors import PlayGoError, payload_of
 from playgo.katago import EngineError
 from playgo.rules import Board, opponent
@@ -33,7 +34,9 @@ async def _line(manager, engine, stamp, steps, *, done: bool) -> str:
     if engine is not None and manager.engine is not engine:
         raise EngineError(code="engine.exited")
     frame = {"moves": steps, "done": done}
-    return json.dumps(stamp.tag(frame) if stamp else frame) + "\n"
+    tagged = stamp.tag(frame) if stamp else frame
+    variation_line.validate_python(tagged, strict=True)
+    return json.dumps(tagged, allow_nan=False) + "\n"
 
 
 async def _started(manager, engine, stamp):
@@ -104,4 +107,6 @@ async def variation_stream(
                 raise EngineError(code="engine.exited")
             pv = _continuation(analysis)
     except PlayGoError as exc:
-        yield json.dumps({"error": payload_of(exc)}) + "\n"
+        error = {"error": payload_of(exc)}
+        variation_line.validate_python(error, strict=True)
+        yield json.dumps(error) + "\n"

@@ -31,6 +31,7 @@ def analysis(visits, point=40, *, size=9):
 
 class FakeEngine:
     def __init__(self, *, gpu=False):
+        self.instance_id = f"engine-{id(self)}"
         self.is_gpu = gpu
         self.calls = []
         self.started = asyncio.Event()

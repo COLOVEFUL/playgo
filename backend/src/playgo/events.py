@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 from fastapi import WebSocketDisconnect
 
+from playgo.contracts import ws_event
+
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
@@ -54,6 +56,7 @@ class Peer:
             if not self.queue:
                 self.wake.clear()
             async with asyncio.timeout(self.timeout):
+                ws_event.validate_python(frame,strict=True)
                 await self.socket.send_json(frame)
             if frame["type"] == "exiting":
                 self.exited.set()

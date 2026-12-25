@@ -133,7 +133,7 @@ N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)
 
 WS 整谱帧以 `job` 携带文件、版本、任务标识、序号和 N+1 进度。前端 `features/review/state.ts` 只追加连续局面，陌生任务、缺号与重连触发快照。结束时按加载序号、文件与版本重新确认来源，只替换分析投影。并行返回的旧详情不能打断新任务的快照核对。版本变化不合并。控制请求失败时，已接纳的作业和进度仍然有效。迟到响应不改变其他页面已确认的任务状态，可用只读快照核对。`/api/review/practice` 答题返回 JSON，推演返回 NDJSON。推荐到 `thinking=false`，推演到 `done=true` 或错误帧结束。取消不制造终态，缺少末帧不当作完整结果。
 
-`contracts.py` 的 HTTP、事件与逐行模型生成根目录 `contracts/` 和 `frontend/src/generated/api.ts`。在 frontend 运行 `npm run contracts` 更新，`npm run contracts:check` 检查漂移。`contracts/examples.json` 是对固定 3 路谱执行控制、快搜、整谱广播与变化图的去标识样本，两端测试共用。新增协议优先声明模型，展示态与传输态分开。
+`contracts.py` 的 HTTP、事件与逐行模型生成根目录 `contracts/` 和 `frontend/src/generated/` 的类型、运行时检查和协议版本。协议 3 的开局与交接返回完整棋局和会话版本。发布时同步 `settings.PROTOCOL` 和 `tools/launch.py`。在 frontend 运行 `npm run contracts` 更新，`npm run contracts:check` 检查漂移。`contracts/examples.json` 是对固定 3 路谱执行控制、快搜、整谱广播与变化图的去标识样本，两端测试共用。新增协议优先声明模型，展示态与传输态分开。
 
 复盘推荐以本次打开的棋谱和手数标记在途订阅。切换语言只重绘游标，不发送写请求。等待首报时原位导航和「只看当前手」复用同一推荐流，换谱、换手、重启引擎、离页和关闭推荐会释放旧订阅。`review_subscription` 用真实浏览器挂起首报，检查请求数与取消信号。
 
@@ -142,3 +142,9 @@ WS 整谱帧以 `job` 携带文件、版本、任务标识、序号和 N+1 进�
 原谱推荐、候选与实战推演请求携带 `record_version`，不接受错误手数。流中的报告另含 `move_count` 与版本。`records/identity.py` 在计算期间按原始字节复核，规范路径和同一前缀才共享搜索。推演在逐帧发布和续算前核对，错误帧沿用结构化错误码。实战的 `position_id` 由棋局实例、完整着法、先手、轮次、贴目、路数与摆子共同决定，与时钟变化无关。单局快搜和形势另按实例、用途和预算隔离。
 
 KataGo 进度和终态都要核对查询手数、行棋方、估值及归属。无效进度只终止对应请求。实际引擎重建（含自动回落）发 `engine_restarted`，客户端另以 `engine_id` 区分首报并清除旧深报告。等待引擎就绪后，续算还会复核谱源。
+
+### 本机协议检查
+
+所有公开 API 以 OpenAPI 的成功响应为准。业务错误是 `detail.code` 和 `detail.args`，请求校验失败保持 422 数组。棋谱导入是带文件名的原始字节流，最多 2 MiB。棋谱列表默认返回数组，`meta=true` 返回带扫描状态的对象。缺少模型和预算的旧黑方视角缓存仍可显示可靠根值，不能进入练习。版本不明时不能补齐估值来源。
+
+`frames.json` 的 `WsEvent` 覆盖状态、时钟、复盘、引擎、下载、存盘、报错、退出及心跳。两个推荐端点的行遵循 `HintLine`，变化图与练习推演遵循 `VariationLine`，每行独立验证，成功推荐帧必须带非空 `engine_id`。首次和再次读取详情都在绘图前核验完整缓存，坏估值只能回放。练习单次估值另用 `application/json`。服务端在输出边界验证，页面在接纳状态、进度和评级前再核对必要字段、取值与业务身份。`wire-check.ts` 仅核对客户端实际使用的字段，扩展字段不被用作来源。浏览器旧服务展示仅允许在获得受保护会话之前，不能据此发送覆盖操作。

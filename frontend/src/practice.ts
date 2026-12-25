@@ -1,5 +1,5 @@
 /** 独立的复盘练习。进入时固定题目，后台新增分析只更新待选清单。 */
-import { api } from "./api";
+import { command } from "./api";
 import { GoBoard } from "./board";
 import { boardScaleControl, collapseScale } from "./board-scale";
 import { errText, t } from "./i18n";
@@ -119,6 +119,7 @@ export class Practice {
   }
 
   private open(item: KeyMove, data: ReviewAnalysis): void {
+    if (!data.model || !data.visits || !data.backend) return;
     const record = this.record!;
     this.close();
     this.beforeOpen();
@@ -195,7 +196,10 @@ export class Practice {
     board.setPosition(grid, record.moves[item.n - 2]?.point ?? null, item.color);
     board.clickableColor = item.color;
     const best = item.before.best!;
-    const pair = (value: MoveEstimate) => [value.winrate_black, value.score_lead_black];
+    const pair = (value: MoveEstimate): [number,number] => {
+      if (value.winrate_black == null || value.score_lead_black == null) throw new Error(t("practice.unavailable"));
+      return [value.winrate_black, value.score_lead_black];
+    };
     const request = {
       file: record.file, record_version: record.record_version, n: item.n,
       model: data.model, backend: data.backend, visits: data.visits,
@@ -214,7 +218,7 @@ export class Practice {
       const signal = start();
       note.textContent = t("practice.estimate");
       try {
-        const value = await api<Estimate>("/api/review/practice", { ...request, point }, signal);
+        const value = await command("/api/review/practice", { ...request, point }, signal);
         if (signal.aborted) return;
         compare(value);
       } catch (e) {

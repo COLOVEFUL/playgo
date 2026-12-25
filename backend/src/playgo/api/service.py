@@ -13,6 +13,7 @@ from fastapi import (
     WebSocket,
 )
 
+from playgo import contracts as wire
 from playgo import settings
 from playgo.contracts import StateReply
 from playgo.errors import err_detail
@@ -27,7 +28,7 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 
-@router.get("/api/build")
+@router.get("/api/build", response_model=wire.BuildIdentity, response_model_exclude_unset=True)
 async def build_identity() -> dict:
     return {"app": "PlayGo", "build": settings.BUILD_ID, "protocol": settings.PROTOCOL}
 
@@ -43,7 +44,7 @@ async def get_state() -> dict:
     }
 
 
-@router.post("/api/app/exit")
+@router.post("/api/app/exit", response_model=wire.ExitReply, response_model_exclude_unset=True)
 async def exit_app(req: GameAction, request: Request) -> dict:
     """只有本机同源页面可以请求停止拥有当前应用的服务。"""
     local = current_state()

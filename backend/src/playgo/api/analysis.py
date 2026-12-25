@@ -11,6 +11,7 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 
+from playgo import contracts as wire
 from playgo.contracts import NDJSON
 from playgo.errors import err_detail
 from playgo.game import (
@@ -71,7 +72,9 @@ async def hint_stream(position_id: str | None = None) -> StreamingResponse:
     )
 
 
-@router.get("/api/game/hint")
+@router.get(
+    "/api/game/hint", response_model=wire.HintPosition | None, response_model_exclude_unset=True
+)
 async def hint(previous: bool = False, position_id: str | None = None) -> dict | None:
     local = current_state()
     g = _analysis_game(position_id)
@@ -102,7 +105,9 @@ async def hint(previous: bool = False, position_id: str | None = None) -> dict |
     return hint_data(ana, to_play, move_count)
 
 
-@router.get("/api/game/territory")
+@router.get(
+    "/api/game/territory", response_model=wire.TerritoryData, response_model_exclude_unset=True
+)
 async def territory(position_id: str | None = None) -> dict:
     g = _analysis_game(position_id)
     move_count = len(g.moves)

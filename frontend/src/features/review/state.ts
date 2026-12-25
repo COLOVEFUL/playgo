@@ -1,3 +1,4 @@
+import * as guards from "../../generated/guards";
 import type { RecordDetail, ReviewAnalysis, ReviewEvent, ReviewSnapshot, ReviewPosition } from "../../types";
 
 export interface ReviewState {
@@ -6,7 +7,10 @@ export interface ReviewState {
 }
 export type Update = { accepted: ReviewState } | "ignore" | "snapshot";
 
-function validPosition(p: ReviewPosition, n: number): boolean {
+function validPosition(p: ReviewPosition, n: number, size: number): boolean {
+  const point = p?.best?.point;
+  if (size && (point != null && (point < 0 || point >= size ** 2) ||
+      p?.ownership?.length && p.ownership.length !== size ** 2)) return false;
   return p?.n === n && Number.isFinite(p.winrate_black) && p.winrate_black >= 0 &&
     p.winrate_black <= 1 && Number.isFinite(p.score_lead_black);
 }
@@ -14,10 +18,11 @@ function validPosition(p: ReviewPosition, n: number): boolean {
 /** 详情中的完整缓存已由服务端核对开局和棋盘，运行中的增量永远不能作为回退来源。 */
 export function publishedAnalysis(detail: RecordDetail): ReviewAnalysis | null {
   const saved = detail.analysis;
-  if (!saved || saved.perspective !== "black" || (saved.file && saved.file !== detail.file) ||
+  if (!detail.record_version?.trim() || !saved || !guards.ReviewAnalysis(saved)
+      || (saved.pick_version === 2 && (!saved.record_version || !saved.file)) || saved.perspective !== "black" || (saved.file && saved.file !== detail.file) ||
       (saved.record_version && saved.record_version !== detail.record_version) ||
       saved.positions.length !== detail.moves.length + 1 ||
-      saved.positions.some((p, i) => !validPosition(p, i))) return null;
+      saved.positions.some((p, i) => !validPosition(p, i, detail.size))) return null;
   return saved;
 }
 
@@ -50,11 +55,11 @@ export function mergeReview(
     const a = job.analysis;
     if (a.file !== job.file || a.record_version !== job.record_version || a.perspective !== "black" ||
         !Array.isArray(a.positions) || a.positions.length !== job.progress ||
-        a.positions.some((p,i) => !validPosition(p,i))) return "ignore";
+        a.positions.some((p,i) => !validPosition(p,i,detail.size))) return "ignore";
     if (job.progress) analysis = a;
   } else if (event?.type === "review_progress") {
     const n = job.progress - 1;
-    if (!validPosition(event.position, n) || n !== state.job?.progress ||
+    if (!validPosition(event.position, n, detail.size) || n !== state.job?.progress ||
         !job.visits || !job.model || !job.backend) return "snapshot";
     if (n && (analysis?.positions.length !== n || analysis.visits !== job.visits ||
         analysis.model !== job.model || analysis.backend !== job.backend)) return "snapshot";

@@ -467,7 +467,7 @@ def analysis_accuracy(ctx, url):
         lambda route: route.fulfill(
             json={
                 "move_count": 1,
-                "visits": 120,
+                "visits": 120, "engine_id":"test",
                 "winrate_black": 0.625,
                 "score_lead_black": 2,
                 "ownership": [0] * 81,
@@ -487,7 +487,7 @@ def analysis_accuracy(ctx, url):
       const fetchOriginal = window.fetch;
       window.fetch = (path, init) => {
         if (path.startsWith('/api/game/hint/stream')) {
-          const data = {move_count:1, to_play:2, visits:900, thinking:true, budget_visits:1000,
+          const data = {move_count:1, to_play:2, visits:900, engine_id:"test",thinking:true, stop_reason:null, pass_winrate_black:null, pass_score_lead_black:null, ownership:Array(81).fill(0), budget_visits:1000,
             winrate_black:0.77, score_lead_black:3, recommend_pass:false, ai_visits:1,
             moves:[{point:0, order:0, winrate_black:0.72, score_lead_black:2}]};
           return Promise.resolve(new Response(new ReadableStream({start(c) {
@@ -531,7 +531,7 @@ def analysis_accuracy(ctx, url):
     send()
     expect(page.locator("#score-panel")).to_contain_text("白胜 0.5 目")
     expect(page.locator("#score-panel")).to_contain_text("177")
-    game.update(status="ended", result={"winner": 2, "margin": 0.5, "reason": "score"})
+    game.update(status="ended", result={"winner": 2, "margin": 0.5, "reason": "score","sgf_result":"W+0.5"})
     send()
     expect(page.locator("#overlay")).to_contain_text("白胜 0.5 目")
     expect(page.locator("#overlay")).to_contain_text("184.5")
@@ -578,7 +578,7 @@ def open_quick_record(ctx, url):
             "visits": 80,
             "budget_visits": 100000,
             "ai_visits": 160,
-            "thinking": False,
+            "engine_id":"test", "thinking": False,"pass_winrate_black":None,"pass_score_lead_black":None,"stop_reason":"visits","ownership":[0]*81,
             "recommend_pass": False,
             "moves": [{"point": 0, "order": 0, "winrate_black": 0.6, "score_lead_black": 3}],
         }
@@ -745,7 +745,7 @@ def stale_reports(ctx, url, folder):
           const f=window.fetch; window.q={};
           window.fetch=(p,i)=>{
             const row={record_version:version,move_count:1,to_play:2,winrate_black:.55,score_lead_black:2,
-              visits:900,budget_visits:100000,thinking:true,ai_visits:160,recommend_pass:false,ownership:Array(81).fill(.5),
+              visits:900,budget_visits:100000,engine_id:"test",thinking:true,stop_reason:null,pass_winrate_black:null,pass_score_lead_black:null,ai_visits:160,recommend_pass:false,ownership:Array(81).fill(.5),
               moves:[{point:30,order:0,winrate_black:.75,score_lead_black:2}]};
             if(p.startsWith('/api/review/hint/stream'))return Promise.resolve(new Response(new ReadableStream({
              start(c){ const emit=x=>c.enqueue(new TextEncoder().encode(JSON.stringify(x)+'\n'));emit(row);
@@ -834,6 +834,35 @@ def review_late_control(ctx, url, folder):
         expect(status).to_have_attribute("data-state", "paused")
         page.close()
     print("通过：旧控制请求的断网、503 和成功回包均不覆盖新作业的暂停状态")
+
+
+def review_reject_bad_cache(ctx,url,folder):
+    record=folder/"malformed.sgf"
+    record.write_bytes(b"(;SZ[9];B[aa];W[])")
+    cache=practice_cache(record,2,{})
+    ctx.request.get(url+"/api/records?meta=true&refresh=true")
+    detail=ctx.request.get(url+"/api/records/"+record.name).json()
+    page=ctx.new_page()
+    page.route("**/api/review/analyze", lambda route:route.fulfill(status=503,json={"detail":{"code":"engine.not_ready","args":{}}}))
+    page.route("**/api/records/malformed.sgf",lambda route:route.fulfill(json=detail))
+    menu(page,url)
+    for value in (1.23,None,0):
+        detail["analysis"]["positions"][0]["winrate_black"]=value
+        page.click("#nav-records")
+        with page.expect_request("**/api/review/analyze"):
+            page.click('[data-f="malformed.sgf"]')
+        page.click("#rv-home")
+        info=page.locator("#rv-moveinfo")
+        if value==0:
+            expect(info).to_contain_text("0.0%")
+        else:
+            expect(info).not_to_contain_text("%")
+        page.click("#rv-next")
+        expect(page.locator("#rv-label")).to_have_text("1 / 2")
+    page.close()
+    record.unlink()
+    cache.unlink()
+    print("通过：初次打开复盘拒绝越界或空胜率，保留合法零值和回放")
 
 
 def review_windows_cache(ctx, url, folder):
@@ -948,8 +977,8 @@ def review_subscription(ctx, url, folder):
         "budget_visits": 40,
         "ai_visits": 40,
         "ownership": [0.0] * 81,
-        "thinking": False,
-        "stop_reason": "visits",
+        "engine_id":"test", "thinking": False,
+        "stop_reason": "visits","pass_winrate_black":None,"pass_score_lead_black":None,
     }
     frame["record_version"] = hashlib.sha256(record.read_bytes()).hexdigest()
     held[0].fulfill(body=json.dumps(frame) + "\n", content_type="application/x-ndjson")
@@ -1172,7 +1201,7 @@ def quick_hint_priority(ctx, url, folder):
           window.queries = [];
           window.fetch = (path, init) => {
             const report = {record_version:version,move_count:1, to_play:2, winrate_black:.5, score_lead_black:0,
-              visits:80, budget_visits:100000, ai_visits:160, thinking:false, recommend_pass:false,
+              visits:80, budget_visits:100000, ai_visits:160, engine_id:"test",thinking:false, stop_reason:"visits",pass_winrate_black:null,pass_score_lead_black:null,ownership:Array(81).fill(0),recommend_pass:false,
               moves:[{point:40, order:0, winrate_black:.46, score_lead_black:1}]};
             if (path.startsWith('/api/review/hint/stream?')) {
               return new Promise(ok => window.firstReport = () =>
@@ -1356,7 +1385,7 @@ def review_panes(page):
         "visits": 800,
         "budget_visits": 100000,
         "ai_visits": 160,
-        "thinking": False,
+        "engine_id":"test", "thinking": False,"pass_winrate_black":None,"pass_score_lead_black":None,"stop_reason":"visits",
         "recommend_pass": False,
         "ownership": [0] * 81,
         "moves": [
@@ -1945,6 +1974,7 @@ def main():
                 review_snapshot_race(ctx, url, folder)
                 review_recompute(ctx, url, folder)
                 review_subscription(ctx, url, folder)
+                review_reject_bad_cache(ctx,url,folder)
                 review_windows_cache(ctx, url, folder)
                 review_late_control(ctx, url, folder)
                 stale_reports(ctx,url,folder)

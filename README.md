@@ -673,6 +673,8 @@ without affecting a live game.
 **UI languages**: Chinese and English — follows your browser language on first
 visit, switchable anytime from the header toggle (persisted).
 
+Local protocol 3 checks the session and analysis messages before updating the board or grades. Close older local builds normally before switching versions.
+
 ## 🤝 Credits
 
 - [KataGo](https://github.com/lightvector/KataGo) by David J Wu

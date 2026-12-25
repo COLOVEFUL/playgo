@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 const build = import.meta.env.VITE_PLAYGO_BUILD || "source";
-const protocol = 2;
+import { protocol } from "./generated/protocol";
 export const versionHeaders = { "X-PlayGo-Build": build + "/" + protocol };
 
 export async function matchesBuild(): Promise<boolean> {

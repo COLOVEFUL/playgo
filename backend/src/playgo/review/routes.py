@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import StreamingResponse
 
+from playgo import contracts as wire
 from playgo import settings
 from playgo.contracts import NDJSON, PracticeReply, ReviewControlReply, ReviewQuickHint
 from playgo.errors import err_detail
@@ -50,7 +51,7 @@ class ReviewAPI:
             self.review_hint
         )
         self.router.post("/practice", response_model=PracticeReply, responses=NDJSON)(self.practice)
-        self.router.post("/takeover")(takeover)
+        self.router.post("/takeover", response_model=wire.GameReply)(takeover)
         self.router.post(
             "/analyze", response_model=ReviewControlReply, response_model_exclude_unset=True
         )(self.review_analyze)

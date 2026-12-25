@@ -11,7 +11,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from playgo import main, runtime
+from playgo import contracts as wire
+from playgo import main, runtime, settings
+from playgo.katago import EngineManager
 from playgo.recovery import RecoveryStore
 
 
@@ -36,7 +38,7 @@ def engine():
     return SimpleNamespace(
         ensure_started=AsyncMock(),
         analyze=AsyncMock(),
-        status=lambda: {"available": True},
+        status=lambda: EngineManager().status() | {"available": True},
         begin_shutdown=Mock(),
         shutdown=AsyncMock(),
         engine=None,
@@ -166,7 +168,6 @@ def test_second_ai_turn_crosses_byoyomi_during_hint_cleanup(tmp_path):
     async def run():
         clock = [100.0]
         mgr = engine()
-        mgr.status = lambda: {"available": True, "human_sl": {"installed": False}}
 
         async def pick(moves, *args, **kwargs):
             if len(moves) == 1:
@@ -212,3 +213,63 @@ def test_second_ai_turn_crosses_byoyomi_during_hint_cleanup(tmp_path):
             assert [m.point for m in state.game.moves] == [0, 1, 2, 3]
 
     asyncio.run(asyncio.wait_for(run(), 10))
+
+
+def test_wire_samples_with_pass_and_legacy_cache(tmp_path):
+    async def run():
+        sgf = tmp_path / "sample.sgf"
+        sgf.write_text("(;SZ[9]KM[7.5];B[aa];W[])", encoding="ascii")
+        cache = {
+            "perspective": "black",
+            "positions": [{"n": n, "winrate_black": 0, "score_lead_black": 0} for n in range(3)],
+        }
+        sgf.with_suffix(".analysis.json").write_text(json.dumps(cache))
+        app = main.create_app(records=tmp_path, engine=engine())
+        async with running(app):
+            detail = await call(app, "records/sample.sgf")
+            assert [m["point"] for m in detail["moves"]] == [0, None]
+            assert detail["analysis"]["positions"][2]["winrate_black"] == 0
+            assert "visits" not in detail["analysis"]
+            assert "model" not in detail["analysis"]
+            assert len(await call(app, "records")) == 1
+            installed = await call(app, "engines/status")
+            wire.EngineReply.model_validate(installed, strict=True)
+            wire.StateReply.model_validate(await call(app), strict=True)
+            wire.Problem.model_validate(await call(app, "game/pass", {}, 409), strict=True)
+            invalid = await call(app, "game/new", {"mode": "invalid"}, 422)
+            assert isinstance(invalid["detail"], list)
+            wire.BuildIdentity.model_validate(await call(app, "build"), strict=True)
+
+    asyncio.run(run())
+
+
+def test_all_http_shapes_and_media_types():
+    doc = main.create_app().openapi()
+    assert doc["info"]["version"] == str(settings.PROTOCOL)
+    streams = {
+        "/api/game/hint/stream",
+        "/api/review/hint/stream",
+        "/api/hint/variation",
+        "/api/review/practice",
+    }
+    for path, methods in doc["paths"].items():
+        for operation in methods.values():
+            responses = operation["responses"]
+            content = responses["200"]["content"]
+            assert ("application/x-ndjson" in content) == (path in streams)
+            assert ("application/json" in content) == (
+                path not in streams or path.endswith("/practice")
+            )
+            if "application/json" in content:
+                schema = content["application/json"]["schema"]
+                assert any(k in schema for k in ("$ref", "oneOf", "anyOf")), path
+            assert responses["409"]["content"]["application/json"]["schema"]["$ref"].endswith(
+                "/Problem"
+            )
+            if "422" in responses:
+                assert responses["422"]["content"]["application/json"]["schema"]["$ref"].endswith(
+                    "/HTTPValidationError"
+                )
+    upload = doc["paths"]["/api/records/import"]["post"]["requestBody"]
+    assert upload["required"]
+    assert upload["content"]["application/octet-stream"]["schema"]["format"] == "binary"

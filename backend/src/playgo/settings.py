@@ -11,7 +11,7 @@ from playgo.game_options import BOARD_SIZE, DEFAULT_DIFFICULTY, KOMI, TimeSettin
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
 PROJECT_DIR = BASE_DIR.parent  # 仓库根
-PROTOCOL = 2
+PROTOCOL = 3
 RELEASE = PROJECT_DIR / "release.json"
 BUILD_ID = json.loads(RELEASE.read_text("utf-8"))["build"] if RELEASE.is_file() else "source"
 HOME = Path(

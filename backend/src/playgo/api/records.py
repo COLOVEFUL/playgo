@@ -13,6 +13,7 @@ from fastapi import (
     Request,
 )
 
+from playgo import contracts as wire
 from playgo import runtime, settings
 from playgo.errors import RecordError, err_detail
 from playgo.inputs import (
@@ -27,7 +28,11 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 
-@router.get("/api/records")
+@router.get(
+    "/api/records",
+    response_model=wire.Catalog | list[wire.RecordItem],
+    response_model_exclude_unset=True,
+)
 async def records(
     offset: int = 0, limit: int = 30, meta: bool = False, refresh: bool = False
 ) -> dict | list[dict]:
@@ -43,7 +48,7 @@ async def records(
     return page if meta else page["items"]
 
 
-@router.post("/api/records/cursor")
+@router.post("/api/records/cursor", response_model=wire.Ack, response_model_exclude_unset=True)
 async def remember_cursor(req: CursorReq) -> dict:
     library = library_index()
     if req.file not in library.entries:
@@ -58,7 +63,21 @@ async def remember_cursor(req: CursorReq) -> dict:
     return {"ok": saved}
 
 
-@router.post("/api/records/import")
+@router.post(
+    "/api/records/import",
+    response_model=wire.FileReply,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "description": "原始棋谱，最大 2 MiB",
+            "content": {
+                mime: {"schema": {"type": "string", "format": "binary"}}
+                for mime in ("application/octet-stream", "application/x-go-sgf", "text/plain")
+            },
+        }
+    },
+    response_model_exclude_unset=True,
+)
 async def import_record(request: Request, filename: str) -> dict:
     """接收原始文件，不依赖 multipart；校验成功才以 SGF 写入独立棋谱库路径。"""
     extension = filename.lower().rpartition(".")[2]
@@ -83,13 +102,20 @@ async def import_record(request: Request, filename: str) -> dict:
     return {"file": target.relative_to(runtime.records_dir()).as_posix()}
 
 
-@router.get("/api/records/{file_path:path}")
+@router.get(
+    "/api/records/{file_path:path}",
+    response_model=wire.RecordDetail,
+    response_model_exclude_unset=True,
+)
 async def record_detail(file_path: str) -> dict:
     g, f, version = await asyncio.to_thread(_load_record, file_path)
     file_path = _record_key(f)
     analysis = await asyncio.to_thread(_read_review_analysis, f, g)
     if analysis and analysis.get("record_version", version) != version:
         analysis = None
+    if analysis:
+        # 完整旧缓存可能只有可靠的根值。可选元数据不能影响原谱回放。
+        analysis = wire.cached_analysis(analysis)
     return {
         "file": file_path,
         "record_version": version,

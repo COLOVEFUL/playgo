@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection  # noqa: TC002
 
+from playgo import contracts as wire
 from playgo import runtime, settings
 from playgo.errors import err_detail
 from playgo.library import RecordIndex
@@ -188,11 +189,16 @@ def create_app(
             record_writer=record_writer,
         )
     )
-    api = FastAPI(title="弈 · PlayGo", dependencies=[Depends(_require_running)], lifespan=lifespan)
+    api = FastAPI(
+        title="弈 · PlayGo",
+        version=str(settings.PROTOCOL),
+        dependencies=[Depends(_require_running)],
+        lifespan=lifespan,
+    )
     api.state.playgo = local
     api.add_middleware(runtime.ApplicationScope, resolve=lambda: state if _default else local)
     api.exception_handler(HTTPException)(http_exc_handler)
-    api.include_router(router)
+    api.include_router(router, responses=wire.ERRORS)
     static = settings.FRONTEND_DIST
     if (static / "assets").is_dir() and (static / "index.html").is_file():
         api.mount("/assets", StaticFiles(directory=static / "assets"), name="assets")

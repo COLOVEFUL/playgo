@@ -1,6 +1,6 @@
 /** 对局页：棋盘 + 计时 + 操作 + AI推荐/形势判断 + 点目/结果流程。 */
 
-import { api, ApiError } from "../api";
+import { api, command, ApiError } from "../api";
 import { paintBowl } from "../board-art";
 import { kit } from "../kit";
 import { icon } from "../icons";
@@ -107,7 +107,7 @@ export function initPlay(): void {
     onPlay: async (p) => {
       if (!isHumanTurn()) return;
       try {
-        await api("/api/game/move", { point: p, revision: session?.revision });
+        await command("/api/game/move", { point: p, revision: requireRevision() });
       } catch (e) {
         toast(errText(e), true);
       }
@@ -119,9 +119,9 @@ export function initPlay(): void {
       if (cur.has(p)) cur.delete(p);
       else cur.add(p);
       try {
-        const r = await api<{ score_preview: GameState["score_preview"] }>(
+        const r = await command(
           "/api/game/dead-stones",
-          { points: [...cur], revision: session?.revision },
+          { points: [...cur], revision: requireRevision() },
         );
         if (state !== previous) return; // 新 WS 快照已接管画面
         state.dead_stones = [...cur];
@@ -247,7 +247,10 @@ export function reapplyPlay(): void {
 }
 
 // ── 操作 ──
-type UndoResult = { ok: boolean; undid: number };
+function requireRevision(revision: string | undefined = session?.revision) {
+  if (!revision) throw new ApiError("game.stale", {});
+  return revision;
+}
 let undoPending = false;
 
 async function doUndo(): Promise<void> {
@@ -255,7 +258,7 @@ async function doUndo(): Promise<void> {
   const original = state;
   undoPending = true;
   try {
-    const r = await api<UndoResult>("/api/game/undo", { revision: session?.revision });
+    const r = await command("/api/game/undo", { revision: requireRevision() });
     if (!r.ok) {
       toast(t("play.no_undo"));
       return;
@@ -268,7 +271,7 @@ async function doUndo(): Promise<void> {
         if (!document.getElementById("screen-play")?.classList.contains("active")
           || !game?.takeover || game.id !== original.id || game.status !== "playing" || game.moves.length !== n
           || game.moves.some((m, i) => m.color !== original.moves[i].color || m.point !== original.moves[i].point)) break;
-        const more = await api<UndoResult>("/api/game/undo", { revision: session?.revision });
+        const more = await command("/api/game/undo", { revision: requireRevision() });
         if (!more.ok || more.undid !== 1) break;
       }
     }
@@ -283,7 +286,7 @@ async function doUndo(): Promise<void> {
 async function doPass(): Promise<void> {
   if (!isHumanTurn()) return;
   try {
-    await api("/api/game/pass", { revision: session?.revision });
+    await command("/api/game/pass", { revision: requireRevision() });
     toast(t("play.passed"));
   } catch (e) {
     toast(errText(e), true);
@@ -295,7 +298,7 @@ async function doScore(): Promise<void> {
   if (!state || state.status !== "playing") return;
   try {
     toast(t("play.scoring_toast"));
-    await api("/api/game/score", { revision: session?.revision });
+    await command("/api/game/score", { revision: requireRevision() });
   } catch (e) {
     toast(errText(e), true);
   }
@@ -303,7 +306,7 @@ async function doScore(): Promise<void> {
 
 async function doResign(): Promise<void> {
   if (!state || state.status === "ended") return;
-  const revision = session?.revision;
+  const revision = session?.revision ?? "";
   const myColor = state.mode === "ai" ? state.human_color : state.to_play;
   const d = showDialog(`
     <h2>${t("play.resign_title")}</h2>
@@ -314,7 +317,7 @@ async function doResign(): Promise<void> {
   d.querySelector("#dlg-yes")!.addEventListener("click", async () => {
     closeDialog();
     try {
-      await api("/api/game/resign", { color: myColor, revision });
+      await command("/api/game/resign", { color: myColor, revision: requireRevision(revision) });
     } catch (e) {
       toast(errText(e), true);
     }
@@ -447,6 +450,7 @@ async function fetchTerritory(): Promise<void> {
     const t0 = await api<TerritoryData>("/api/game/territory?position_id="+encodeURIComponent(state.position_id), undefined, controller.signal);
     // 等待期间推荐流可能已经给出更深的分析，不能用迟到的快速查询覆盖它。
     if (!current() || t0.move_count !== state.moves.length) return;
+    if (t0.ownership.length !== state.size ** 2) throw new ApiError("review.invalid_result", {});
     acceptEngine(t0.engine_id);
     if (!updateWinrate(t0.winrate_black, t0.score_lead_black, t0.visits ?? 0, "territory")) return;
     ownership = t0.ownership;
@@ -760,10 +764,10 @@ function renderScoring(s: GameState): void {
       ${sp ? `<button class="btn primary" id="dlg-confirm">${t("play.score_confirm")}</button>` : ""}
       <button class="btn" id="dlg-continue">${t("play.score_resume")}</button>
     </div>`;
-  const revision = session?.revision;
+  const revision = session?.revision ?? "";
   d.querySelector("#dlg-confirm")?.addEventListener("click", async () => {
     try {
-      await api("/api/game/confirm-score", { revision });
+      await command("/api/game/confirm-score", { revision: requireRevision(revision) });
     } catch (e) {
       toast(errText(e), true);
     }
@@ -774,7 +778,7 @@ function renderScoring(s: GameState): void {
 /** 拒绝点目结果：不撤手数，返回对弈继续下。 */
 async function doResume(): Promise<void> {
   try {
-    await api("/api/game/resume", { revision: session?.revision });
+    await command("/api/game/resume", { revision: requireRevision() });
   } catch (e) {
     toast(errText(e), true);
   }

@@ -1,5 +1,5 @@
 /** 未完局的版本随棋局变更，普通的秒级走时不改变版本。 */
-import { api, ApiError, order } from "./api";
+import { api, command, ApiError, order } from "./api";
 import { errPayloadText, errText, lang, t } from "./i18n";
 import { coordName, fmtClock } from "./domain/format";
 import { closeDialog, toast } from "./ui/dialog";
@@ -40,7 +40,7 @@ export function refreshSaveNotice(): void {
   btn.onclick = async () => {
     btn.disabled = true;
     try {
-      const view = await api<SessionView>("/api/game/retry-save", { revision: next.revision });
+      const view = await command("/api/game/retry-save", { revision: next.revision });
       if (session?.revision === next.revision && order.http(view)) setSession(view.session);
       const remaining = error === "trial.save_failed" ? view.session?.trial_error : view.session?.error;
       if (!remaining) toast(t("save.retry_ok"));
@@ -90,7 +90,7 @@ export async function suspendGame(btn: HTMLButtonElement): Promise<void> {
   const revision = session.revision;
   btn.disabled = true;
   try {
-    const view = await api<SessionView>("/api/game/suspend", { revision });
+    const view = await command("/api/game/suspend", { revision });
     if (session.revision === revision && order.http(view)) syncMenuGame(null, view.session);
     if (session?.revision === view.session?.revision) {
       showScreen("menu");
@@ -109,7 +109,7 @@ export async function restoreGame(btn?: HTMLButtonElement): Promise<void> {
   try {
     const decision = await protect("restore");
     if (!decision) return;
-    const game = await api<GameReply>("/api/game/restore", decision);
+    const game = await command("/api/game/restore", decision);
     acceptGame(game, decision);
     closeDialog();
     showScreen("play");
@@ -149,7 +149,7 @@ export async function restoreTrial(trial: TrialSummary, button: HTMLButtonElemen
   try {
     const decision = await protect("resumeTrial");
     if (!decision) return;
-    const game = await api<GameReply>("/api/session/trial", { ...decision, id: trial.id });
+    const game = await command("/api/session/trial", { ...decision, id: trial.id });
     acceptGame(game, decision);
     showScreen("play");
   } catch (e) {

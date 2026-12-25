@@ -1,8 +1,8 @@
-"""HTTP、WebSocket 与 NDJSON 的首批传输契约。"""
+"""HTTP、WebSocket 与 NDJSON 的传输契约。"""
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 Count = Annotated[int, Field(ge=0, strict=True)]
 Rate = Annotated[float, Field(ge=0, le=1)]
@@ -28,7 +28,7 @@ class Names(Wire):
 
 
 class PausedGame(Wire):
-    id: str
+    id: str = Field(min_length=1)
     saved_at: str
     size: int
     move_count: Count
@@ -39,7 +39,7 @@ class PausedGame(Wire):
 
 
 class TrialSummary(Wire):
-    id: str
+    id: str = Field(min_length=1)
     file: str
     source_move: Count
     size: int
@@ -50,7 +50,7 @@ class TrialSummary(Wire):
 
 
 class SessionInfo(Wire):
-    revision: str
+    revision: str = Field(min_length=1)
     paused: PausedGame | None
     recovered: bool
     finishing: bool
@@ -112,8 +112,8 @@ class Result(Wire):
 
 
 class GameState(Wire):
-    position_id: str
-    id: str
+    position_id: str = Field(min_length=1)
+    id: str = Field(min_length=1)
     mode: Literal["pvp", "ai"]
     difficulty: str
     ai_style: Literal["rank", "human"]
@@ -140,13 +140,13 @@ class GameState(Wire):
 
 
 class StateStamp(Wire):
-    instance_id: str
+    instance_id: str = Field(min_length=1)
     state_seq: Count
 
 
 class ClocksEvent(StateStamp):
     type: Literal["clocks"]
-    revision: str
+    revision: str = Field(min_length=1)
     clocks: dict[str, ClockView]
     to_play: Side
     status: Literal["playing", "scoring", "ended"]
@@ -157,9 +157,152 @@ class SessionView(StateStamp):
     session: SessionInfo
 
 
+PackageId = Literal["cpu", "gpu", "transformer", "tensorrt"]
+Backend = Literal["eigen", "opencl", "tensorrt"]
+Ownership = list[Annotated[float, Field(ge=-1, le=1)]]
+
+
+class EngineDescription(Wire):
+    engine_id: str = Field(min_length=1, pattern=r"\S")
+    exe: str
+    model: str
+    backend: Backend
+    version: str | None
+    gpu: bool
+    human_model: str | None
+
+
+class DownloadItem(Wire):
+    id: str = Field(min_length=1)
+    size_mb: float
+
+
+class EnginePackageInfo(Wire):
+    id: PackageId
+    backend: Backend
+    gpu: bool
+    model: str
+    installed: bool
+    active: bool
+    missing: list[DownloadItem]
+    size_mb: float
+
+
+class HumanModel(Wire):
+    model: str
+    installed: bool
+    loaded: bool
+    size_mb: float
+
+
+class Difficulty(Wire):
+    id: str = Field(min_length=1)
+    strategy: Literal["human", "best"]
+    visits: Count
+    cpu_visits: Count
+    quick: bool
+
+
+class EngineStatus(Wire):
+    available: bool
+    starting: bool
+    default_ai_style: Literal["rank", "human"]
+    engine: EngineDescription | None
+    human_sl: HumanModel
+    difficulties: list[Difficulty]
+    selected: PackageId
+    packages: list[EnginePackageInfo]
+
+
+class EngineReply(EngineStatus):
+    downloading: bool
+    installed: dict[str, bool]
+
+
+class BuildIdentity(Wire):
+    app: Literal["PlayGo"]
+    build: str
+    protocol: int
+
+
+class ExitReply(Wire):
+    exiting: Literal[True]
+
+
+class GameReply(GameState, StateStamp):
+    session: SessionInfo
+
+
+class Ack(Wire):
+    ok: bool
+
+
+class UndoReply(Ack):
+    undid: Count
+
+
+class ScoreReply(Ack):
+    score_preview: ScorePreview | None
+
+
+class ResultReply(Ack):
+    result: Result
+
+
+class FileReply(Wire):
+    file: str
+
+
+class RecordHeader(FileReply):
+    date: str
+    black: str
+    white: str
+    size: int = Field(ge=2, le=19)
+    komi: float
+    result: str
+    record_version: str = Field(min_length=1)
+
+
+class RecordItem(RecordHeader):
+    cursor: Count | None
+    analyzed: bool
+    analysis_status: Literal["queued", "running", "paused", "done", "error", "none"]
+    moves: Count
+
+
+class Catalog(Wire):
+    items: list[RecordItem]
+    total: Count
+    invalid: Count
+    scanned: Count
+    found: Count
+    revision: Count
+    scanning: bool
+    error: bool
+
+
+class Stone(Wire):
+    point: Count
+    color: Side
+
+
+class RecordMove(Wire):
+    point: Count | None
+    color: Side
+
+
+class Problem(Wire):
+    detail: ErrPayload
+
+
+ERRORS: dict[int | str, dict[str, Any]] = {
+    status: {"model": Problem} for status in (400, 403, 404, 409, 413, 503)
+}
+
+
 class StateReply(SessionView):
     board_sizes: list[int]
-    engine: dict[str, Any]
+    engine: EngineStatus
     downloading: bool
 
 
@@ -193,12 +336,12 @@ class ReviewQuickHint(HintPosition):
 
 
 class HintFrame(HintPosition):
-    engine_id: str | None = None
+    engine_id: str = Field(min_length=1, pattern=r"\S")
     record_version: str | None = None
     visits: Count
     budget_visits: Count
     ai_visits: Count
-    ownership: list[float]
+    ownership: Ownership
     thinking: bool
     stop_reason: Literal["visits", "idle", "error"] | None
     retained: bool = False
@@ -232,13 +375,21 @@ class Pick(Wire):
 class ReviewPosition(Estimate):
     n: Count
     best: Pick | None
-    ownership: list[float]
+    ownership: Ownership
+
+
+class Opening(Wire):
+    komi: float
+    player: Side
+    stones: list[list[int]]
 
 
 class Prefix(Wire):
-    model_config = ConfigDict(extra="allow")
+    opening: Opening | None = None
+    record_mtime_ns: int | None = None
+    record_size: Count | None = None
     file: str
-    record_version: str
+    record_version: str = Field(min_length=1)
     model: str
     backend: str
     visits: Count
@@ -250,7 +401,7 @@ class Prefix(Wire):
 class ReviewSnapshot(Wire):
     job_id: str = Field(min_length=1)
     file: str
-    record_version: str
+    record_version: str = Field(min_length=1)
     status: Literal["queued", "running", "paused", "done", "error"]
     progress: Count
     total: int = Field(ge=1)
@@ -318,6 +469,109 @@ ReviewEvent = Annotated[
     StatusEvent | ProgressEvent | DoneEvent | ErrorEvent, Field(discriminator="type")
 ]
 review_event = TypeAdapter(ReviewEvent)
+
+
+class ReviewAnalysis(Wire):
+    # 旧缓存只保证黑方视角、完整手数与可靠的根估值。禁止借当前模型或预算补全其来源。
+    perspective: Literal["black"]
+    positions: list[ReviewPosition]
+    file: str | None = None
+    record_version: str | None = None
+    model: str | None = None
+    backend: str | None = None
+    visits: Count | None = None
+    pick_version: Count | None = None
+    opening: Opening | None = None
+    record_mtime_ns: int | None = None
+    record_size: Count | None = None
+
+
+class RecordDetail(RecordHeader):
+    initial_player: Side
+    initial_stones: list[Stone]
+    player_color: Side | None
+    takeover_with_move: bool
+    moves: list[RecordMove]
+    analysis: ReviewAnalysis | None
+
+
+class TerritoryData(Estimate):
+    engine_id: str = Field(min_length=1, pattern=r"\S")
+    move_count: Count
+    visits: Count
+    ownership: Ownership
+
+
+class ExitEvent(Wire):
+    type: Literal["exiting"]
+
+
+class SavedEvent(Wire):
+    type: Literal["saved"]
+    path: str
+
+
+class FaultEvent(Failure):
+    type: Literal["error"]
+
+
+class EngineEvent(Wire):
+    type: Literal["engine", "engine_restarted"]
+    engine: EngineStatus
+
+
+class DownloadEvent(Wire):
+    type: Literal["download"]
+    id: str = Field(min_length=1)
+    phase: Literal["downloading", "extracting", "done", "error"]
+    pct: float | None = None
+    got_mb: float | None = None
+    total_mb: float | None = None
+    speed_kbps: float | None = None
+    error: ErrPayload | None = None
+
+
+class Pong(Wire):
+    type: Literal["pong"]
+    t: float
+
+
+WsEvent = Annotated[
+    StateEvent
+    | ClocksEvent
+    | StatusEvent
+    | ProgressEvent
+    | DoneEvent
+    | ErrorEvent
+    | ExitEvent
+    | SavedEvent
+    | FaultEvent
+    | EngineEvent
+    | DownloadEvent
+    | Pong,
+    Field(discriminator="type"),
+]
+ws_event = TypeAdapter(WsEvent)
+hint_line = TypeAdapter(HintFrame | Failure)
+variation_line = TypeAdapter(VariationFrame | Failure)
+
 NDJSON: dict[int | str, dict[str, Any]] = {
     200: {"content": {"application/x-ndjson": {"schema": {"type": "string"}}}}
 }
+
+
+def cached_analysis(data: dict) -> dict | None:
+    # 上游已检查谱源、局面、黑方视角和连续手数。仅序列化受支持的字段。
+    projection = {k: v for k, v in data.items() if k in ReviewAnalysis.model_fields}
+    projection["positions"] = [
+        {
+            "ownership": [],
+            "best": None,
+            **{k: v for k, v in entry.items() if k in ReviewPosition.model_fields},
+        }
+        for entry in data["positions"]
+    ]
+    try:
+        return ReviewAnalysis.model_validate(projection, strict=True).model_dump(exclude_unset=True)
+    except ValidationError:
+        return None

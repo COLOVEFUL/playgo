@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from playgo import settings
+from playgo.contracts import hint_line
 from playgo.errors import RecordError, payload_of
 from playgo.katago import Analysis, EngineError
 
@@ -50,9 +51,11 @@ class _HintSearch:
             for p in settings.DIFFICULTY_PRESETS.values()
         )
         identity = getattr(self.engine, "instance_id", None)
+        if not isinstance(identity, str) or not identity.strip():
+            raise EngineError(code="review.invalid_result")
         self.enqueue(
             {
-                **({"engine_id": identity} if isinstance(identity, str) else {}),
+                "engine_id": identity,
                 "to_play": self.to_move,
                 "move_count": len(self.moves),
                 "winrate_black": ana.winrate_black,
@@ -146,7 +149,9 @@ def _require_engine(manager, engine, search=None, latest=None):
 
 
 def _line(frame: dict, stamp: RecordStamp | None) -> str:
-    return json.dumps(stamp.tag(frame) if stamp else frame) + "\n"
+    tagged = stamp.tag(frame) if stamp else frame
+    hint_line.validate_python(tagged, strict=True)
+    return json.dumps(tagged, allow_nan=False) + "\n"
 
 
 async def start_bound(manager, pinned):
@@ -326,7 +331,7 @@ class HintService:
                 yield line
             _require_engine(manager, engine, search, latest)
         except (RecordError, SourceExpired) as exc:
-            yield json.dumps({"error": payload_of(exc)}) + "\n"
+            yield _line({"error": payload_of(exc)}, None)
         except (TimeoutError, EngineError) as exc:
             data = _failure(latest, exc)
             if not latest:

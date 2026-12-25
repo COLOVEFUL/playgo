@@ -1,7 +1,6 @@
 /** 全局退出确认。打开时固定会话版本，避免替其他页面的新局确认。 */
-import { api, ApiError } from "./api";
+import { command, ApiError } from "./api";
 import { errText, t } from "./i18n";
-import type { ExitReply } from "./types";
 
 export function confirmExit(revision: string | undefined, onExit: () => void): void {
   if (document.querySelector("dialog[open]")) return;
@@ -30,7 +29,7 @@ export function confirmExit(revision: string | undefined, onExit: () => void): v
     error.textContent = "";
     try {
       if (!revision) throw new ApiError("app.exit_unavailable", {});
-      const reply = await api<ExitReply>("/api/app/exit", { revision }, AbortSignal.timeout(10000));
+      const reply = await command("/api/app/exit", { revision }, AbortSignal.timeout(10000));
       if (reply.exiting !== true) throw new Error();
       onExit();
     } catch (e) {

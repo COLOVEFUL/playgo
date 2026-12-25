@@ -54,7 +54,7 @@ def app_state(tmp_path, monkeypatch):
     state.sessions.game = GameSession(GameConfig(size=9, komi=6.5))
     state.game.play(BLACK, 1)
     state.emit_state = Mock()
-    engine = Mock(analyze=AsyncMock(), is_gpu=False)
+    engine = Mock(analyze=AsyncMock(), is_gpu=False, instance_id="variations")
     state.engine.engine = engine
     state.engine.ensure_started = AsyncMock(return_value=engine)
     monkeypatch.setattr(main, "state", state)

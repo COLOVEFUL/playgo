@@ -160,7 +160,9 @@ test("TensorRT 与 OpenCL 显示 TF3 型号及 GPU 预算，模型文件名只�
 
 function report(n, color, root, point = 0) {
   return {
-    move_count: n, to_play: color, winrate_black: root, visits: 80, thinking: false,
+    move_count: n, to_play: color, winrate_black: root, visits: 80, thinking: false, engine_id:"test",
+    ai_visits:40, budget_visits:100, stop_reason:"visits", ownership:Array(81).fill(0),
+    pass_winrate_black:null,pass_score_lead_black:null,
     score_lead_black: 2, recommend_pass: false,
     moves: [{ order: 0, point, winrate_black: Math.min(1, root + 0.01), score_lead_black: 2.5 }],
   };
@@ -604,12 +606,12 @@ test("原谱推荐拒绝错版本、缺版本、错手数和错色报告", async
 
 test("实际引擎回落即使漏收 WS 也不沿用旧深报告",async t=>{
   const source={id:"engine-swap",size:9,komi:7.5,moves:[],to_play:1};
-  let frame={...report(0,1,.77),engine_id:"gpu",visits:900,ownership:[.5]};
+  let frame={...report(0,1,.77),engine_id:"gpu",visits:900,ownership:Array(81).fill(.5)};
   mockFetch(t,async()=>response(frame));
   const updates=[];
   const run=()=>streamPositionHints(source,0,new AbortController().signal,h=>updates.push(h));
   await run();
-  frame={...report(0,1,.2),engine_id:"cpu",visits:80,ownership:[-.5]};
+  frame={...report(0,1,.2),engine_id:"cpu",visits:80,ownership:Array(81).fill(-.5)};
   await run();
   assert.equal(updates[1].visits,80);
   assert.equal(updates[1].winrate_black,.2);
@@ -620,7 +622,7 @@ test("实际引擎回落即使漏收 WS 也不沿用旧深报告",async t=>{
 for (const reason of ["record.stale","engine.exited","mixed"]) {
   test("流失效时取消上一手，迟到结果不回写 " + reason, async t => {
     const record={file:reason+".sgf",record_version:"one",size:9,komi:6.5,moves:[{color:1,point:30}]};
-    const frame={...report(1,2,.55),record_version:"one",engine_id:"E1",thinking:true};
+    const frame={...report(1,2,.55),record_version:"one",engine_id:"E1",thinking:true,stop_reason:null};
     const last=reason==="mixed"?{...frame,engine_id:"E2"}:{error:{code:reason,args:{}}};
     let resolve, priorSignal;
     mockFetch(t,async (url,init)=>{
@@ -637,3 +639,41 @@ for (const reason of ["record.stale","engine.exited","mixed"]) {
     assert.equal(updates.length,1);
   });
 }
+
+test("传输检查拒绝不完整身份、过期类型和坏估值，保留零与停着", async () => {
+  const g = await vite.ssrLoadModule("/src/generated/guards.ts");
+  const event = {type:"clocks",instance_id:"server",state_seq:0,revision:"v",clocks:{},to_play:2,status:"playing"};
+  assert.ok(g.WsEvent(event));
+  for(const bad of [{revision:" "},{instance_id:null},{state_seq:-1},{type:"unknown"}]) {
+    assert.ok(!g.WsEvent({...event,...bad}));
+  }
+  const h=report(0,1,0);
+  assert.ok(g.HintFrame(h));
+  for (const bad of [{winrate_black:1.1},{score_lead_black:null},{ownership:[Infinity]},{moves:[{...h.moves[0],point:-1}]}]){
+    assert.ok(!g.HintFrame({...h,...bad}));
+  }
+  for(const point of [0,null]) assert.ok(g.VariationFrame({done:true,moves:[{color:1,point,captured:[]}]}));
+});
+
+test("畸形对局报告无法进入推荐历史", async t => {
+  const game={size:9,komi:7.5,id:"fail",moves:[],to_play:1};
+  let reply;
+  mockFetch(t,async()=>response(reply));
+  for(const patch of [{engine_id:undefined},{engine_id:" "},{engine_id:null},{score_lead_black:null},{moves:[{...report(0,1,0).moves[0],point:81}]},
+      {winrate_black:5},{ownership:[0]},{thinking:true}]){
+    reply={...report(0,1,.5),...patch};
+    await assert.rejects(streamPositionHints(game,0,new AbortController().signal,()=>assert.fail()),{code:"review.invalid_result"});
+  }
+});
+
+test("逐行接口和普通请求对 422 与结构化错误使用同一分类",async t=>{
+  const {api,readAnalysis}=await vite.ssrLoadModule("/src/api.ts");
+  let detail;
+  mockFetch(t,async()=>Response.json({detail},{status:Array.isArray(detail)?422:409}));
+  for (const run of [()=>api("/api/state"),()=>readAnalysis("/api/game/hint/stream",{}).next()]) {
+    detail=[{msg:"Field required",loc:["body","revision"]}];
+    await assert.rejects(run(),{message:"422"});
+    detail={code:"game.stale",args:{}};
+    await assert.rejects(run(),{code:"game.stale"});
+  }
+});

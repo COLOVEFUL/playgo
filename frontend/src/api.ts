@@ -1,8 +1,9 @@
+import * as guards from "./generated/guards";
 import { versionHeaders } from "./build";
 /** REST + WebSocket 客户端；WS 事件通过 bus 广播。 */
 
 import { StateOrder } from "./app/order";
-import type { ErrPayload, HintData, SessionView, WsEvent } from "./types";
+import type { Command, BodyOf, ReplyOf, ErrPayload, HintData, SessionView, WsEvent } from "./types";
 import { t } from "./i18n";
 
 export const bus = new EventTarget();
@@ -80,6 +81,12 @@ export function connectWs(): void {
     if (socket !== ws) return;
     try {
       let data = JSON.parse(e.data) as WsEvent;
+      // 完整握手前保留无版本旧服务的只读展示，禁止其进入可信版本序列。
+      if (!guards.WsEvent(data)) {
+        if (data?.type === "state" && !order.instance && !("session" in data)
+            && !("instance_id" in data) && guards.GameState((data as SessionView).game)) fire(data);
+        return;
+      }
       if (data.type === "state" || data.type === "clocks") {
         const outcome = order.accept(data,handshake);
         if (data.type === "state") handshake=false;
@@ -114,6 +121,33 @@ export function connectWs(): void {
     },25000);
   };
 }
+/** JSON 命令的请求体与成功响应均取自实际路由。流式请求使用单独的接收器。 */
+export function command<K extends Command>(path: K, body: BodyOf<K>, signal?: AbortSignal) {
+  return api<ReplyOf<K>>(path, body, signal);
+}
+
+export async function responseError(res:Response,path:string):Promise<never> {
+  let detail: string | ErrPayload | string[] = `${res.status}`;
+  try {
+    const j = (await res.json()) as { detail?: string | ErrPayload | string[] };
+    if (j.detail) detail = j.detail;
+  } catch {
+    /* ignore */
+  }
+  // 旧服务不认识保护入口。切勿退回会静默替换原局的旧 POST。
+  if (path === "/api/app/exit" && [404, 405].includes(res.status)) {
+    throw new ApiError("app.exit_unavailable", {});
+  }
+  if (path.startsWith("/api/session/") && [404, 405].includes(res.status) && typeof detail === "string") {
+    throw new Error(t("save.legacy"));
+  }
+  // 结构化错误（{code,args}）→ ApiError；422 校验错误是数组，其余为字符串
+  if (typeof detail === "object" && !Array.isArray(detail) && guards.ErrPayload(detail)) {
+    throw new ApiError(detail.code, detail.args ?? {});
+  }
+  throw new Error(typeof detail === "string" ? detail : `${res.status}`);
+}
+
 export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     signal,
@@ -121,28 +155,24 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
     headers: body === undefined ? undefined : { ...versionHeaders, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) {
-    let detail: string | ErrPayload | string[] = `${res.status}`;
-    try {
-      const j = (await res.json()) as { detail?: string | ErrPayload | string[] };
-      if (j.detail) detail = j.detail;
-    } catch {
-      /* ignore */
-    }
-    // 旧服务不认识保护入口。切勿退回会静默替换原局的旧 POST。
-    if (path === "/api/app/exit" && [404, 405].includes(res.status)) {
-      throw new ApiError("app.exit_unavailable", {});
-    }
-    if (path.startsWith("/api/session/") && [404, 405].includes(res.status) && typeof detail === "string") {
-      throw new Error(t("save.legacy"));
-    }
-    // 结构化错误（{code,args}）→ ApiError；422 校验错误是数组，其余为字符串
-    if (typeof detail === "object" && !Array.isArray(detail)) {
-      throw new ApiError(detail.code, detail.args ?? {});
-    }
-    throw new Error(typeof detail === "string" ? detail : `${res.status}`);
+  if (!res.ok) await responseError(res,path);
+  const data = await res.json();
+  const url = path.split("?")[0];
+  const gate: Record<string,(v:unknown)=>boolean> = {
+    "/api/state": guards.SessionView,
+    "/api/session/new": guards.GameReply, "/api/session/takeover": guards.GameReply,
+    "/api/session/trial": guards.GameReply, "/api/game/restore": guards.GameReply,
+    "/api/game/retry-save": guards.SessionView, "/api/game/suspend": guards.SessionView,
+    "/api/game/territory": guards.TerritoryData,
+    "/api/review/practice": guards.PracticeReply,
+    "/api/review/snapshot": guards.ReviewControlReply, "/api/review/analyze": guards.ReviewControlReply,
+  };
+  if (url === "/api/state" && !order.instance && data && !("session" in data)) return data;
+  if ((gate[url] && !gate[url](data)) ||
+      (url === "/api/game/hint" && data !== null && !guards.HintPosition(data))) {
+    throw new ApiError("review.invalid_result", {});
   }
-  return (await res.json()) as T;
+  return data;
 }
 
 /** 推荐和只读变化图共用逐行解析，取消信号交给 fetch 关闭连接。 */
@@ -150,10 +180,7 @@ export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGe
   const headers = new Headers(init.headers);
   headers.set("X-PlayGo-Build", versionHeaders["X-PlayGo-Build"]);
   const res = await fetch(path, { ...init, headers });
-  if (!res.ok) {
-    const body = await res.json() as { detail: ErrPayload };
-    throw new ApiError(body.detail.code, body.detail.args ?? {});
-  }
+  if (!res.ok) await responseError(res,path);
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -165,7 +192,10 @@ export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGe
     for (const line of lines) {
       if (!line.trim()) continue;
       const data = JSON.parse(line) as Awaited<T> & { error?: ErrPayload };
-      if (data.error) throw new ApiError(data.error.code, data.error.args ?? {});
+      if (guards.ErrPayload(data?.error) && data.error) throw new ApiError(data.error.code, data.error.args);
+      if (!(path.includes("/hint/stream") ? guards.HintFrame(data) : guards.VariationFrame(data))) {
+        throw new ApiError("review.invalid_result", {});
+      }
       yield data;
     }
     if (done) return;
@@ -188,6 +218,7 @@ export async function streamHint(
   let latest: HintData | null = null;
   try {
     for await (const data of readAnalysis<Exclude<import("./types").HintLine, { error: unknown }>>(path, { signal: controller.signal })) {
+      if (data.thinking !== (data.stop_reason == null)) throw new ApiError("review.invalid_result",{});
       validate?.(data);
       if (data.visits > (latest?.visits ?? 0)) {
         clearTimeout(deadline);

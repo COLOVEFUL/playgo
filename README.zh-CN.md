@@ -499,6 +499,8 @@ cd frontend && npm test && npx tsc --noEmit
 
 **界面语言**：中英双语——首次访问跟随浏览器语言，顶栏可随时切换（本地记忆）。
 
+本机协议 3 会在更新棋局和评级前核验会话与分析消息。切换版本前请从原程序正常退出旧服务。
+
 ## 🤝 致谢
 
 - [KataGo](https://github.com/lightvector/KataGo)——David J Wu（"lightvector"）

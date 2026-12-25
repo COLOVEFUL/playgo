@@ -218,11 +218,8 @@ class SessionCoordinator:
             raise SessionError(409, err_detail("game.stale"))
         if g is None:
             return self.state.view()
-        return g.snapshot() | {
-            "clocks": g.clock_view(),
-            "session": self.state.session_info(),
-            **self.state.stamp(),
-        }
+        view = self.state.view()
+        return view.pop("game") | view
 
     def schedule_ai(self) -> None:
         self.stop_ai()

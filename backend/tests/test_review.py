@@ -674,6 +674,7 @@ def setup_review_engine(app_state, *, gpu=False):
         )
 
     engine = Mock(
+        instance_id="review",
         is_gpu=gpu,
         model=Path("gpu-model" if gpu else "cpu-model"),
         backend="opencl" if gpu else "eigen",

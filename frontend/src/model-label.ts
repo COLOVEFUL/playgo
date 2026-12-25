@@ -12,7 +12,7 @@ export function modelLabel(file?: string | null): string {
   return t("model.unknown");
 }
 
-export function analysisSource(file?: string, visits?: number): string {
+export function analysisSource(file?: string | null, visits?: number | null): string {
   return [
     file ? t("model.source", { model: modelLabel(file) }) : "",
     visits && Number.isInteger(visits) && visits > 0 ? t("model.budget", { n: visits }) : "",

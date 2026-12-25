@@ -1,6 +1,6 @@
 import { versionHeaders } from "./build";
 /** 棋谱库与复盘共用本地棋谱导入，原始字节直接发送至本机服务。 */
-import { ApiError } from "./api";
+import { ApiError, responseError } from "./api";
 import { errText, t } from "./i18n";
 import { toast } from "./ui/dialog";
 import { showScreen } from "./app/ports";
@@ -30,8 +30,8 @@ export function bindRecordImport(button: HTMLButtonElement, input: HTMLInputElem
       const response = await fetch(`/api/records/import?filename=${encodeURIComponent(file.name)}`, {
         method: "POST", headers: { ...versionHeaders, "Content-Type": type }, body: file,
       });
+      if (!response.ok) await responseError(response,"/api/records/import");
       const result = await response.json();
-      if (!response.ok) throw new ApiError(result.detail.code, result.detail.args ?? {});
       window.dispatchEvent(new CustomEvent("open-review", { detail: result.file }));
       showScreen("review");
       toast(t("rec.imported"));

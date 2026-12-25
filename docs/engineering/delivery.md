@@ -19,7 +19,7 @@
 1. 在干净版本上执行检查并准备 CPU 资产。`tools/package_app.py` 在同卷临时目录只复制指定配置、TS、Vue、CSS、Python 运行源码、脚本、许可和双语说明。CPU 白名单含 `eigen-v1.19.0` 的程序、配置、所需 DLL 与 `g170e-b10c128.bin.gz`。核对可执行文件和模型的固定摘要。不复用 `frontend/dist`，npm ci 后全新构建。
 2. `release.json` 与 JS 嵌入同一构建号，协议为 2。`manifest.json` 记录基准提交、工作树标记、格式版本、工具、输入与除清单自身外的发行文件摘要。比对静态入口、构建标识、文件集合和摘要后才重命名。校验用于发现误混和损坏，不提供发行者签名。
 3. 解压到普通用户可写的新目录，`start.bat --verify` 检查文件，`start.bat --prepare` 使用 uv 准备 Python 3.12 和锁定运行依赖。虚拟环境属于安装目录，复制或迁移安装目录后应重新准备。首次直接双击也可联网准备。之后 `start.bat --offline` 直接运行本包解释器。只在手动准备或首次运行时同步依赖。离线安装前不能省略首次准备。
-4. 可运行 `start.bat --port 8910 --no-browser`。默认 8900。`GET /api/build` 检查 app、build 和 protocol，端口有冲突时保留占用进程。页面在核对后才装配功能，发行版 POST 还须携带 `X-PlayGo-Build: <build>/2`。旧页请求返回 409。不要使用新页面向旧进程发送退出操作。
+4. 可运行 `start.bat --port 8910 --no-browser`。默认 8900。`GET /api/build` 检查 app、build 和 protocol，端口有冲突时保留占用进程。页面在核对后才装配功能，发行版 POST 还须携带 `X-PlayGo-Build: <build>/3`。旧页请求返回 409。不要使用新页面向旧进程发送退出操作。
 5. 试用包共享 `%LOCALAPPDATA%\PlayGo\records`、`engines\downloaded`、显式选择与日志，可设置 `PLAYGO_HOME`。源码开发仍用项目目录。更换版本前正常退出并备份整个数据根，切换时使用新的程序目录，旧包连同已准备的运行时一起保留。失败后退出新版，启动保留的旧版。需从备份恢复时先把现存数据另存到新目录，用空的 `PLAYGO_HOME` 恢复并核对，再决定是否使用。不要覆盖更新后产生的原始棋谱。同一数据根仅开一个服务。 相对 `PLAYGO_HOME` 从启动脚本目录解析。跨版本共用数据建议选择版本目录外的绝对路径。
 
 ## 本地演练边界

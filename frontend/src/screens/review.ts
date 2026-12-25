@@ -3,7 +3,7 @@ import { versionHeaders } from "../build";
 
 import { replay, ReplayProjection } from "../domain/replay";
 import { mergeReview, publishedAnalysis } from "../features/review/state";
-import { api, ApiError, onWs } from "../api";
+import { api, command, ApiError, onWs } from "../api";
 import { carryReviewHints, preferReviewBasis, streamPositionHints } from "../hint-history";
 import { reviewQuickHint } from "../review-quick";
 import { HintPanel } from "../hint-panel";
@@ -18,7 +18,7 @@ import { mountSidebar } from "../features/review/sidebar";
 import { taskView, type Sidebar } from "../features/review/sidebar-view";
 import { icon } from "../icons";
 import { errPayloadText, errText, t } from "../i18n";
-import type { GameReply, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, ReviewQuickHint, ReviewSnapshot, ReviewControlReply, ReviewEvent, WsEvent } from "../types";
+import type { BodyOf, HintPosition, PlayedMove, PositionHints, RecordDetail, ReviewAnalysis, ReviewQuickHint, ReviewSnapshot, ReviewControlReply, ReviewEvent, WsEvent } from "../types";
 import { beforeLastStone, coordName } from "../domain/format";
 import { escapeHtml, toast } from "../ui/dialog";
 import { showScreen } from "../app/ports";
@@ -450,7 +450,7 @@ function updateButtons(): void {
 }
 
 /** 自动进入只校验/升级缓存；显式点击可重新计算，同谱任务由后端去重。 */
-async function startAnalysis(force = false, action = "auto"): Promise<void> {
+async function startAnalysis(force = false, action: BodyOf<"/api/review/analyze">["action"] = "auto"): Promise<void> {
   if (!detail || loading || (reviewRunning && action === "auto" && (!force || queueState !== "paused"))) return;
   const file = detail.file;
   const request = loadRequest;
@@ -463,7 +463,7 @@ async function startAnalysis(force = false, action = "auto"): Promise<void> {
   reviewFailed = false;
   updateButtons();
   try {
-    const result = await api<ReviewControlReply>(
+    const result = await command(
       "/api/review/analyze", { file, force, action, record_version: detail.record_version },
     );
     if (request !== loadRequest || detail?.file !== file || serial !== controlSerial) return;
@@ -525,8 +525,9 @@ async function load(file: string, moves = 0, version?: string): Promise<void> {
     const loaded = await api<RecordDetail>(`/api/records/${encodeURIComponent(file)}`);
     if (request !== loadRequest) return;
     missingFiles.delete(file);
-    detail = loaded;
-    analysis = detail.analysis;
+    if (loaded.file !== file.replace(/\\/g, "/")) throw new ApiError("record.stale",{});
+    analysis = publishedAnalysis(loaded);
+    detail = { ...loaded, analysis };
     liveOwnership = null;
     curIdx = version !== undefined && (!version || version !== loaded.record_version) ? 0 : moves;
     loading = false;
@@ -568,8 +569,8 @@ async function reloadAnalysis(): Promise<void> {
       return;
     }
     // 只替换分析，保留盘面投影与正在核对的最新作业。
-    current.analysis = loaded.analysis;
-    analysis = publishedAnalysis(current);
+    analysis = publishedAnalysis({ ...current, analysis: loaded.analysis });
+    current.analysis = analysis;
     render();
   } catch (e) {
     if (source() && expected === activeJob && control === controlSerial) toast(errText(e), true);
@@ -708,7 +709,7 @@ async function doTakeover(point?: number): Promise<void> {
     const decision = await protect("trial");
     if (!decision || request !== loadRequest || moves !== curIdx
       || !document.getElementById("screen-review")?.classList.contains("active")) return;
-    const snap = await api<GameReply>("/api/session/takeover", {
+    const snap = await command("/api/session/takeover", {
       ...decision,
       file: source.file,
       record_version: source.record_version,

@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = {"app": "PlayGo", "protocol": 2, "build": "source"}
+SOURCE = {"app": "PlayGo", "protocol": 3, "build": "source"}
 
 
 def sha(path):

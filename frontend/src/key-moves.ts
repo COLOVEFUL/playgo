@@ -24,7 +24,7 @@ export function keyMoves(record: RecordDetail, data: ReviewAnalysis | null, side
   if (!data || data.pick_version !== 2 || data.perspective !== "black"
     || typeof data.model !== "string" || !data.model.trim()
     || typeof data.backend !== "string" || !data.backend.trim()
-    || !Number.isInteger(data.visits) || data.visits <= 0 || data.file !== record.file
+    || data.visits == null || !Number.isInteger(data.visits) || data.visits <= 0 || data.file !== record.file
     || !record.record_version || data.record_version !== record.record_version) return [];
   const items: KeyMove[] = [];
   for (let n = 1; n < data.positions.length && n <= record.moves.length; n++) {

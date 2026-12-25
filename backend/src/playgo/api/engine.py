@@ -11,6 +11,7 @@ from fastapi import (
     HTTPException,
 )
 
+from playgo import contracts as wire
 from playgo import settings
 from playgo.downloader import DownloadError, installed, item_ids
 from playgo.errors import err_detail
@@ -25,7 +26,9 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 
-@router.get("/api/engines/status")
+@router.get(
+    "/api/engines/status", response_model=wire.EngineReply, response_model_exclude_unset=True
+)
 async def engine_status() -> dict:
     local = current_state()
     st = local.engine.status()
@@ -34,7 +37,7 @@ async def engine_status() -> dict:
     return st
 
 
-@router.post("/api/engines/download")
+@router.post("/api/engines/download", response_model=wire.Ack, response_model_exclude_unset=True)
 async def engine_download(req: DownloadReq) -> dict:
     local = current_state()
     if local.downloads.busy:
@@ -72,7 +75,7 @@ async def engine_download(req: DownloadReq) -> dict:
     return {"ok": True}
 
 
-@router.post("/api/engines/select")
+@router.post("/api/engines/select", response_model=wire.Ack, response_model_exclude_unset=True)
 async def engine_select(req: SelectReq) -> dict:
     local = current_state()
     pkg = settings.PACKAGES.get(req.id)

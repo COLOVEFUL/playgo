@@ -28,18 +28,28 @@ def test_queue_and_slow_subscriber():
         a, b = Peer(slow, capacity=3), Peer(fast, capacity=10)
         hub.peers.update([a, b])
         tasks = [asyncio.create_task(peer.run()) for peer in (a, b)]
-        await hub.broadcast({"type": "state"})
+        await hub.broadcast({"type": "state", **AppState().view()})
         await busy.wait()
         for seq in range(1, 20):
-            await hub.broadcast({"type": "clocks", "state_seq": seq})
+            await hub.broadcast(
+                {
+                    "type": "clocks",
+                    "state_seq": seq,
+                    "revision": "r",
+                    "instance_id": "test",
+                    "status": "playing",
+                    "to_play": 1,
+                    "clocks": {},
+                }
+            )
         assert len(a.queue) == 1
         assert a.queue[-1]["state_seq"] == 19
         for i in range(4):
-            await hub.broadcast({"type": "saved", "n": i})
+            await hub.broadcast({"type": "saved", "path": str(i)})
         await a.closed.wait()
         assert a.code == 1013
         assert not b.stopped.is_set()
-        assert fast.send_json.await_args.args[0]["n"] == 3
+        assert fast.send_json.await_args.args[0]["path"] == "3"
         await hub.broadcast({"type": "exiting"})
         await asyncio.gather(*tasks)
         assert b.exited.is_set()

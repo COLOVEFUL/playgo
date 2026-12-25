@@ -116,7 +116,7 @@ export async function streamPositionHints(
         ? await reviewQuickHint(source, count - 1, last.color, signal)
         : await api<HintPosition | null>("/api/game/hint?previous=true"+(position ? "&"+position : ""), undefined, signal);
       if (signal.aborted || epoch !== engineEpoch) return;
-      if (result?.move_count === count - 1 && result.to_play === last.color) {
+      if (result?.move_count === count - 1 && result.to_play === last.color && validReport(result, source.size)) {
         before = result;
       } else if (file === null && result?.move_count === count) {
         // 旧版对局服务会忽略 previous 参数，不能把当前候选当成上一手的评价依据。
@@ -165,7 +165,11 @@ export async function streamPositionHints(
       if (!first && streamEngine !== frame.engine_id) throw new ApiError("engine.exited", {});
       streamEngine = frame.engine_id;
       first = false;
-      if (!record) return;
+      if (!record) {
+        if (!validReport(frame, source.size) || frame.ownership?.length !== source.size ** 2)
+          throw new ApiError("review.invalid_result", {});
+        return;
+      }
       const turn = count ? 3 - record.moves[count - 1].color : record.initial_player ?? 1;
       if (frame.record_version !== version || frame.move_count !== count || frame.to_play !== turn)
         throw new ApiError("record.stale", {});

@@ -1,6 +1,6 @@
 /** 主菜单：新对局 / 继续对局 / 棋谱库 / 引擎管理。 */
 
-import { api, onWs, order } from "../api";
+import { api, command, onWs, order } from "../api";
 import { errPayloadText, errText, t } from "../i18n";
 import type { MsgKey } from "../i18n";
 import { defaultAiStyle, difficultyDetails, difficultyLabel } from "../difficulty";
@@ -11,7 +11,7 @@ import { currentReview, hasReviewSource } from "./review";
 import { paintBowl, paintFace } from "../board-art";
 import { kit } from "../kit";
 import { icon } from "../icons";
-import type { EnginePackageInfo, EngineStatus, GameReply, GameState, RecordItem, SessionView } from "../types";
+import type { MenuState, Catalog, EnginePackageInfo, EngineStatus, GameState, RecordItem } from "../types";
 import { acceptGame, gameClocks, protect, refreshSaveNotice, restoreGame, restoreTrial, savedInfo, session, trialInfo } from "../session";
 import { closeDialog, escapeHtml, showDialog, toast } from "../ui/dialog";
 import { refreshNav, setEngineStatus, showScreen } from "../app/ports";
@@ -24,11 +24,6 @@ const TIMES: { id: string; label: string; noteKey: MsgKey }[] = [
   { id: "free", label: "", noteKey: "time.free_note" },
 ];
 
-interface MenuState extends SessionView {
-  engine: EngineStatus;
-  downloading: boolean;
-  board_sizes?: number[]; // 旧服务会静默忽略新对局的 size 字段
-}
 
 const sel = { size: 19, diff: "10k", color: 1, time: "standard" };
 let chosenStyle: GameState["ai_style"] | null = null;
@@ -354,7 +349,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
         panel.querySelectorAll<HTMLButtonElement>(".pkg-card button").forEach((btn) => { btn.disabled = true; });
         b.textContent = t("pkg.switching");
         try {
-          await api("/api/engines/select", { id });
+          await command("/api/engines/select", { id });
           // engine_restarted 广播触发 refreshMenu；finally 兜底再刷一次
         } catch (e) {
           toast(errText(e), true);
@@ -369,7 +364,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
         const pkg = pkgs.find((x) => x.id === b.dataset.dl);
         if (!pkg) return;
         try {
-          await api("/api/engines/download", { ids: pkg.missing.map((m) => m.id) });
+          await command("/api/engines/download", { ids: pkg.missing.map((m) => m.id) });
           toast(t("dl.started"));
           void refreshMenu();
         } catch (e) {
@@ -392,7 +387,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
 // ── 新对局 ──
 async function downloadHuman(): Promise<void> {
   try {
-    await api("/api/engines/download", { ids: ["human-model"] });
+    await command("/api/engines/download", { ids: ["human-model"] });
     closeDialog();
     showScreen("menu", "engine");
     toast(t("dl.started"));
@@ -572,13 +567,13 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
       if (!setup.session?.revision) throw new Error(t("save.legacy"));
       const decision = await protect("new");
       if (!decision || !start.isConnected) return;
-      const game = await api<GameReply>("/api/session/new", {
+      const game = await command("/api/session/new", {
         ...decision,
         mode,
         size: sel.size,
         difficulty: sel.diff,
         ai_style: style,
-        human_color: sel.color,
+        human_color: sel.color === 2 ? 2 : 1,
         time_preset: sel.time,
         komi,
         black_name: ib?.value || t("play.default_black"),
@@ -607,16 +602,6 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
 const PAGE = 30;
 let libraryPage = 0;
 let listTimer: ReturnType<typeof setTimeout> | undefined;
-interface Catalog {
-  items: RecordItem[];
-  total: number;
-  revision?: number;
-  scanning: boolean;
-  scanned?: number;
-  found?: number;
-  invalid?: number;
-  error?: boolean;
-}
 
 function stateText(row: RecordItem): string {
   const label = row.analysis_status;
@@ -625,7 +610,8 @@ function stateText(row: RecordItem): string {
     : label === "error" ? "library.failed" : "library.none");
 }
 
-function catalogView(result: Catalog, refresh: boolean): Catalog {
+type CatalogView = Omit<Catalog,"revision"|"scanned"|"found"> & Partial<Pick<Catalog,"scanned"|"found">>;
+function catalogView(result: Catalog, refresh: boolean): CatalogView {
   // 例行检查刚启动时仍带上轮的完成计数。只按可见内容更新列表，避免闪出 37/37 并丢失焦点。
   const { items, total, invalid, error, scanned = 0, found = 0 } = result;
   const pending = result.scanning && scanned < found;
@@ -633,7 +619,7 @@ function catalogView(result: Catalog, refresh: boolean): Catalog {
   return { items, total, invalid, error, scanning, ...(pending ? { scanned, found } : {}) };
 }
 
-function indexInfo(result: Catalog): string {
+function indexInfo(result: CatalogView): string {
   const status = !result.scanning ? t("library.count", { n: result.total })
     : result.found ? t("library.build", { n: result.scanned ?? 0, total: result.found }) : t("rec.loading");
   return [status,
@@ -652,7 +638,7 @@ function resultLabel(value: string): string {
   return !value || value === "?" ? t("menu.unknown") : value;
 }
 
-function fillRecent(target: HTMLElement, result: Catalog): void {
+function fillRecent(target: HTMLElement, result: CatalogView): void {
   target.dataset.indexed = "1";
   target.replaceChildren();
   for (const row of result.items.slice(0, 3)) {
@@ -675,7 +661,7 @@ function fillRecent(target: HTMLElement, result: Catalog): void {
   }
 }
 
-function fillLibrary(panel: HTMLElement, result: Catalog): void {
+function fillLibrary(panel: HTMLElement, result: CatalogView): void {
   const pages = Math.max(1, Math.ceil(result.total / PAGE));
   const rows = result.items.map((r, i) => `<tr>
       <td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.black)}</td><td>${escapeHtml(r.white)}</td>
@@ -718,7 +704,7 @@ async function listLibrary(request: number, recent: boolean, refresh = false): P
   try {
     const data = await api<Catalog | RecordItem[]>(`/api/records?meta=true&offset=${offset}&limit=${recent ? 3 : PAGE}&refresh=${refresh}`);
     if (!current()) return;
-    const catalog = Array.isArray(data) ? { total: data.length, scanning: false, items: data.slice(offset, offset + PAGE) } : data;
+    const catalog = Array.isArray(data) ? { total: data.length, scanning: false, invalid: 0, error: false, scanned: data.length, found: data.length, revision: 0, items: data.slice(offset, offset + PAGE) } : data;
     if (!recent && offset && offset >= catalog.total && !catalog.scanning) return showRecords(0);
     const result = catalogView(catalog, refresh);
     const fingerprint = JSON.stringify([recent, offset, result]);
