@@ -1,6 +1,6 @@
 /** 推荐行和上一手共用本次搜索的根胜率，只补算缺失的落子前局面。 */
 import { api, onWs, streamHint } from "./api";
-import type { GameState, HintData, HintPosition, PositionHints, RecordDetail } from "./types";
+import type { GameState, HintData, HintPosition, PositionHints, RecordDetail, SessionView } from "./types";
 
 type Source = GameState | RecordDetail;
 type Previous = NonNullable<PositionHints["previous"]>;
@@ -66,6 +66,14 @@ export async function streamPositionHints(
   let latest: HintData;
   let pending: Promise<void> | undefined;
 
+  async function positionChanged(signal: AbortSignal): Promise<boolean> {
+    if (!("id" in source)) return false;
+    // 快照只用来辨别旧请求，棋盘更新和新局面推荐仍由 WS 驱动。
+    const { game } = await api<SessionView>("/api/state", undefined, signal);
+    return game?.status !== "playing" || game.to_play !== source.to_play
+      || prefixKey(game, game.moves.length) !== key;
+  }
+
   async function evaluatePrevious(): Promise<void> {
     const url = file === null ? "/api/game/hint?previous=true"
       : `/api/review/hint?file=${file}&moves=${count - 1}`;
@@ -100,6 +108,6 @@ export async function streamPositionHints(
     latest = report;
     remember(key, report);
     if (!pending && previous?.before === "pending") pending = evaluatePrevious();
-  });
+  }, positionChanged);
   await pending;
 }

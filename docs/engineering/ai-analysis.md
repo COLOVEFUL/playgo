@@ -25,7 +25,7 @@
 推荐流的 `Content-Type` 为 `application/x-ndjson`。每行独立携带完整报告，按换行拆包，不能假定网络分块与行对齐。WebSocket 用于对局、引擎和整谱进度等事件。协议变动时对照 [types.ts](../../frontend/src/types.ts) 与 [api.ts](../../frontend/src/api.ts)。
 
 - JSON 与推荐流都有 `move_count`、`to_play`、`winrate_black`、`score_lead_black`、`moves`、`recommend_pass` 及停着自身的 `pass_winrate_black`、`pass_score_lead_black`。候选包含 `point`、`order`、两项估计和 `pv`。
-- 推荐流另带 `ownership`、`visits`、`budget_visits`、`ai_visits`、`thinking` 与 `stop_reason`。深化期间原因为 null，正常收尾为 `visits`，无进展为 `idle`，出错为 `error`。后两者保留最近结果。没有结果时发 `{"error":{"code":…,"args":…}}`。
+- 推荐流另带 `ownership`、`visits`、`budget_visits`、`ai_visits`、`thinking` 与 `stop_reason`。深化期间原因为 null，正常收尾为 `visits`，无进展为 `idle`，出错为 `error`。后两者保留最近结果。首报前出错或超时时发 `{"error":{"code":…,"args":…}}`。
 - `budget_visits` 是应用给 CPU、GPU 设置的同一上限 `ENGINE_MAX_VISITS=100000`。启动和查询共用上限。查询的 `maxVisits` 最多取上限减 `num_threads`，为并行收尾留空间。判断超过最强对局档看实际 `visits > ai_visits`，不以标称预算或最大胜率判定。
 
 ## 搜索生命周期
@@ -40,6 +40,7 @@
 1. **前端。** [play.ts](../../frontend/src/screens/play.ts) 按完整局面去重，确认仍在对局页、轮到玩家且手数相符。[review.ts](../../frontend/src/screens/review.ts) 同时核对请求序号、文件、游标、`move_count` 和取消信号。关闭推荐、离屏或导航时停止原订阅。开关用 `aria-pressed`，推荐区用 `aria-busy`，等待回合、空候选、错误和切语言时应有对应反馈。
 2. **共享。** `_running` 按完整键持有一项 `_HintSearch`。新订阅者先取已有进度，独立容量 1 队列只保留最新报告，慢订阅者不阻塞别人。最后一个订阅者退出才停止有效搜索。等待时每隔至多 0.25 秒校验局面与引擎实例。
 3. **变更。** 成功落子（含 AI）、停一手、悔棋、新局、接管、点目、认输或超时之后，服务端先 `await cancel_stale()`，通过查询清理写出 KataGo `terminate`，再广播或调度。不等引擎确认，不依赖浏览器断开。拒绝的落子不应取消仍有效的推荐。
+   若旧推荐在首报前被取消，浏览器可能先读到空流，再收到新棋盘。仅在对局推荐流正常结束且没有报告时，前端用 `/api/state` 核对对局、状态、轮次和完整着法。过期请求静默结束，仍是当前局面则提示失败。快照不更新棋盘，仍由 WebSocket 通知触发新推荐。
 4. **切换。** 显式切换、成功下载后的重启和退出走 `cancel_all()`。引擎启动的创建者和等待者都以 `asyncio.shield` 等待，启动真正结束才清理 `_starting`，避免取消一次等待就留下半启动进程。收到 `engine_restarted` 清掉实时结果。引擎就绪晚于首报期限时，只为当前仍开启、无结果且无在途请求的局面补发推荐。
 
 ## 缓存边界

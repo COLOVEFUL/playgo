@@ -253,6 +253,46 @@ function mockFetch(t, handler) {
   t.after(() => { globalThis.fetch = original; });
 }
 
+test("悔棋使首报前的推荐流结束，棋盘通知尚未到达时也不报引擎故障", async t => {
+  const game = { id: "undo", size: 9, komi: 7.5, status: "playing", to_play: 2,
+    moves: [{ color: 1, point: 0 }] };
+  const undone = { ...game, moves: [], to_play: 1 };
+  const updates = [];
+  let current = undone;
+  let stream = "";
+  mockFetch(t, async path => {
+    if (path === "/api/state") return response({ game: current });
+    assert.equal(path, "/api/game/hint/stream");
+    return new Response(stream);
+  });
+  const run = position => streamPositionHints(position, position.moves.length,
+    new AbortController().signal, h => updates.push(h));
+  await run(game);
+  current = { ...game, moves: [{ color: 1, point: 1 }] };
+  await run(game); // 同手数改走也已过期
+  assert.deepEqual(updates, []);
+  current = undone;
+  stream = JSON.stringify(report(0, 1, .55)) + "\n";
+  await run(undone);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].move_count, 0);
+});
+
+test("当前局面的空响应、引擎明确报错和首报超时仍提示失败", async t => {
+  const game = { id: "empty", size: 9, komi: 7.5, status: "playing", to_play: 1, moves: [] };
+  let stream = new Response("");
+  mockFetch(t, async path => {
+    if (path === "/api/state") return response({ game });
+    return stream;
+  });
+  const run = () => streamPositionHints(game, 0, new AbortController().signal, assert.fail);
+  await assert.rejects(run, { code: "engine.not_ready" });
+  for (const code of ["engine.not_ready", "engine.analyze_timeout"]) {
+    stream = response({ error: { code, args: {} } });
+    await assert.rejects(run, { code });
+  }
+});
+
 test("重开推荐不让浅报覆盖一选、当前估计和下一手评级的基准", async (t) => {
   const game = { id: "repeat", size: 9, komi: 7.5, moves: [], to_play: 1 };
   let current = { ...report(0, 1, .77, 38), visits: 900 };

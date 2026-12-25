@@ -114,6 +114,7 @@ export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGe
 /** 按行接收推荐；取消 fetch 会关闭响应流，由后端终止对应引擎查询。 */
 export async function streamHint(
   path: string, signal: AbortSignal, update: (hint: HintData) => void,
+  isStale?: (signal: AbortSignal) => Promise<boolean>,
 ): Promise<void> {
   const controller = new AbortController();
   // 首批限时；之后只在 visits 增长时续期，正常长搜索没有固定总时限。
@@ -133,7 +134,11 @@ export async function streamHint(
       latest = data;
       update(data);
     }
-    if (!latest) throw new ApiError("engine.not_ready", {});
+    if (!latest) {
+      // 悔棋等操作会先结束旧推荐流，再广播棋盘。首报前的空流可能只是局面已过期。
+      if (signal.aborted || await isStale?.(controller.signal)) return;
+      throw new ApiError("engine.not_ready", {});
+    }
     if (latest.thinking) update({ ...latest, thinking: false, stop_reason: "error" });
   } catch (e) {
     if (signal.aborted) return;
