@@ -87,6 +87,8 @@ async def hint(previous: bool = False, position_id: str | None = None) -> dict |
             before = await local.hints.previous(
                 local.engine,
                 history,
+                queries=local.queries,
+                position=g.position_id(),
                 size=g.board.size,
                 komi=g.cfg.komi,
                 initial_stones=g.cfg.initial_stones,
@@ -186,6 +188,8 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
             initial_player=source.initial_player,
             played_color=played_color,
             stamp=stamp,
+            queries=local.queries,
+            scope=("preview", req.game_id, req.position_id, req.played),
             pinned=pinned,
             current=current,
         ),

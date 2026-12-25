@@ -252,6 +252,18 @@
             "title": "To Play",
             "type": "integer"
           },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trace Id"
+          },
           "visits": {
             "minimum": 0,
             "title": "Visits",

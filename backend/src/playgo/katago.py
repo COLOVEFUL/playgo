@@ -17,13 +17,15 @@ import random
 import re
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
 from playgo import settings
+from playgo.analysis_queue import EngineError, QueueClosed, Scheduler
+from playgo.diagnostics import Diagnostics
 from playgo.downloader import installed, item_size
-from playgo.errors import PlayGoError
 from playgo.rules import BLACK, Board
 from playgo.strength import quick_move
 
@@ -150,10 +152,7 @@ class Analysis:
     top_is_pass: bool = False  # 保留搜索第一候选的 pass，推荐列表仍只包含落点
     pass_winrate_black: float | None = None  # 停一手也有独立的落子后胜率
     pass_score_lead_black: float | None = None
-
-
-class EngineError(PlayGoError):
-    """引擎错误。code 供前端本地化文案。"""
+    trace_id: str | None = None
 
 
 class KataGoEngine:
@@ -171,6 +170,9 @@ class KataGoEngine:
         human_path = settings.DOWNLOADED_DIR / settings.HUMAN_MODEL_NAME
         self.human_model = human_path if human_path.exists() else None
         self.proc: asyncio.subprocess.Process | None = None
+        self.scheduler = Scheduler()
+        self.diagnostics = Diagnostics()
+        self._cancelled: dict[str, tuple[float, str]] = {}
         self._pending: dict[str, asyncio.Future[dict]] = {}
         self._progress: dict[str, Callable[[dict], None]] = {}
         self._reader: asyncio.Task | None = None
@@ -308,6 +310,8 @@ class KataGoEngine:
             # 读取任务死亡 = 引擎从此"失聪"，必须显式记录而非静默退出
             log.exception("引擎 stdout 读取任务异常")
         finally:
+            self.ready = False
+            self.scheduler.close()
             # 进程结束或读取异常：唤醒所有等待者
             for fut in self._pending.values():
                 if not fut.done():
@@ -324,6 +328,8 @@ class KataGoEngine:
         self._any_response_seen = True
         fut = self._pending.get(data.get("id"))
         if not fut or fut.done():
+            if not data.get("isDuringSearch") and (late := self._cancelled.pop(data["id"], None)):
+                self.diagnostics.emit("late", late[1], data["id"], time.monotonic() - late[0])
             return
         if data.get("isDuringSearch"):
             callback = self._progress.get(data.get("id"))
@@ -368,6 +374,7 @@ class KataGoEngine:
 
     async def stop(self) -> None:
         self.ready = False
+        self.scheduler.close()
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(EngineError("引擎进程已退出", code="engine.exited"))
@@ -449,9 +456,99 @@ class KataGoEngine:
         if on_update:
             payload["analysisPVLen"] = settings.VARIATION_REPLIES
             payload["reportDuringSearchEvery"] = settings.HINT_REPORT_SECONDS
-            self._progress[rid] = lambda data: on_update(
-                self._normalize(data, to_move, size, expected_turn=payload["analyzeTurns"][0])
+        kind = (
+            "play"
+            if priority >= 100
+            else "review"
+            if priority < 0
+            else "hint"
+            if on_update
+            else "query"
+        )
+        return await self._scheduled(
+            payload,
+            to_move,
+            size,
+            on_update=on_update,
+            timeout=timeout,
+            kind=kind,
+            strict_review=strict_review,
+        )
+
+    async def _scheduled(
+        self,
+        payload: dict,
+        to_move: int,
+        size: int,
+        *,
+        on_update: Callable[[Analysis], None] | None,
+        timeout: float | None,
+        kind: str,
+        strict_review: bool,
+    ) -> Analysis:
+        rid = payload["id"]
+        priority = payload["priority"]
+        queued = time.monotonic()
+        diag = self.diagnostics
+        diag.emit("enqueue", kind, rid, backend=self.backend)
+        try:
+            async with self.scheduler.slot(
+                priority, on_update is not None and timeout is None, timeout
+            ):
+                started = time.monotonic()
+                diag.emit("queue", kind, rid, started - queued)
+                first = True
+
+                def report(analysis: Analysis):
+                    nonlocal first
+                    if first and analysis.visits > 0:
+                        first = False
+                        diag.emit("first", kind, rid, time.monotonic() - started)
+                        if diag.enabled and kind == "hint":
+                            analysis.trace_id = rid
+                    if on_update:
+                        on_update(analysis)
+
+                if on_update:
+                    self._progress[rid] = lambda data: report(
+                        self._normalize(
+                            data, to_move, size, expected_turn=payload["analyzeTurns"][0]
+                        )
+                    )
+                result = await self._query(
+                    payload, to_move, size, strict_review=strict_review, timeout=timeout, kind=kind
+                )
+                if first:
+                    diag.emit("first", kind, rid, time.monotonic() - started)
+                    if diag.enabled and kind == "hint":
+                        result.trace_id = rid
+                diag.emit("finish", kind, rid, time.monotonic() - started)
+                return result
+        except asyncio.CancelledError:
+            diag.emit("cancel", kind, rid, time.monotonic() - queued)
+            raise
+        except EngineError as exc:
+            outcome = (
+                "timeout"
+                if "timeout" in exc.code
+                else "busy"
+                if exc.code == "engine.queue_full"
+                else "error"
             )
+            diag.emit(outcome, kind, rid, time.monotonic() - queued)
+            raise
+
+    async def _query(
+        self,
+        payload: dict,
+        to_move: int,
+        size: int,
+        *,
+        strict_review: bool,
+        timeout: float | None,
+        kind: str,
+    ) -> Analysis:
+        rid = payload["id"]
         fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
@@ -461,8 +558,7 @@ class KataGoEngine:
             await self.proc.stdin.drain()
             data = await asyncio.wait_for(fut, timeout)
         except TimeoutError:
-            tail = "\n".join(self._stderr_tail[-5:])
-            log.warning("分析超时(%ss) stderr尾: %s", timeout, tail)
+            log.warning("引擎查询超时，耗时上限 %ss", timeout)
             msg = f"分析超时({timeout}s)"
             raise EngineError(
                 msg, code="engine.analyze_timeout", params={"timeout": timeout}
@@ -470,6 +566,9 @@ class KataGoEngine:
         finally:
             # 超时/HTTP 断开也必须终止引擎工作，不能只丢弃 Python future。
             if not fut.done() or fut.cancelled():
+                if len(self._cancelled) >= 64:
+                    self._cancelled.pop(next(iter(self._cancelled)))
+                self._cancelled[rid] = (time.monotonic(), kind)
                 self._terminate(rid)
             self._pending.pop(rid, None)
             self._progress.pop(rid, None)
@@ -691,7 +790,9 @@ class EngineManager:
         self.selected_id: str = read_choice() or _default_choice()
         self.on_change: Callable[[], Awaitable[None]] | None = None
         self._restart_lock = asyncio.Lock()
+        self._stopping: asyncio.Event | None = None
         self._closing = asyncio.Event()
+        self.diagnostics = Diagnostics()
 
     def begin_shutdown(self) -> None:
         """同步禁止再次启动，让正在等待模型就绪的进程尽快交回控制权。"""
@@ -699,7 +800,12 @@ class EngineManager:
 
     def is_current(self, engine: KataGoEngine) -> bool:
         """异步查询返回时，拒绝已关停或被替换的实例。"""
-        return self.engine is engine and not self._closing.is_set() and engine.ready
+        return (
+            self.engine is engine
+            and self._stopping is None
+            and not self._closing.is_set()
+            and engine.ready
+        )
 
     def _check_running(self) -> None:
         if self._closing.is_set():
@@ -765,6 +871,9 @@ class EngineManager:
     async def ensure_started(self) -> KataGoEngine:
         """启动选中（或兜底）引擎（幂等）。无任何可用引擎时抛 EngineError。"""
         self._check_running()
+        while self._stopping is not None:
+            await self._stopping.wait()
+            self._check_running()
         if self.engine and self.engine.ready:
             return self.engine
         if self._starting:
@@ -783,6 +892,7 @@ class EngineManager:
             for cand in cands:
                 self._check_running()
                 try:
+                    cand.diagnostics = self.diagnostics
                     await cand.start()
                     self._check_running()
                     previous = self.engine
@@ -826,8 +936,14 @@ class EngineManager:
                 with contextlib.suppress(BaseException):
                     await asyncio.shield(self._starting)
             if self.engine:
-                await self.engine.stop()
-                self.engine = None
+                signal = self._stopping = asyncio.Event()
+                try:
+                    # 等旧进程确实退出后再允许其他窗口发起启动。
+                    await self.engine.stop()
+                    self.engine = None
+                finally:
+                    self._stopping = None
+                    signal.set()
             try:
                 return await self.ensure_started()
             finally:
@@ -849,6 +965,7 @@ class EngineManager:
             except EngineError as e:
                 if (
                     self._closing.is_set()
+                    or isinstance(e, QueueClosed)
                     or e.code not in ("engine.analyze_timeout", "engine.exited")
                     or attempt == 2
                 ):

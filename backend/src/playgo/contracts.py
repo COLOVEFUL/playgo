@@ -336,6 +336,7 @@ class ReviewQuickHint(HintPosition):
 
 
 class HintFrame(HintPosition):
+    trace_id: str | None = None
     engine_id: str = Field(min_length=1, pattern=r"\S")
     record_version: str | None = None
     visits: Count
@@ -575,3 +576,40 @@ def cached_analysis(data: dict) -> dict | None:
         return ReviewAnalysis.model_validate(projection, strict=True).model_dump(exclude_unset=True)
     except ValidationError:
         return None
+
+
+class DiagnosticSample(Wire):
+    event: Literal[
+        "enqueue",
+        "queue",
+        "first",
+        "finish",
+        "late",
+        "timeout",
+        "error",
+        "cancel",
+        "busy",
+        "accepted",
+        "paint",
+    ]
+    kind: Literal["play", "hint", "query", "review"]
+    ms: float = Field(ge=0)
+    backend: Backend | None = None
+    id: str | None = Field(default=None, pattern="^[0-9a-f]{12}$")
+
+
+class DiagnosticView(Wire):
+    remaining: Count
+    counts: dict[str, Count]
+    recent: list[DiagnosticSample]
+    samples: list[DiagnosticSample]
+
+
+class DiagnosticRequest(Wire):
+    seconds: int = Field(strict=True, ge=0, le=600)
+
+
+class BrowserSample(Wire):
+    id: str = Field(pattern="^[0-9a-f]{12}$")
+    accepted: float = Field(strict=True, ge=0, le=120000)
+    paint: float = Field(strict=True, ge=0, le=120000)

@@ -6,6 +6,7 @@ import json
 from typing import TYPE_CHECKING
 
 from playgo import settings
+from playgo.analysis_queue import SharedQueries, short_analysis
 from playgo.contracts import variation_line
 from playgo.errors import PlayGoError, payload_of
 from playgo.katago import EngineError
@@ -66,6 +67,8 @@ async def variation_stream(
     current: Callable[[], bool] | None = None,
     stamp: RecordStamp | None = None,
     pinned: KataGoEngine | None = None,
+    queries: SharedQueries | None = None,
+    scope: tuple = (),
 ) -> AsyncIterator[str]:
     # 独立棋盘保留原谱的劫历史，提子与实战共用同一规则。绝不写入 GameSession。
     board = Board(size, komi, initial_stones=initial_stones, initial_player=initial_player)
@@ -94,8 +97,11 @@ async def variation_stream(
             if current and not current():
                 return
             # 续算同一条线，不另起引擎，也不把局部结果回写主局面的推荐或曲线。
-            analysis = await engine.analyze(
+            analysis = await short_analysis(
+                engine,
                 moves.copy(),
+                queries=queries,
+                scope=("variation", *scope, stamp),
                 to_move=turn,
                 size=size,
                 komi=komi,

@@ -70,3 +70,5 @@
 默认 10K，完整分档表见 [棋力规格](../../openspec/specs/ai-difficulty/spec.md)。目标和估计都不对应考段或棋站认证，9D 不能当作职业九段。高段实际水平可能偏低，[小棋盘训练数据较少](https://github.com/lightvector/KataGo/issues/1020)，开局提示实际棋力可能不同。主模型规模和 visits 也不能直接换算为固定等级。
 
 在 `backend/` 运行 `uv run pytest tests/test_strength.py tests/test_difficulty.py tests/test_rules.py`。更换主模型时，安装 Human SL 后可运行 `uv run python scripts/check_ranks.py --rank 10k --pairs 6 --plies 150 --seed 42`。沿应用 `pick_move` 路径交换黑白，在 19 路、贴 7.5 目下以 200 visits 评估截断局面。正值表示快速方领先。结合落点分布和多种子对照解释，不能推算终局胜率或认证棋力。详见 [校准方法与历史结果](../rank-calibration.md)。
+
+同一进程的两个分析线程由 [有界排队与诊断](ai-analysis.md#分析排队与本机诊断) 统一管理。短查询的排队超时与引擎已开始工作后的超时分开。排队饱和不触发引擎切换。

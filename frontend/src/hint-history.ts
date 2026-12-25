@@ -1,5 +1,5 @@
 /** 推荐行和上一手共用本次搜索的根胜率，只补算缺失的落子前局面。 */
-import { api, ApiError, onWs, streamHint } from "./api";
+import { api, command, ApiError, onWs, streamHint } from "./api";
 import { reviewQuickHint, validReport } from "./review-quick";
 import type { GameState, HintData, HintPosition, PositionHints, RecordDetail, ReviewAnalysis, SessionView } from "./types";
 
@@ -75,6 +75,7 @@ export async function streamPositionHints(
   source: Source, count: number, outerSignal: AbortSignal, update: (hint: PositionHints) => boolean | void,
   currentAnalysis: () => ReviewAnalysis | null = () => "file" in source ? source.analysis : null,
 ): Promise<void> {
+  const requested=performance.now();
   let epoch = engineEpoch;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([outerSignal, lifetime.signal]);
@@ -158,6 +159,13 @@ export async function streamPositionHints(
       if (previous) previous = latestBasis(previous);
       // 例如当前形势有更高访问量时，未显示的浅报不能成为下一手的评价依据。
       if (update({ ...report, previous }) === false || signal.aborted) return;
+      if (report===hint && hint.trace_id && /^[0-9a-f]{12}$/.test(hint.trace_id) && typeof requestAnimationFrame !== "undefined") {
+        const id=hint.trace_id, accepted=performance.now()-requested;
+        requestAnimationFrame(()=>{
+          if (outerSignal.aborted || epoch!==engineEpoch) return;
+          void command("/api/diagnostics/render",{id,accepted,paint:performance.now()-requested}).catch(()=>{});
+        });
+      }
       latest = report;
       remember(key, report);
       if (!pending && previous?.before === "pending") pending = evaluatePrevious();

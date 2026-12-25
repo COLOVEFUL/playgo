@@ -69,7 +69,11 @@ class FakeEngine:
 
 
 def manager(engine):
-    return SimpleNamespace(engine=engine, ensure_started=AsyncMock(return_value=engine))
+    return SimpleNamespace(
+        engine=engine,
+        ensure_started=AsyncMock(return_value=engine),
+        is_current=lambda obj: obj is engine,
+    )
 
 
 def stream(service, mgr, *, current=lambda: True, source=("test",), moves=None, komi=6.5):

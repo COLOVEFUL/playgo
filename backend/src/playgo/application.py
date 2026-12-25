@@ -9,6 +9,8 @@ import uuid
 from typing import TYPE_CHECKING
 
 from playgo import settings
+from playgo.analysis_queue import SharedQueries, on_engine
+from playgo.diagnostics import Diagnostics
 from playgo.downloader import DownloadManager
 from playgo.events import EventHub
 from playgo.hints import HintService
@@ -54,8 +56,11 @@ class AppState:
         self.saved_file: str | None = None
         self.engine = engine if engine is not None else EngineManager()
         self.hints = HintService()
+        self.queries = SharedQueries()
+        self.diagnostics = Diagnostics()
         if isinstance(self.engine, EngineManager):
             self.engine.on_change = self.engine_changed
+            self.engine.diagnostics = self.diagnostics
         self.downloads = DownloadManager()
         self.events = EventHub()
         self.instance_id = uuid.uuid4().hex
@@ -193,13 +198,18 @@ class AppState:
         if cache and cache[0] == key:
             return cache[1]
         moves = list(sig)
-        ana = await self.engine.analyze(
-            moves,
-            to_move=to_move,
-            max_visits=v,
-            size=g.board.size,
-            komi=g.cfg.komi,
-            initial_stones=g.cfg.initial_stones,
+        ana = await self.queries.get(
+            ("game", id(engine), position, v, territory),
+            lambda: on_engine(
+                self.engine,
+                engine,
+                moves,
+                to_move=to_move,
+                max_visits=v,
+                size=g.board.size,
+                komi=g.cfg.komi,
+                initial_stones=g.cfg.initial_stones,
+            ),
         )
         # 接管/悔棋期间完成的旧查询不能污染新对局（尺寸、贴目可能不同）。
         if not current():

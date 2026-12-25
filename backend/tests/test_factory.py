@@ -273,3 +273,32 @@ def test_all_http_shapes_and_media_types():
     upload = doc["paths"]["/api/records/import"]["post"]["requestBody"]
     assert upload["required"]
     assert upload["content"]["application/octet-stream"]["schema"]["format"] == "binary"
+
+
+def test_diagnostics_consent_and_issued_identifiers_only(tmp_path):
+    async def run():
+        a = main.create_app(records=tmp_path / "one", engine=engine())
+        b = main.create_app(records=tmp_path / "two", engine=engine())
+        async with running(a), running(b):
+            assert (await call(a, "diagnostics"))["remaining"] == 0
+            await call(a, "diagnostics", {"seconds": 601}, 422)
+            await call(a, "diagnostics", {"seconds": True}, 422)
+            await call(a, "diagnostics", {"seconds": 20, "name": "A"}, 422)
+            await call(a, "diagnostics", {"seconds": 20})
+            sample = {"id": "aa34bc890123", "accepted": 51, "paint": 80}
+            path = "diagnostics/render"
+            assert not (await call(a, path, sample))["ok"]
+            diag = a.state.playgo.diagnostics
+            diag.emit("first", "hint", sample["id"], 0.04)
+            assert not (await call(b, path, sample))["ok"]
+            await call(a, path, {**sample, "id": "myfile.sgf"}, 422)
+            await call(a, path, {**sample, "who": "name"}, 422)
+            assert (await call(a, path, sample))["ok"]
+            assert not (await call(a, path, sample))["ok"]
+            data = await call(a, "diagnostics", {"seconds": 0})
+            assert [row["event"] for row in data["samples"]] == ["first", "accepted", "paint"]
+            assert not (await call(b, "diagnostics"))["samples"]
+            diag.emit("first", "hint", sample["id"])
+            assert (await call(a, "diagnostics"))["samples"] == data["samples"]
+
+    asyncio.run(run())

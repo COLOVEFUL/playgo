@@ -1949,6 +1949,30 @@ def exit_program(ctx, url, folder):
     print("通过：退出确认、旧服务、断线、保存失败、重复点击、双语双页停止轮询与重连")
 
 
+def local_diagnostics(ctx,url):
+    menu(ctx.new_page(),url)
+    p=ctx.pages[-1]
+    if not p.locator("#btn-diagnostics").is_visible():p.click("#engine-toggle")
+    p.click("#btn-diagnostics")
+    p.click("#diag-switch")
+    expect(p.locator("#diagnostics [role=status]")).to_contain_text("记录中")
+    with p.expect_download() as d:
+        p.click("#diag-export")
+    assert d.value.suggested_filename=="playgo-diagnostics.jsonl"
+    assert d.value.path().read_text("utf-8")==p.locator("#diagnostics pre").text_content()
+    p.click("#diag-switch")
+    expect(p.locator("#diagnostics [role=status]")).to_contain_text("已关闭")
+    p.keyboard.press("Escape")
+    expect(p.locator("#diagnostics")).to_have_count(0)
+    p.click("#nav-lang")
+    p.click("#btn-diagnostics")
+    expect(p.locator("#diag-title")).to_have_text("Local diagnostics")
+    p.click("#diag-close")
+    p.click("#nav-lang")
+    p.close()
+    print("通过：本机诊断双语、计时、关闭与 JSONL 内容一致")
+
+
 def main():
     with (
         TemporaryDirectory(prefix="playgo-ui-") as tmp,
@@ -1963,6 +1987,7 @@ def main():
                 ctx.on(
                     "page", lambda page: page.on("pageerror", lambda err: errors.append(str(err)))
                 )
+                local_diagnostics(ctx,url)
                 kit_and_library(ctx, url)
                 recent_polling(ctx, url)
                 page = two_tabs(ctx, url)

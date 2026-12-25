@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, FiniteFloat
 
 from playgo import settings
+from playgo.analysis_queue import SharedQueries, short_analysis
 from playgo.errors import err_detail
 from playgo.katago import EngineError
 from playgo.review_cache import valid_estimate, valid_pick
@@ -89,7 +90,11 @@ def validate_choice(record: SgfGame, req: PracticeReq) -> dict:
 
 
 async def evaluate_choice(
-    record: SgfGame, req: PracticeReq, data: dict, manager: EngineManager
+    record: SgfGame,
+    req: PracticeReq,
+    data: dict,
+    manager: EngineManager,
+    queries: SharedQueries | None = None,
 ) -> dict:
     move = validate_choice(record, req)
     positions = data["positions"]
@@ -107,8 +112,11 @@ async def evaluate_choice(
         ):
             return {"move": move, "estimate": None}
         try:
-            response = await engine.analyze(
+            response = await short_analysis(
+                engine,
                 [*record.moves[: req.n - 1], (move["color"], req.point)],
+                queries=queries,
+                scope=("choice", req.file, req.record_version, req.model, req.backend, req.n),
                 to_move=opponent(move["color"]),
                 size=record.size,
                 komi=record.komi,

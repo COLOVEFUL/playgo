@@ -673,6 +673,8 @@ without affecting a live game.
 **UI languages**: Chinese and English — follows your browser language on first
 visit, switchable anytime from the header toggle (persisted).
 
+For slow AI responses, open **Local diagnostics** under engine management. Trace for 10 minutes, preview the anonymous timings and save JSONL locally. Nothing is uploaded. Only one continuous search runs at a time. Close an unused recommendation stream in another tab if the first result times out.
+
 Local protocol 3 checks the session and analysis messages before updating the board or grades. Close older local builds normally before switching versions.
 
 ## 🤝 Credits

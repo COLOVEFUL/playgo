@@ -638,7 +638,7 @@ def test_inflight_analysis_keeps_original_position_and_does_not_cache(
             await release.wait()
             return Analysis(BLACK, 0.7, 2.0, [0.0] * 81)
 
-        review_env.engine.engine = SimpleNamespace(is_gpu=False)
+        review_env.engine.engine = SimpleNamespace(is_gpu=False, ready=True)
         review_env.engine.ensure_started = AsyncMock(return_value=review_env.engine.engine)
         review_env.engine.analyze = analyze
         endpoint = main.territory if territory else main.hint
@@ -647,7 +647,7 @@ def test_inflight_analysis_keeps_original_position_and_does_not_cache(
         if change == "takeover":
             review_env.sessions.game = GameSession(GameConfig(size=13, komi=0.5))
         elif change == "engine":
-            review_env.engine.engine = SimpleNamespace(is_gpu=False)
+            review_env.engine.engine = SimpleNamespace(is_gpu=False, ready=True)
         else:
             original.play(BLACK, 40)
         release.set()
@@ -785,7 +785,13 @@ def test_practice_estimate_isolated_and_versioned(review_env, tmp_path):
         assert (await main.review.practice(req))["move"]["captured"] == [0]
         assert not calls
         req.point = 15
-        assert (await main.review.practice(req))["estimate"]["score_lead_black"] == 2
+        a, b = await asyncio.gather(
+            main.review.practice(req),
+            main.review.practice(req.model_copy(update={"file": "./" + req.file})),
+        )
+        assert a == b
+        assert len(calls) == 1
+        assert a["estimate"]["score_lead_black"] == 2
         assert calls[-1][0] == [(BLACK, 1), (WHITE, 0), (BLACK, 15)]
         assert calls[-1][1]["max_visits"] == 160
         # 打开的旧题即使遇到同一原谱、模型和预算，也不能沿用新的答案或估值。
@@ -1220,3 +1226,38 @@ def test_job_checks_content_before_publishing_each_position(review_env, tmp_path
         assert not f.with_suffix(".analysis.partial.ndjson").exists()
 
     asyncio.run(run())
+
+
+def test_two_review_tabs_share_only_matching_requests(review_env, tmp_path):
+    async def run():
+        setup_review_engine(review_env)
+        gate = asyncio.Event()
+
+        async def analyze(moves, **kw):
+            await gate.wait()
+            return Analysis(kw["to_move"], 0.34, 0, [0.0] * 81)
+
+        review_env.engine.analyze = AsyncMock(side_effect=analyze)
+        path = tmp_path / "sample.sgf"
+        joined = asyncio.Event()
+        get = review_env.queries.get
+
+        async def observe(*args):
+            if sum(w.owners for w in review_env.queries.active.values()) == 2:
+                joined.set()
+            return await get(*args)
+
+        review_env.queries.get = observe
+        one, two, three = (asyncio.create_task(_quick(path, n)) for n in (1, 1, 2))
+        await joined.wait()
+        assert len(review_env.queries.active) == 2
+        one.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await one
+        gate.set()
+        assert (await two)["move_count"] == 1
+        assert (await three)["move_count"] == 2
+        assert review_env.engine.analyze.await_count == 2
+        assert not review_env.queries.active
+
+    asyncio.run(asyncio.wait_for(run(), 5))

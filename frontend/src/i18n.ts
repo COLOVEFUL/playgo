@@ -108,6 +108,8 @@ const ERR_KEY: Record<string, MsgKey> = {
   "engine.ready_timeout": "err.engine_ready_timeout",
   "engine.exited": "err.engine_exited",
   "engine.not_ready": "err.engine_not_ready",
+  "engine.queue_full":"err.engine_queue_full",
+  "engine.queue_timeout":"err.engine_queue_timeout",
   "engine.analyze_timeout": "err.engine_analyze_timeout",
   "engine.not_installed": "err.engine_not_installed",
   "engine.bad_package": "err.engine_bad_package",

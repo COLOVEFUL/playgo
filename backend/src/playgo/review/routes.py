@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from playgo import contracts as wire
 from playgo import settings
+from playgo.analysis_queue import on_engine
 from playgo.contracts import NDJSON, PracticeReply, ReviewControlReply, ReviewQuickHint
 from playgo.errors import err_detail
 from playgo.hint_response import hint_data
@@ -120,13 +121,18 @@ class ReviewAPI:
             if data is None:
                 hist = list(sgf.moves[:moves])
                 to_move = opponent(hist[-1][0]) if hist else sgf.initial_player
-                ana = await manager.analyze(
-                    hist,
-                    to_move=to_move,
-                    max_visits=visits,
-                    size=sgf.size,
-                    komi=sgf.komi,
-                    initial_stones=sgf.initial_stones,
+                ana = await state.queries.get(
+                    ("quick", id(engine), *key),
+                    lambda: on_engine(
+                        manager,
+                        engine,
+                        hist,
+                        to_move=to_move,
+                        max_visits=visits,
+                        size=sgf.size,
+                        komi=sgf.komi,
+                        initial_stones=sgf.initial_stones,
+                    ),
                 )
                 data = hint_data(ana, to_move, moves) | {"record_version": version}
         except EngineError as e:
@@ -145,14 +151,15 @@ class ReviewAPI:
         sgf, path, version = _load_record(req.file)
         if version != req.record_version or req.n > len(sgf.moves):
             raise HTTPException(409, err_detail("record.stale"))
-        data = state.reviews.active.get(_record_key(path), {}).get("analysis")
+        req = req.model_copy(update={"file": _record_key(path)})
+        data = state.reviews.active.get(req.file, {}).get("analysis")
         if not req.matches(data, sgf.size**2):
             # 重算期间旧完整缓存仍可匹配原题；两者都不符时禁止静默改题。
             data = await asyncio.to_thread(_read_review_analysis, path, sgf)
         if not data or not req.matches(data, sgf.size**2):
             raise HTTPException(409, err_detail("practice.unavailable"))
         if req.line is None:
-            result = await evaluate_choice(sgf, req, data, state.engine)
+            result = await evaluate_choice(sgf, req, data, state.engine, state.queries)
             if _load_record(req.file)[2] != version:
                 raise HTTPException(409, err_detail("record.stale"))
             return result
@@ -175,6 +182,8 @@ class ReviewAPI:
                 initial_player=sgf.initial_player,
                 played_color=color,
                 stamp=RecordStamp(path, version, req.n - 1),
+                queries=state.queries,
+                scope=("practice", req.line, req.model, req.backend, req.visits),
                 pinned=pinned,
                 current=lambda: state.engine.engine is engine,
             ),

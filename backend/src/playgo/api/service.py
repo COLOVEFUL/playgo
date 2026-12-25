@@ -73,3 +73,24 @@ async def exit_app(req: GameAction, request: Request) -> dict:
 async def ws_endpoint(ws: WebSocket) -> None:
     local = current_state()
     await local.events.connect(ws, local.view, local.engine.status)
+
+
+@router.get(
+    "/api/diagnostics", response_model=wire.DiagnosticView, response_model_exclude_unset=True
+)
+async def diagnostics():
+    return current_state().diagnostics.view()
+
+
+@router.post(
+    "/api/diagnostics", response_model=wire.DiagnosticView, response_model_exclude_unset=True
+)
+async def configure_diagnostics(req: wire.DiagnosticRequest):
+    local = current_state().diagnostics
+    local.configure(req.seconds)
+    return local.view()
+
+
+@router.post("/api/diagnostics/render", response_model=wire.Ack)
+async def report_render(req: wire.BrowserSample):
+    return {"ok": current_state().diagnostics.render(req.id, req.accepted, req.paint)}

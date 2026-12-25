@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from playgo import settings
+from playgo.analysis_queue import SharedQueries, short_analysis
 from playgo.contracts import hint_line
 from playgo.errors import RecordError, payload_of
 from playgo.katago import Analysis, EngineError
@@ -66,6 +67,7 @@ class _HintSearch:
                 "recommend_pass": ana.top_is_pass,
                 "pass_winrate_black": ana.pass_winrate_black,
                 "pass_score_lead_black": ana.pass_score_lead_black,
+                **({"trace_id": ana.trace_id} if getattr(ana, "trace_id", None) else {}),
                 "visits": ana.visits,
                 "budget_visits": settings.ENGINE_MAX_VISITS,
                 "ai_visits": ai_visits,
@@ -203,6 +205,8 @@ class HintService:
         komi: float,
         initial_stones: InitialStones,
         is_current: Callable[[], bool],
+        queries: SharedQueries | None = None,
+        position: str | None = None,
     ) -> Analysis | None:
         """只补算上一手落子前的局面。换局或走棋时与当前推荐一同终止。"""
         engine = await start_bound(manager, manager.engine)
@@ -214,8 +218,11 @@ class HintService:
             return None
         # 不经自愈重试，避免辅助查询超时导致当前局面的搜索被重启。
         task = asyncio.create_task(
-            engine.analyze(
+            short_analysis(
+                engine,
                 moves[:-1],
+                queries=queries,
+                scope=("previous", position),
                 to_move=moves[-1][0],
                 max_visits=settings.HINT_VISITS if engine.is_gpu else settings.HINT_VISITS_CPU,
                 size=size,

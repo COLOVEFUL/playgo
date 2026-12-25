@@ -92,6 +92,7 @@ async def _stop_analysis() -> None:
     local.reviews.active.clear()
     local.reviews.recent.clear()
     await local.hints.cancel_all()
+    await local.queries.close()
     await local.engine.shutdown()
 
 

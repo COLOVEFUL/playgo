@@ -1,3 +1,5 @@
+import { createApp } from "vue";
+import Diagnostics from "../ui/Diagnostics.vue";
 /** 主菜单：新对局 / 继续对局 / 棋谱库 / 引擎管理。 */
 
 import { api, command, onWs, order } from "../api";
@@ -324,6 +326,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
           <button class="btn" id="engine-toggle" aria-expanded="${expanded}">${t("menu.manage")}${icon("more")}</button>
         </div>
         <div id="engine-options" ${expanded ? "" : "hidden"}>
+        <button class="btn" id="btn-diagnostics">${t("diag.title")}</button>
         <div class="pkg-cards">${pkgs.map((p) => renderPkgCard(p, busy)).join("")}</div>
         <div class="pkg-card human-card">
           <div class="pkg-head"><b>${t("diff.human_title")}</b>
@@ -334,6 +337,11 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
         </div>
         </div>
       </div>`;
+    panel.querySelector("#btn-diagnostics")!.addEventListener("click",()=>{
+      const host=document.body.appendChild(document.createElement("div"));
+      const dlg=createApp(Diagnostics,{onClose:()=>{dlg.unmount();host.remove()}});
+      dlg.mount(host);
+    });
     const toggle = panel.querySelector<HTMLButtonElement>("#engine-toggle")!;
     toggle.onclick = () => {
       const options = panel.querySelector<HTMLElement>("#engine-options")!;
