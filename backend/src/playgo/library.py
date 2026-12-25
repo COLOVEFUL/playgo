@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from playgo.errors import RecordError
 from playgo.review_cache import read_analysis, review_opening
@@ -95,15 +96,28 @@ def _read_index(path: Path) -> dict:
         data = json.loads(path.read_bytes())
         encoded = data["body"].encode("utf-8")
         if data["format"] == FORMAT and hashlib.sha256(encoded).hexdigest() == data["digest"]:
-            return json.loads(encoded)
+            parsed = json.loads(encoded)
+            return parsed if isinstance(parsed, dict) else {}
     except (OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
         pass
     return {}
 
 
+def _read_views(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    data = _read_index(path)
+    views = data.get("views")
+    if not isinstance(views, dict):
+        # 保存损坏原件，避免下一次游标更新覆盖唯一副本。
+        path.rename(path.with_name(f".record-views-{uuid4().hex}.bad"))
+        return {}
+    return views
+
+
 def _write_index(path: Path, snapshot: dict) -> None:
     body = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
     try:
         tmp.write_text(
             json.dumps(
@@ -125,6 +139,10 @@ class RecordIndex:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
         self.path = self.root / ".record-index.json"
+        self.views_path = self.root / ".record-views.json"
+        self._views_changed = False
+        self._entries_changed = False
+        self.view_error = False
         self.entries: dict[str, dict] = {}
         self.views: dict[str, dict] = {}
         self.rows: list[dict] = []
@@ -140,7 +158,7 @@ class RecordIndex:
 
     @property
     def failed(self) -> bool:
-        return self._scan_failed or self._write_failed
+        return self._scan_failed or self._write_failed or self.view_error
 
     def start(self, *, force: bool = False, verify: bool = False) -> None:
         if self.task and not self.task.done():
@@ -160,8 +178,24 @@ class RecordIndex:
                 self.entries = {
                     k: v for k, v in cached.get("entries", {}).items() if "opening" in v
                 }
-                self.views = {**cached.get("views", {}), **self.views}
+                existing = await asyncio.to_thread(_read_views, self.views_path)
+                legacy = cached.get("views", {})
+                if not isinstance(legacy, dict):
+                    legacy = {}
+                self.views = {
+                    k: v
+                    for k, v in {**legacy, **existing, **self.views}.items()
+                    if isinstance(v, dict)
+                    and type(v.get("cursor")) is int
+                    and v["cursor"] >= 0
+                    and type(v.get("time")) is int
+                    and isinstance(v.get("version"), str)
+                }
                 self.loaded = True
+                if legacy:
+                    # 新文件成功写盘前保留原索引中的用户记录。
+                    self._views_changed = True
+                    self._save()
             while True:
                 verify = self._verify
                 self._again = self._verify = False
@@ -183,7 +217,7 @@ class RecordIndex:
         names = {name for name, _ in files}
         dirty = set(self.entries) != names
         self.entries = {k: v for k, v in self.entries.items() if k in names}
-        self.views = {k: v for k, v in self.views.items() if k in names}
+        # 移动或暂时离线的原谱仍有个人记录，只在显示时核对来源。
         files.sort(
             key=lambda p: max(p[1][0], self.views.get(p[0], {}).get("time", 0)), reverse=True
         )
@@ -211,7 +245,7 @@ class RecordIndex:
                 self._publish()
         if dirty or pending:
             self._publish()
-        if dirty or self._write_failed:
+        if dirty or self._write_failed or self.view_error:
             self._save()
 
     def _publish(self) -> None:
@@ -223,7 +257,7 @@ class RecordIndex:
                 continue
             item = entry["item"]
             view = self.views.get(name, {})
-            if view.get("version") != entry["version"]:
+            if view.get("version") != entry["version"] or view.get("cursor", 0) > item["moves"]:
                 view = {}
             recent = max(entry["sig"][0], view.get("time", 0))
             ordered.append(
@@ -244,15 +278,17 @@ class RecordIndex:
             entry
             and entry["item"]
             and version == entry["version"]
-            and cursor <= entry["item"]["moves"]
+            and 0 <= cursor <= entry["item"]["moves"]
         ):
             self.views[file] = {"version": version, "cursor": cursor, "time": time.time_ns()}
             self._publish()
-            self._save()
+            self._views_changed = True
+            self._save(entries=False)
             return True
         return False
 
-    def _save(self) -> None:
+    def _save(self, *, entries: bool = True) -> None:
+        self._entries_changed |= entries
         self._changed = True
         if self._writer is None or self._writer.done():
             self._writer = asyncio.create_task(self._persist())
@@ -260,14 +296,32 @@ class RecordIndex:
     async def _persist(self) -> None:
         while self._changed:
             self._changed = False
-            snapshot = {"entries": self.entries.copy(), "views": self.views.copy()}
-            try:
-                await asyncio.to_thread(_write_index, self.path, snapshot)
-            except OSError:
-                log.exception("棋谱索引只在内存中可用")
-                self._write_failed = True
-            else:
-                self._write_failed = False
+            if self._views_changed or self.view_error:
+                self._views_changed = False
+                try:
+                    await asyncio.to_thread(
+                        _write_index, self.views_path, {"views": self.views.copy()}
+                    )
+                except OSError:
+                    self.view_error = True
+                    log.exception("续看位置尚未写盘")
+                    continue
+                self.view_error = False
+            if self._entries_changed or self._write_failed:
+                self._entries_changed = False
+                try:
+                    await asyncio.to_thread(
+                        _write_index, self.path, {"entries": self.entries.copy()}
+                    )
+                except OSError:
+                    log.exception("棋谱索引只在内存中可用")
+                    self._write_failed = True
+                else:
+                    self._write_failed = False
+
+    async def flush(self):
+        if self._writer:
+            await asyncio.shield(self._writer)
 
     async def close(self, *, cancel_scan: bool = False) -> None:
         if self.task:

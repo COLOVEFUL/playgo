@@ -77,7 +77,7 @@ function flushCursor(): void {
   void fetch("/api/records/cursor", {
     method: "POST", keepalive: true, headers: { ...versionHeaders, "Content-Type": "application/json" },
     body: JSON.stringify(cursor),
-  }).catch(() => {});
+  }).then(r => { if (!r.ok) toast(t("err.cursor_failed"), true); }).catch(() => toast(t("err.cursor_failed"), true));
 }
 window.addEventListener("pagehide", flushCursor);
 let loading = false;

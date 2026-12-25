@@ -4,7 +4,7 @@
 
 ## 库内文件与导入
 
-棋谱索引见 [library.py](../../backend/src/playgo/library.py)。启动、存谱、导入、分析完成后后台更新。按相对路径、修改时间、大小及文件状态识别增量。前台列表定期检查外部更改，显式刷新按内容摘要核对同名替换。文件读取、重放和磁盘缓存都交给工作线程。进程内按批发布，先给最近的 30 份。索引保存在 `records/.record-index.json`，损坏时重建，原谱是详情与接管的最终依据。
+棋谱索引见 [library.py](../../backend/src/playgo/library.py)。启动、存谱、导入、分析完成后后台更新。按相对路径、修改时间、大小及文件状态识别增量。前台列表定期检查外部更改，显式刷新按内容摘要核对同名替换。文件读取、重放和磁盘缓存都交给工作线程。进程内按批发布，先给最近的 30 份。索引保存在 `records/.record-index.json`，续看位置保存在 `records/.record-views.json`。首次读取会迁移旧索引的 views，独立文件损坏时先隔离原件。索引损坏时重建，原谱是详情与接管的最终依据。
 
 - `GET /api/records?offset=0&limit=30&meta=true` 返回 items、total、scanning、scanned、found、invalid、revision 和 error。省略 meta 返回数组，limit 范围 1–100。加 `refresh=true` 可请求内容复核。
 - `POST /api/records/cursor` 提交 file、record_version 和 moves。只对匹配的版本记录查看时间与位置，页面换谱、离开或停止移动游标时提交。最近位置为同一台服务共用。标签页入口带版本，每次重新读取详情，版本缺失或变化从第 0 手开始，删除源谱后清除无效入口。
@@ -63,3 +63,5 @@
 状态旁的 `#rv-analyze` 直接携带 `force:true`、原谱路径和版本。排队或运行中隐藏并禁用重算，暂停后可重算或继续，失败可直接重试。模型与预算取自当前显示的整谱结果或已收到的实际进度。
 
 在 `backend/` 运行 `uv run pytest tests/test_record_import.py tests/test_sgf.py tests/test_review.py tests/test_hints.py tests/test_variations.py`。浏览器复测建议沿用 420 手、1365／1024／900 px 宽、DPR 2，检查首尾点击、缩放和未完成曲线，并检查白先提子、切谱时迟到的响应。
+
+游标写入只更新续看文件，由独立的异步写入任务合并请求。保存接口等待落盘，失败返回 `record.cursor_failed`。内容摘要不匹配的手数不得用于新谱。索引、游标均有独立内容校验，复盘缓存与数据备份见[交付指南](delivery.md)。

@@ -6,7 +6,10 @@ import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
+from starlette.responses import JSONResponse
+
 from playgo import settings
+from playgo.local_access import trusted
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -32,6 +35,20 @@ class ApplicationScope:
         self.resolve = resolve
 
     async def __call__(self, scope, receive, send):
+        ws = scope["type"] == "websocket"
+        if (ws or scope.get("method") in {"POST", "PUT", "PATCH", "DELETE"}) and not trusted(scope):
+            if ws:
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                code = (
+                    "app.exit_forbidden"
+                    if scope["path"] == "/api/app/exit"
+                    else "app.origin_forbidden"
+                )
+                await JSONResponse({"detail": {"code": code, "args": {}}}, status_code=403)(
+                    scope, receive, send
+                )
+            return
         token = active.set(self.resolve())
         try:
             await self.app(scope, receive, send)

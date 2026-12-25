@@ -184,6 +184,8 @@ export const en: Record<MsgKey, string> = {
   "hint.fallback": "Previous loss vs. before",
   // ── Header / shared ─────────────────────────────────
   "app.mismatch": "The local service is unavailable or belongs to a different build. Save and exit in the original window, then launch the matching version.",
+  "err.origin_forbidden": "Use the local page opened by PlayGo.",
+  "err.cursor_failed": "Unable to save the review position. Check free space and folder permissions.",
   "app.tagline": "Local Go game",
   "app.records_tip": "Game records",
   "app.lang_tip": "中文",

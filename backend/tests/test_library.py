@@ -164,3 +164,76 @@ def test_only_valid_complete_results_count_in_catalog(tmp_path):
         assert index.page(0, 30, jobs)["items"][0]["analysis_status"] == "none"
 
     asyncio.run(run())
+
+
+def test_persist_migrated_views_without_index(tmp_path):
+    async def run():
+        sgf = tmp_path / "a.sgf"
+        sgf.write_bytes(b"(;SZ[9];B[aa])")
+        version = hashlib.sha256(sgf.read_bytes()).hexdigest()
+        view = {"version": version, "cursor": 1, "time": 100}
+        idx = RecordIndex(tmp_path)
+        library._write_index(idx.path, {"views": {"a.sgf": view}})
+        idx.start()
+        await idx.close()
+        assert library._read_index(idx.views_path)["views"]["a.sgf"] == view
+        assert "views" not in library._read_index(idx.path)
+        idx.path.unlink()
+        new = RecordIndex(tmp_path)
+        new.start()
+        await new.close()
+        assert new.rows[0]["cursor"] == 1
+        sgf.write_bytes(b"(;SZ[9];B[bb])")
+        new.start(force=True, verify=True)
+        await new.close()
+        assert new.rows[0]["cursor"] is None
+
+    asyncio.run(run())
+
+
+def test_views_retry_and_preserve_damaged_source(tmp_path):
+    async def run():
+        f = tmp_path / "saved.sgf"
+        f.write_bytes(b"(;SZ[9];B[aa])")
+        idx = RecordIndex(tmp_path)
+        idx.views_path.write_bytes(b"damaged")
+        idx.start()
+        await idx.close()
+        assert next(tmp_path.glob(".record-views-*.bad")).read_bytes() == b"damaged"
+        idx.views_path.mkdir()
+        assert idx.remember(f.name, idx.rows[0]["record_version"], 1)
+        await idx.flush()
+        assert idx.failed
+        idx.views_path.rmdir()
+        idx.start(force=True)
+        await idx.close()
+        assert not idx.failed
+        assert library._read_index(idx.views_path)["views"][f.name]["cursor"] == 1
+
+    asyncio.run(run())
+
+
+def test_temporary_absence_during_other_cursor_update(tmp_path):
+    async def run():
+        path = tmp_path / "a.sgf"
+        raw = b"(;SZ[9];B[aa];W[])"
+        version = hashlib.sha256(raw).hexdigest()
+        path.write_bytes(raw)
+        (tmp_path / "b.sgf").write_bytes(raw)
+        idx = RecordIndex(tmp_path)
+        idx.start()
+        await idx.close()
+        assert idx.remember("a.sgf", version, 2)
+        await idx.flush()
+        path.unlink()
+        idx.start(force=True)
+        await idx.close()
+        assert idx.remember("b.sgf", version, 1)
+        await idx.close()
+        path.write_bytes(raw)
+        idx = RecordIndex(tmp_path)
+        idx.start()
+        await idx.close()
+        assert {r["file"]: r["cursor"] for r in idx.rows} == {"a.sgf": 2, "b.sgf": 1}
+
+    asyncio.run(run())

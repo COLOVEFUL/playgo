@@ -181,6 +181,12 @@ def main():
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--dev", action="store_true")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--backup", action="store_true")
+    operation.add_argument("--check-backup", type=Path)
+    operation.add_argument("--restore", type=Path)
+    parser.add_argument("--target", type=Path)
+    parser.add_argument("--only", nargs="+", choices=["records", "saves", "settings"])
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         raise ValueError("无效端口")
@@ -203,8 +209,35 @@ def main():
     if args.offline:
         os.environ["UV_OFFLINE"] = "1"
     url = f"http://127.0.0.1:{args.port}/"
-    home = Path(os.environ.get("PLAYGO_HOME", Path(os.environ["LOCALAPPDATA"]) / "PlayGo"))
+    # 不同子进程的工作目录不同，统一在启动入口解析一次。
+    home = Path(
+        os.environ.get("PLAYGO_HOME", Path(os.environ["LOCALAPPDATA"]) / "PlayGo")
+    ).resolve()
+    if packaged and home.is_relative_to(ROOT):
+        raise ValueError("PLAYGO_HOME 应放在版本目录外，例如 ../PlayGoData")
+    os.environ["PLAYGO_HOME"] = str(home)
     process = None
+    if args.backup or args.restore or args.check_backup:
+        if args.dev or args.prepare or args.verify:
+            parser.error("备份操作应单独执行")
+        exe = prepare(identity, args.offline, False)
+        action = ["--backup"]
+        if args.check_backup:
+            action = ["--check-backup", str(args.check_backup.absolute())]
+        if args.restore:
+            if not args.target:
+                parser.error("请指定 --target 新数据目录")
+            action = [
+                "--restore",
+                str(args.restore.absolute()),
+                "--target",
+                str(args.target.absolute()),
+            ]
+            if args.only:
+                action += ["--only", *args.only]
+        return subprocess.run(
+            [exe, "-B", "-I", "-m", "playgo.backup", *action], cwd=ROOT / "backend"
+        ).returncode
     with launch_lock(home):
         other = probe(args.port)
         if args.dev and other == SOURCE:
@@ -218,6 +251,10 @@ def main():
             print("复用", url)
         else:
             exe = prepare(identity, args.offline, args.prepare or args.dev, args.dev)
+            if packaged:
+                subprocess.run(
+                    [exe, "-B", "-I", "-m", "playgo.backup", "--upgrade"], cwd=home, check=True
+                )
             if args.prepare:
                 print("准备完成")
                 return 0

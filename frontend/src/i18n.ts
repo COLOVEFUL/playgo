@@ -73,6 +73,8 @@ const ERR_KEY: Record<string, MsgKey> = {
   "app.exit_unavailable": "exit.unavailable",
   "app.exit_forbidden": "exit.forbidden",
   "app.version_mismatch": "app.mismatch",
+  "app.origin_forbidden": "err.origin_forbidden",
+  "record.cursor_failed":"err.cursor_failed",
   "app.exiting": "exit.busy",
   "game.conflict": "err.game_conflict",
   "game.stale": "err.game_stale",

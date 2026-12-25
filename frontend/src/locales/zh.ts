@@ -182,6 +182,8 @@ export const zh = {
   "hint.fallback": "上一手损失对比落子前",
   // ── 顶栏 / 通用 ──────────────────────────────────────
   "app.mismatch": "页面与本机服务版本不一致或服务不可用。请在原页面保存并退出，再从同一版本启动。",
+  "err.origin_forbidden": "请从 PlayGo 自己打开的本机页面操作。",
+  "err.cursor_failed": "无法保存复盘进度，请检查磁盘和目录权限。",
   "app.tagline": "本地围棋对弈",
   "app.records_tip": "棋谱库",
   "app.lang_tip": "English",

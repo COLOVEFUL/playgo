@@ -376,8 +376,22 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 首次启动允许联网准备 Python 3.12 和锁定依赖，源码运行缺少前端产物时也会构建页面。脚本等 [PlayGo 首页](http://127.0.0.1:8900/) 就绪后自动打开浏览器。
 使用期间请保留启动窗口。点击页面右上角「退出程序」并确认，或在启动窗口按 `Ctrl+C` 停止服务。再次双击会打开已有的 PlayGo，不会重启对局。
 发行包首次可运行 `start.bat --prepare`，准备后用 `start.bat --offline`。启动器只复用构建标识与协议一致的服务，版本冲突时先在原窗口保存并退出。源码升级后重新构建页面并执行 `start.bat --prepare`。
-发行包的棋谱、未完局和可选引擎共用 `%LOCALAPPDATA%\PlayGo`，可用 `PLAYGO_HOME` 指定独立目录。源码版仍写入项目的 `records/` 与 `backend/engines/`。升级前退出并备份数据，解压到新目录，保留上个版本。需回退时先退出再启动原目录，不并行打开同一数据根。
+发行包的棋谱、未完局和可选引擎共用 `%LOCALAPPDATA%\PlayGo`，可用 `PLAYGO_HOME` 指定独立目录。源码版仍写入项目的 `records/` 与 `backend/engines/`。升级前退出并备份数据，解压到新目录，保留上个版本。需回退时先退出再启动原目录，不并行打开同一数据根。 相对 `PLAYGO_HOME` 从启动脚本目录解析。跨版本共用数据建议选择版本目录外的绝对路径。
 如果浏览器没有自动打开，可点击上面的链接。启动失败时窗口会保留报错信息。
+
+### 本地备份与恢复
+
+同一个棋谱目录一次只允许一个服务写入。退出 PlayGo 后，在程序目录使用下面的命令。发行版切换构建时会先备份已有数据。备份默认存入 `%LOCALAPPDATA%\PlayGo\backups` 或 `PLAYGO_HOME` 下的 `backups`。
+
+```bat
+start.bat --backup
+start.bat --check-backup "D:\备份\20261225-120000-abcd1234"
+start.bat --restore "D:\备份\20261225-120000-abcd1234" --target "D:\恢复副本" --only records saves
+```
+
+用第一条命令输出的实际备份路径替换示例。恢复只写入尚不存在的新目录。省略 `--only` 恢复全部，`records` 包括 SGF 与续看位置，`saves` 包括未完局、试下和待保存终局，`settings` 是引擎选择。浏览器本地偏好、模型和计算缓存不在备份内。检查副本后可将发行版 `PLAYGO_HOME` 指向新目录。保留旧目录以便回退。
+
+网页写操作和 WS 必须来自同一本机地址，外部网页或缺失 Origin 的写入会被拒绝。
 
 ### 手动分步
 

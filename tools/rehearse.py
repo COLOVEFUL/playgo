@@ -123,8 +123,11 @@ def exercise(root, cold):
         env["UV_CACHE_DIR"] = str(root / "空缓存")
     for package in (first, second):
         execute(package, port, env, "--prepare")
+    # 两个包所在目录不同，使用同一绝对根及等价的相对写法。
+    relative = {**env, "PLAYGO_HOME": os.path.relpath(home, first)}
     print("准备完成，后续按离线模式运行", flush=True)
-    with service(first, port, env) as call:
+    with service(first, port, relative) as call:
+        execute(first, port, relative, "--offline", "--backup", success=False)
         assert "复用" in execute(first, port, env, "--offline")
         assert "占用" in execute(second, port, env, "--offline", success=False)
         try:
@@ -164,9 +167,30 @@ def exercise(root, cold):
     records = home / "records"
     snapshot = root / "备份"
     shutil.copytree(records, snapshot)
+    execute(first, port, relative, "--offline", "--backup")
+    archive = next((home / "backups").glob("*/manifest.json")).parent
+    assert (archive / "records" / file).read_bytes() == (records / file).read_bytes()
+    verify(first)
+    execute(first, port, relative, "--offline", "--check-backup", str(archive))
+    restored = root / "选择恢复"
+    execute(
+        first,
+        port,
+        env,
+        "--offline",
+        "--restore",
+        str(archive),
+        "--target",
+        str(restored),
+        "--only",
+        "records",
+    )
+    assert (restored / "records" / file).read_bytes() == (records / file).read_bytes()
+    assert not (restored / "records/.unfinished.json").exists()
     optional = home / "engines/downloaded/test-optional.txt"
     optional.write_text("keep", "utf-8")
     with service(second, port, env) as call:
+        assert len(list((home / "backups").glob("*/manifest.json"))) >= 2
         info = call()["session"]
         assert info["paused"]["id"] == saved and info["trials"][0]["id"] == trial
         call("game/restore", {"revision": info["revision"]})

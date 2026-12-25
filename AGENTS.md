@@ -7,6 +7,7 @@
 - **重启前先检查并保护未完棋局。** 每个服务最多一盘活动棋，返回菜单不会停表或暂停 AI。`dev.bat` 先校验 Node，再请求同协议源码服务保存退出并重建前端。端口冲突或存盘失败时停止调试启动。
 - 测试开局、接管、终局、恢复或大棋谱库时，**用独立实例和临时棋谱目录**。确认前端连到测试端口，避免写入用户的 `records/`。
 - `start.bat` 只复用同一构建、协议的服务。发行包数据在 `%LOCALAPPDATA%\PlayGo`，开发环境仍用仓库目录。后端改动需重启，静态页面改动需重新构建。用 `python -m playgo` 绑定本机退出操作。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
+- `local_access.py` 对服务整个生命周期持有棋谱根排他锁，写操作和 WS 要求本机同源。备份前退出，`start.bat --backup` 和 `--restore` 仅恢复至新目录，详见[交付指南](docs/engineering/delivery.md)。续看进度在 `.record-views.json`，不按索引清理。
 - 引擎程序、模型、`choice.json` 和 `KataGoData/` 不入库。`package.bat` 在 `dist-app/` 新建独立版本，按白名单打包 CPU 轻量引擎、模型及许可。
 
 ## OpenSpec 与交付

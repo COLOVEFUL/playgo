@@ -43,6 +43,7 @@ from playgo.hint_response import hint_data
 from playgo.hints import HintService
 from playgo.katago import Analysis, EngineError, EngineManager, package_installed
 from playgo.library import RecordIndex
+from playgo.local_access import exclusive
 from playgo.record_import import EXTENSIONS, import_text
 from playgo.records.identity import RecordStamp
 from playgo.records.source import _load_record, _read_review_analysis, _record_key
@@ -78,11 +79,12 @@ async def _require_running(conn: HTTPConnection) -> None:
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
-    await startup()
-    try:
-        yield
-    finally:
-        await shutdown()
+    with exclusive(runtime.records_dir()):
+        await startup()
+        try:
+            yield
+        finally:
+            await shutdown()
 
 
 router = APIRouter()
@@ -944,7 +946,12 @@ async def remember_cursor(req: CursorReq) -> dict:
         library.start(force=True)
         if library.task:
             await asyncio.shield(library.task)
-    return {"ok": library.remember(req.file, req.record_version, req.moves)}
+    saved = library.remember(req.file, req.record_version, req.moves)
+    if saved:
+        await library.flush()
+        if library.view_error:
+            raise HTTPException(503, err_detail("record.cursor_failed"))
+    return {"ok": saved}
 
 
 @router.post("/api/records/import")

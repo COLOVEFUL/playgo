@@ -533,9 +533,23 @@ confirm, or press `Ctrl+C` in the terminal to stop the server.
 Double-click again to reopen the running game without restarting it.
 Run `start.bat --prepare` once online and `start.bat --offline` for offline use. Only a matching service build and protocol may be reused. Save and exit the existing session first if there is a conflict. After a source upgrade, rebuild the frontend and rerun preparation.
 
-Packaged versions share records, recovery data and optional engines under `%LOCALAPPDATA%\PlayGo` or a dedicated `PLAYGO_HOME`. Source checkouts use `records/` and `backend/engines/`. Exit and back up the data before upgrading to a separate directory. To roll back, exit and launch the previous prepared folder. Run only one service per data directory.
+Packaged versions share records, recovery data and optional engines under `%LOCALAPPDATA%\PlayGo` or a dedicated `PLAYGO_HOME`. Source checkouts use `records/` and `backend/engines/`. Exit and back up the data before upgrading to a separate directory. To roll back, exit and launch the previous prepared folder. Run only one service per data directory. Relative `PLAYGO_HOME` paths resolve from the launcher directory. Use an absolute directory outside the version folder to share data across releases.
 If the browser does not open, use the link above. If startup fails, the terminal
 stays open so you can read the error.
+
+### Local backup and recovery
+
+Each records folder supports one active writer. Exit PlayGo before running these commands. Packaged builds back up existing data before switching builds. Backups are kept under `%LOCALAPPDATA%\PlayGo\backups` or the `backups` folder in `PLAYGO_HOME`.
+
+```bat
+start.bat --backup
+start.bat --check-backup "D:\backup\20261225-120000-abcd1234"
+start.bat --restore "D:\backup\20261225-120000-abcd1234" --target "D:\restored" --only records saves
+```
+
+Use the path printed by the first command. The target must be a new directory. Omit `--only` for all data. Choose `records` for SGFs and review cursors, `saves` for unfinished games, trials and pending results, or `settings` for engine choice. Browser preferences, model binaries and analysis caches are excluded. Check the copy, then set `PLAYGO_HOME` to the new folder for a packaged build. Retain the original for rollback.
+
+Browser writes and WebSocket connections must match the loopback origin. Requests without an Origin header are rejected for these operations.
 
 ### Manual, step by step
 

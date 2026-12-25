@@ -14,7 +14,8 @@
 复盘练习的分析依据失效 practice.unavailable。
 复盘新结果未通过校验 review.invalid_result。
 下载长度、SHA-256 或解压内容异常返回 download.integrity，拒绝启用该文件。
-构建或协议不匹配 app.version_mismatch。
+构建或协议不匹配 app.version_mismatch。写操作来源不受信任 app.origin_forbidden。
+游标保存失败 record.cursor_failed。
 非本机同源退出报 app.exit_forbidden，外部托管报 app.exit_unavailable，退出中报 app.exiting。
 """
 

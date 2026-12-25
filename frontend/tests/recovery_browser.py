@@ -1680,6 +1680,7 @@ def trial_source(ctx, url, folder):
 
     result = ctx.request.post(
         url + "/api/session/takeover",
+        headers={"Origin":url},
         data={
             "revision": state()["session"]["revision"],
             "file": record.name,

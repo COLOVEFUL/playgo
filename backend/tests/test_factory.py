@@ -65,7 +65,12 @@ async def call(app, path="state", body=None, status=200):
         "scheme": "http",
         "method": "POST" if body is not None else "GET",
         "path": "/api/" + path,
-        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 55555),
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"host", b"127.0.0.1:9999"),
+            (b"origin", b"http://127.0.0.1:9999"),
+        ],
         "query_string": b"",
     }
     send = AsyncMock()
