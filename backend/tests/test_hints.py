@@ -605,7 +605,9 @@ def test_engine_query_progress_cap_and_terminate(cancel, monkeypatch):
                 response = {
                     "id": query["id"],
                     "isDuringSearch": True,
-                    "rootInfo": {"visits": 4},
+                    "rootInfo": {"visits": 4, "currentPlayer": "W", "winrate": 0.5, "scoreLead": 0},
+                    "turnNumber": 0,
+                    "ownership": [0.0] * 361,
                 }
                 engine._handle_stdout_line(json.dumps(response))
 
@@ -668,5 +670,22 @@ def test_cancelled_start_waiter_does_not_orphan_engine(monkeypatch):
         assert engine.ready
         assert mgr.engine is engine
         assert mgr._starting is None
+
+    asyncio.run(scenario())
+
+
+def test_engine_replacement_signals_every_subscriber():
+    async def scenario():
+        engine = FakeEngine()
+        engine.behavior = "hang"
+        service, mgr = HintService(), manager(engine)
+        streams = [stream(service, mgr) for _ in range(2)]
+        for it in streams:
+            await anext(it)
+        mgr.engine = FakeEngine()
+        await service.cancel_stale()
+        for it in streams:
+            assert (await collect(it)) == [{"error": {"code": "engine.exited", "args": {}}}]
+        assert not service.cache
 
     asyncio.run(scenario())

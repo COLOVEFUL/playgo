@@ -296,6 +296,9 @@
 用当前 `revision` 调用 `POST /api/game/suspend`、`/api/game/restore` 或 `/api/game/retry-save`。
 `POST /api/app/exit` 仅接受本机同源 JSON 请求，携带确认时的 `revision`。收到 `exiting` 事件的页面会停止自动重连。
 认输和确认点目也必须提供当前 `revision`。接管需同时传入棋谱详情中的 `record_version` 和有效手数。
+
+同名棋谱被替换后，请重新打开再查看 AI 推荐与变化图。过期报告不会更新新局面。
+
 `session.finishing` 表示终局存档待处理，服务优先处理 `records/.pending-result`。
 页面开局与接管使用强制携带版本的 `POST /api/session/new`、`POST /api/session/takeover`，旧服务无法执行这两个请求。
 新开局、接管和恢复遇到冲突返回 409，确认需携带原版本及明确处理方式。详见[恢复与并发](docs/engineering/game-state.md#恢复与并发)。
@@ -312,7 +315,7 @@ N 为目标前缀手数。请求必传棋谱详情的版本，响应附实际版
 
 REST：`GET /api/state` · `POST /api/game/new|move|pass|resign|undo|dead-stones|confirm-score` ·
 `GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/records/cursor` · `POST /api/review/analyze` · `POST /api/review/practice` ·
-`GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves`（NDJSON）· `POST /api/hint/variation`（NDJSON）· `POST /api/review/takeover` ·
+`GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves&record_version`（NDJSON）· `POST /api/hint/variation`（NDJSON）· `POST /api/review/takeover` ·
 `GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select` · `POST /api/app/exit`
 
 WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、

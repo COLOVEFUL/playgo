@@ -1,8 +1,10 @@
 """KataGo 封装的纯逻辑测试（不启动真实引擎）。"""
 
 import asyncio
+import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -126,10 +128,62 @@ def test_review_rejects_malformed_raw_response_before_normalizing(case):
 
 def test_normalize_handles_missing_fields():
     eng = KataGoEngine(Path("x"), Path("y"), "eigen")
-    ana = eng._normalize({}, to_move=WHITE, size=19)
-    assert ana.winrate_black == 0.5
-    assert ana.score_lead_black == 0.0
-    assert len(ana.ownership) == 361
-    assert ana.best_moves == []
-    assert ana.pass_winrate_black is None
-    assert ana.pass_score_lead_black is None
+    with pytest.raises(EngineError) as err:
+        eng._normalize({}, to_move=WHITE, size=19)
+    assert err.value.code == "review.invalid_result"
+
+
+@pytest.mark.parametrize("during", [True, False])
+@pytest.mark.parametrize("fault", ["missing", "turn", "color", "estimate", "ownership"])
+def test_invalid_wire_response_isolated(monkeypatch, during, fault):
+    async def scenario():
+        eng = KataGoEngine(Path("x"), Path("y"), "eigen")
+        eng.ready = True
+        queries = []
+
+        def write(raw):
+            q = json.loads(raw)
+            if not q.get("action"):
+                queries.append(q["id"])
+
+        proc = SimpleNamespace(
+            returncode=None, stdin=SimpleNamespace(write=write, drain=AsyncMock())
+        )
+        monkeypatch.setattr(eng, "proc", proc)
+        reports = []
+        tasks = [
+            asyncio.create_task(
+                eng.analyze(
+                    [(1, 0)], to_move=WHITE, size=9, max_visits=80, on_update=reports.append
+                )
+            )
+            for _ in range(2)
+        ]
+        await asyncio.sleep(0)
+        valid = {
+            "turnNumber": 1,
+            "rootInfo": {"currentPlayer": "W", "visits": 7, "winrate": 0.65, "scoreLead": 1.2},
+            "ownership": [0.0] * 81,
+        }
+        frame = {**valid, "id": queries[0], "isDuringSearch": during}
+        if fault == "missing":
+            frame["rootInfo"] = {"visits": 3, "currentPlayer": "W"}
+        if fault == "color":
+            frame["rootInfo"] = dict(valid["rootInfo"], currentPlayer="B")
+        if fault == "turn":
+            frame["turnNumber"] = 0
+        if fault == "estimate":
+            frame["rootInfo"] = dict(valid["rootInfo"], winrate=1.2)
+        if fault == "ownership":
+            frame["ownership"] = [0.0]
+        eng._handle_stdout_line(json.dumps(frame))
+        for rid in queries:
+            eng._handle_stdout_line(json.dumps(dict(valid, id=rid)))
+        with pytest.raises(EngineError) as error:
+            await tasks[0]
+        assert error.value.code == "review.invalid_result"
+        assert not reports
+        assert (await tasks[1]).winrate_black == 0.65
+        assert not eng._pending
+
+    asyncio.run(scenario())

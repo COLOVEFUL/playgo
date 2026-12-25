@@ -77,7 +77,8 @@ def test_capture_undo_score_save_and_takeover(app_state, size, corner, sgf):
         assert exc.value.detail == {"code": "move.out_of_bounds", "args": {"point": last + 1}}
         await main.play_move(main.MoveReq(point=size))
         await main.play_move(main.MoveReq(point=last))
-        app_state.engine.ensure_started = AsyncMock(return_value=Mock(is_gpu=False))
+        app_state.engine.engine = Mock(is_gpu=False)
+        app_state.engine.ensure_started = AsyncMock(return_value=app_state.engine.engine)
         ownership = [0.0] * size**2
         ownership[last] = 0.8
         analyze = AsyncMock(return_value=Analysis(BLACK, 0.7, 1.5, ownership))
@@ -123,7 +124,8 @@ def test_capture_undo_score_save_and_takeover(app_state, size, corner, sgf):
 def test_ai_first_move_and_new_board_clear_cached_positions(app_state, size):
     async def run():
         last = size**2 - 1
-        app_state.engine.ensure_started = AsyncMock(return_value=Mock(is_gpu=True))
+        app_state.engine.engine = Mock(is_gpu=True)
+        app_state.engine.ensure_started = AsyncMock(return_value=app_state.engine.engine)
         app_state.engine.analyze = AsyncMock(
             side_effect=[Analysis(BLACK, 0.5, 0, [0.0] * n**2) for n in (19, size)]
         )

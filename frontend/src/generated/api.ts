@@ -464,7 +464,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Review Hint */
+        /**
+         * Review Hint
+         * @description 原谱前缀的单次补算。文件版本取自打开详情时读取的原始字节。
+         */
         get: operations["review_hint_api_review_hint_get"];
         put?: never;
         post?: never;
@@ -750,6 +753,8 @@ export interface components {
             /** Moves */
             moves: components["schemas"]["MoveInfo"][];
             names: components["schemas"]["Names"];
+            /** Position Id */
+            position_id: string;
             result: components["schemas"]["Result"] | null;
             review_source: components["schemas"]["Source"] | null;
             /** Saved File */
@@ -777,6 +782,8 @@ export interface components {
             ai_visits: number;
             /** Budget Visits */
             budget_visits: number;
+            /** Engine Id */
+            engine_id?: string | null;
             /** Move Count */
             move_count: number;
             /** Moves */
@@ -789,6 +796,8 @@ export interface components {
             pass_winrate_black: number | null;
             /** Recommend Pass */
             recommend_pass: boolean;
+            /** Record Version */
+            record_version?: string | null;
             /**
              * Retained
              * @default false
@@ -1334,8 +1343,12 @@ export interface components {
         VariationFrame: {
             /** Done */
             done: boolean;
+            /** Move Count */
+            move_count?: number | null;
             /** Moves */
             moves: components["schemas"]["LineMove"][];
+            /** Record Version */
+            record_version?: string | null;
         };
         VariationLine: components["schemas"]["VariationFrame"] | components["schemas"]["Failure"];
         /** VariationReq */
@@ -1357,8 +1370,12 @@ export interface components {
              * @default false
              */
             played?: boolean;
+            /** Position Id */
+            position_id?: string | null;
             /** Pv */
             pv: (number | null)[];
+            /** Record Version */
+            record_version?: string | null;
         };
     };
     responses: never;
@@ -1591,6 +1608,7 @@ export interface operations {
     hint_api_game_hint_get: {
         parameters: {
             query?: {
+                position_id?: string | null;
                 previous?: boolean;
             };
             header?: never;
@@ -1623,7 +1641,9 @@ export interface operations {
     };
     hint_stream_api_game_hint_stream_get: {
         parameters: {
-            query?: never;
+            query?: {
+                position_id?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1637,6 +1657,15 @@ export interface operations {
                 };
                 content: {
                     "application/x-ndjson": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1958,7 +1987,9 @@ export interface operations {
     };
     territory_api_game_territory_get: {
         parameters: {
-            query?: never;
+            query?: {
+                position_id?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1974,6 +2005,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2256,6 +2296,7 @@ export interface operations {
             query: {
                 file: string;
                 moves: number;
+                record_version: string;
             };
             header?: never;
             path?: never;

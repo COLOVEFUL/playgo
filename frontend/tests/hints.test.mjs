@@ -162,7 +162,7 @@ function report(n, color, root, point = 0) {
   return {
     move_count: n, to_play: color, winrate_black: root, visits: 80, thinking: false,
     score_lead_black: 2, recommend_pass: false,
-    moves: [{ order: 0, point, winrate_black: root + 0.01, score_lead_black: 2.5 }],
+    moves: [{ order: 0, point, winrate_black: Math.min(1, root + 0.01), score_lead_black: 2.5 }],
   };
 }
 
@@ -415,13 +415,13 @@ test("复盘仅请求落子前的前缀，导航后丢弃迟到的补算结果",
   const paths = [];
   mockFetch(t, async path => {
     paths.push(path);
-    if (path.includes("/stream")) return response(report(1, 1, 0.6));
+    if (path.includes("/stream")) return response({...report(1, 1, 0.6),record_version: record.record_version});
     controller.abort();
     return response({ ...report(0, 2, 0.55), record_version: "demo-v1" });
   });
   await streamPositionHints(record, 1, controller.signal, h => updates.push(h));
   assert.deepEqual(paths, [
-    "/api/review/hint/stream?file=demo.sgf&moves=1", "/api/review/hint?file=demo.sgf&moves=0&record_version=demo-v1",
+    "/api/review/hint/stream?file=demo.sgf&moves=1&record_version=demo-v1", "/api/review/hint?file=demo.sgf&moves=0&record_version=demo-v1",
   ]);
   assert.equal(updates.length, 1);
   assert.deepEqual(updates[0].previous, { color: 2, point: 0, before: "pending" });
@@ -435,7 +435,7 @@ test("白先停着只补一次，换版本和重连不沿用被拒绝的估值",
   mockFetch(t, async path => {
     paths.push(path);
     if (path.includes("/stream")) {
-      const hint = report(1, 1, .45);
+      const hint = {...report(1, 1, .45), record_version: record.record_version};
       return new Response([hint, hint].map(h => JSON.stringify(h) + "\n").join(""));
     }
     return response({ ...report(0, 2, .55), record_version: version, recommend_pass: true,
@@ -469,7 +469,7 @@ test("上一手补算在页面拒收后不写历史，试下也不能继承", as
   const paths = [];
   mockFetch(t, async path => {
     paths.push(path);
-    if (path.includes("/stream")) return response(report(1, 2, .4));
+    if (path.includes("/stream")) return response({...report(1, 2, .4),record_version: record.record_version});
     if (path.includes("/game/")) return response(report(0, 1, .6));
     return response({ ...report(0, 1, .71), record_version: "V" });
   });
@@ -489,7 +489,7 @@ test("从白先复盘点击一选试下，上一手沿用点击前的推荐", as
   const paths = [];
   mockFetch(t, async path => {
     paths.push(path);
-    return response(path.includes("review") ? report(0, 2, 0.52) : report(1, 1, 0.48));
+    return response(path.includes("review") ? {...report(0, 2, 0.52),record_version:record.record_version} : report(1, 1, 0.48));
   });
   const { signal } = new AbortController();
   await streamPositionHints(record, 0, signal, () => {});
@@ -514,7 +514,7 @@ for (const phase of ["首报前", "补算中"]) {
     mockFetch(t, async path => {
       if (path.includes("/stream")) {
         if (first && phase === "首报前") current = full;
-        return response(report(1, 2, .50));
+        return response({...report(1, 2, .50),record_version:record.record_version});
       }
       calls++;
       if (first) current = full;
@@ -545,16 +545,16 @@ for (const phase of ["首报前", "补算中"]) {
 
 test("整谱已有完整一选时直接复用，不额外发起低预算快搜", async (t) => {
   const before = { n: 0, ...estimate(0.9999, 22), best: { point: null, ...estimate(0.9999, 25) } };
-  const record = { file: "cached.sgf", size: 9, komi: 0.5, moves: [{ color: 1, point: 0 }],
+  const record = { file: "cached.sgf", record_version:"cache", size: 9, komi: 0.5, moves: [{ color: 1, point: 0 }],
     analysis: { positions: [before] } };
   const paths = [];
   mockFetch(t, async path => {
     paths.push(path);
-    return response({ ...report(1, 2, 0.9999), score_lead_black: 19 });
+    return response({ ...report(1, 2, 0.9999), record_version:"cache",score_lead_black: 19 });
   });
   const updates = [];
   await streamPositionHints(record, 1, new AbortController().signal, h => updates.push(h));
-  assert.deepEqual(paths, ["/api/review/hint/stream?file=cached.sgf&moves=1"]);
+  assert.deepEqual(paths, ["/api/review/hint/stream?file=cached.sgf&moves=1&record_version=cache"]);
   const current = updates[0];
   assert.equal(current.previous.before, before);
   assert.equal(assessMove(before, current, 0, 1).grade, "bad");
@@ -590,3 +590,50 @@ test("原绿只迁移一次，保留自定义盘材和棋子，其他偏好不�
   }
   assert.deepEqual(saved, [mapped]);
 });
+
+test("原谱推荐拒绝错版本、缺版本、错手数和错色报告", async t => {
+  const record = {file:"同名.sgf",record_version:"live",size:9,komi:6.5,moves:[]};
+  let data;
+  mockFetch(t, async () => response(data));
+  for(const patch of [{record_version:undefined},{record_version:"wrong"},{move_count:1},{to_play:2}]){
+    data = {...report(0,1,.71),record_version:"live",...patch};
+    await assert.rejects(streamPositionHints(record,0,new AbortController().signal,
+      ()=>assert.fail("过期报告")),{code:"record.stale"});
+  }
+});
+
+test("实际引擎回落即使漏收 WS 也不沿用旧深报告",async t=>{
+  const source={id:"engine-swap",size:9,komi:7.5,moves:[],to_play:1};
+  let frame={...report(0,1,.77),engine_id:"gpu",visits:900,ownership:[.5]};
+  mockFetch(t,async()=>response(frame));
+  const updates=[];
+  const run=()=>streamPositionHints(source,0,new AbortController().signal,h=>updates.push(h));
+  await run();
+  frame={...report(0,1,.2),engine_id:"cpu",visits:80,ownership:[-.5]};
+  await run();
+  assert.equal(updates[1].visits,80);
+  assert.equal(updates[1].winrate_black,.2);
+  assert.equal(updates[1].ownership[0],-.5);
+  assert.ok(!updates[1].retained);
+});
+
+for (const reason of ["record.stale","engine.exited","mixed"]) {
+  test("流失效时取消上一手，迟到结果不回写 " + reason, async t => {
+    const record={file:reason+".sgf",record_version:"one",size:9,komi:6.5,moves:[{color:1,point:30}]};
+    const frame={...report(1,2,.55),record_version:"one",engine_id:"E1",thinking:true};
+    const last=reason==="mixed"?{...frame,engine_id:"E2"}:{error:{code:reason,args:{}}};
+    let resolve, priorSignal;
+    mockFetch(t,async (url,init)=>{
+      if (url.includes("/stream")) return new Response([frame,last].map(d=>JSON.stringify(d)+"\n").join(""));
+      priorSignal=init.signal;
+      return new Promise(done=>{resolve=done;});
+    });
+    const updates=[];
+    await assert.rejects(streamPositionHints(record,1,new AbortController().signal,h=>updates.push(h)),
+      {code:reason==="mixed"?"engine.exited":reason});
+    assert.ok(priorSignal.aborted);
+    resolve(response({...report(0,1,.85),record_version:"one"}));
+    await new Promise(done=>setImmediate(done));
+    assert.equal(updates.length,1);
+  });
+}

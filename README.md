@@ -437,6 +437,8 @@ pending result in `records/.pending-result`. The UI posts new games and takeover
 cannot execute these requests. See the
 [recovery protocol](docs/engineering/game-state.md#恢复与并发).
 
+Reopen a replaced game record to start a fresh recommendation stream or variation. Outdated reports cannot update the new position.
+
 `GET /api/state` advertises `board_sizes`. Send an integer `size` of 9, 13 or 19
 to `POST /api/game/new`. Omitting it defaults to 19. Game snapshots, record lists
 and record details all include `size`.
@@ -453,7 +455,7 @@ the pick's coordinates, win rate and lead. A pass has a `null` point.
 
 REST: `GET /api/state` · `POST /api/game/new|move|pass|resign|undo|dead-stones|confirm-score` ·
 `GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/records/cursor` · `POST /api/review/analyze` · `POST /api/review/practice` ·
-`GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves` (NDJSON) · `POST /api/hint/variation` (NDJSON) · `POST /api/review/takeover` ·
+`GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves&record_version` (NDJSON) · `POST /api/hint/variation` (NDJSON) · `POST /api/review/takeover` ·
 `GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select` · `POST /api/app/exit`
 
 WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,

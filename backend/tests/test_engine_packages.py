@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from playgo import downloader, katago, settings
+from playgo import downloader, katago, main, settings
 from playgo.errors import DownloadError
 from playgo.katago import EngineError, EngineManager
 
@@ -376,3 +376,32 @@ def test_verified_download_only_publishes_complete_engine(fake_dirs, monkeypatch
         assert item["marker"].read_bytes() == b"new"
         assert events[-1]["phase"] == "done"
     assert not list(fake_dirs["downloaded"].glob("*.part"))
+
+
+def test_automatic_engine_replacement_notifies_clients(fake_dirs, monkeypatch):
+    async def start(engine):
+        engine.ready = True
+
+    async def run():
+        _install("cpu")
+        _install("gpu")
+        mgr = EngineManager()
+        mgr.selected_id = "gpu"
+        app = main.AppState(engine=mgr)
+        app.broadcast = AsyncMock()
+        first = await mgr.ensure_started()
+        first.analyze = AsyncMock(side_effect=EngineError(code="engine.analyze_timeout"))
+        monkeypatch.setattr(katago, "_default_choice", lambda: "cpu")
+        second = katago.Analysis(1, 0.2, 0, [-0.5] * 81)
+        monkeypatch.setattr(katago.KataGoEngine, "analyze", AsyncMock(return_value=second))
+        app.hints.cache[(first,)] = {"visits": 900}
+        assert await mgr.analyze([], to_move=1, size=9, max_visits=80) is second
+        assert not app.hints.cache
+        app.broadcast.assert_awaited_once()
+        msg = app.broadcast.await_args.args[0]
+        assert msg["type"] == "engine_restarted"
+        assert msg["engine"]["engine"]["backend"] == "eigen"
+        assert msg["engine"]["engine"]["engine_id"] != first.instance_id
+
+    monkeypatch.setattr(katago.KataGoEngine, "start", start)
+    asyncio.run(run())

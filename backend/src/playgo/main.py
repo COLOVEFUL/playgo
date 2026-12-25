@@ -44,6 +44,7 @@ from playgo.hints import HintService
 from playgo.katago import Analysis, EngineError, EngineManager, package_installed
 from playgo.library import RecordIndex
 from playgo.record_import import EXTENSIONS, import_text
+from playgo.records.identity import RecordStamp
 from playgo.records.source import _load_record, _read_review_analysis, _record_key
 from playgo.recovery import Checkpoint, RecoveryStore
 from playgo.review.jobs import ReviewJobs
@@ -87,6 +88,12 @@ async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 router = APIRouter()
 
 
+def _required_analysis(value: Analysis | None) -> Analysis:
+    if value is None:
+        raise EngineError(code="engine.exited")
+    return value
+
+
 class AppState:
     def __init__(
         self,
@@ -111,6 +118,8 @@ class AppState:
         self.saved_file: str | None = None
         self.engine = engine if engine is not None else EngineManager()
         self.hints = HintService()
+        if isinstance(self.engine, EngineManager):
+            self.engine.on_change = self.engine_changed
         self.downloads = DownloadManager()
         self.clients: set[WebSocket] = set()
         self.request_exit: Callable[[], None] | None = None
@@ -119,11 +128,20 @@ class AppState:
         self.ticker: asyncio.Task | None = None
         self._ai_task: asyncio.Task | None = None
         # 缓存键为完整着法序列（悔棋重下同手数也会失效），值为分析结果
-        self._hint_cache: tuple[tuple[tuple[int, int | None], ...], Analysis] | None = None
-        self._terr_cache: tuple[tuple[tuple[int, int | None], ...], Analysis] | None = None
+        self._hint_cache: tuple[tuple, Analysis] | None = None
+        self._terr_cache: tuple[tuple, Analysis] | None = None
         self.quick_cache = ReviewQuickCache()
         self.reviews = ReviewJobs(self)
         self.library: RecordIndex | None = None
+
+    async def engine_changed(self):
+        """自动重试、切换和安装共享同一条失效通知，不中止引发重试的实战应答。"""
+        self._hint_cache = None
+        self._terr_cache = None
+        self.quick_cache.clear()
+        self.hints.cache.clear()
+        await self.hints.cancel_stale()
+        await self.broadcast({"type": "engine_restarted", "engine": self.engine.status()})
 
     def refresh_records(self) -> None:
         if self.library:
@@ -347,7 +365,7 @@ class AppState:
             ana = await self.analyze_current(visits=None, territory=True)
             if not current():
                 return  # 判定期间玩家已"继续对弈"，不拉回点目
-            assert ana is not None
+            ana = _required_analysis(ana)
             dead: set[int] = set()
             for p, occ in enumerate(g.board.grid):
                 if occ == EMPTY:
@@ -371,9 +389,13 @@ class AppState:
         g = self.game
         if not g:
             return None
+        position = g.position_id()
         sig = tuple((m.color, m.point) for m in g.moves)
         to_move = g.to_play
+        pinned = self.engine.engine
         engine = await self.engine.ensure_started()
+        if pinned is not None and engine is not pinned:
+            return None
         gpu = engine.is_gpu
         if territory:
             v = visits or (settings.TERRITORY_VISITS if gpu else settings.TERRITORY_VISITS_CPU)
@@ -381,7 +403,14 @@ class AppState:
         else:
             v = visits or (settings.HINT_VISITS if gpu else settings.HINT_VISITS_CPU)
             cache = self._hint_cache
-        if self.game is g and cache and cache[0] == sig:
+        key = (engine, position, v, territory)
+
+        def current() -> bool:
+            return self.game is g and g.position_id() == position and self.engine.engine is engine
+
+        if not current():
+            return None
+        if cache and cache[0] == key:
             return cache[1]
         moves = list(sig)
         ana = await self.engine.analyze(
@@ -393,12 +422,12 @@ class AppState:
             initial_stones=g.cfg.initial_stones,
         )
         # 接管/悔棋期间完成的旧查询不能污染新对局（尺寸、贴目可能不同）。
-        if self.game is not g or sig != tuple((m.color, m.point) for m in g.moves):
-            return ana
+        if not current():
+            return None
         if territory:
-            self._terr_cache = (sig, ana)
+            self._terr_cache = (key, ana)
         else:
-            self._hint_cache = (sig, ana)
+            self._hint_cache = (key, ana)
         return ana
 
 
@@ -474,6 +503,8 @@ class TakeoverReq(SwitchReq):
 
 
 class VariationReq(BaseModel):
+    record_version: str | None = None
+    position_id: str | None = None
     game_id: str | None = None
     file: str | None = None
     moves: int = Field(ge=0)
@@ -780,10 +811,17 @@ async def resume_game(req: GameAction | None = None) -> dict:
     return {"ok": True}
 
 
-@router.get("/api/game/hint/stream", response_class=StreamingResponse, responses=NDJSON)
-async def hint_stream() -> StreamingResponse:
-    local = current_state()
+def _analysis_game(position_id: str | None) -> GameSession:
     g = _game()
+    if position_id is not None and position_id != g.position_id():
+        raise HTTPException(409, err_detail("game.stale"))
+    return g
+
+
+@router.get("/api/game/hint/stream", response_class=StreamingResponse, responses=NDJSON)
+async def hint_stream(position_id: str | None = None) -> StreamingResponse:
+    local = current_state()
+    g = _analysis_game(position_id)
     moves = [(m.color, m.point) for m in g.moves]
     return StreamingResponse(
         local.hints.stream(
@@ -794,6 +832,7 @@ async def hint_stream() -> StreamingResponse:
             komi=g.cfg.komi,
             initial_stones=g.cfg.initial_stones,
             source=(g.id,),
+            pinned=local.engine.engine,
             is_current=lambda: (
                 local.game is g
                 and g.status == STATUS_PLAYING
@@ -806,9 +845,9 @@ async def hint_stream() -> StreamingResponse:
 
 
 @router.get("/api/game/hint")
-async def hint(previous: bool = False) -> dict | None:
+async def hint(previous: bool = False, position_id: str | None = None) -> dict | None:
     local = current_state()
-    g = _game()
+    g = _analysis_game(position_id)
     to_play, move_count = g.to_play, len(g.moves)
     try:
         if previous:
@@ -831,20 +870,24 @@ async def hint(previous: bool = False) -> dict | None:
         ana = await local.analyze_current(territory=False)
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
-    assert ana is not None
+    if ana is None:
+        raise HTTPException(409, err_detail("game.stale"))
     return hint_data(ana, to_play, move_count)
 
 
 @router.get("/api/game/territory")
-async def territory() -> dict:
-    g = _game()
+async def territory(position_id: str | None = None) -> dict:
+    g = _analysis_game(position_id)
     move_count = len(g.moves)
     try:
         ana = await current_state().analyze_current(territory=True)
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
-    assert ana is not None
+    if ana is None:
+        raise HTTPException(409, err_detail("game.stale"))
+    identity = getattr(current_state().engine.engine, "instance_id", None)
     return {
+        **({"engine_id": identity} if isinstance(identity, str) else {}),
         "move_count": move_count,
         "visits": ana.visits,
         "winrate_black": ana.winrate_black,
@@ -945,13 +988,18 @@ async def record_detail(file_path: str) -> dict:
 async def hint_variation(req: VariationReq) -> StreamingResponse:
     """只读推演，复盘和对局都从点击时的局面和候选主线出发。"""
     local = current_state()
+    pinned = local.engine.engine
     if (req.file is None) == (req.game_id is None):
         raise HTTPException(400, err_detail("move.illegal"))
     if (req.played and req.file is None) or (not req.played and req.pv[0] is None):
         raise HTTPException(400, err_detail("move.illegal"))
     played_color = None
+    stamp = None
     if req.file is not None:
-        source, _, _ = _load_record(req.file)
+        source, path, version = await asyncio.to_thread(_load_record, req.file)
+        if version != req.record_version:
+            raise HTTPException(409, err_detail("variation.stale"))
+        stamp = RecordStamp(path, version, req.moves)
         if req.moves > len(source.moves):
             raise HTTPException(409, err_detail("variation.stale"))
         if req.played:
@@ -962,7 +1010,12 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
         current = None
     else:
         g = _game()
-        if g.id != req.game_id or g.status != STATUS_PLAYING or len(g.moves) != req.moves:
+        if (
+            (req.position_id is not None and req.position_id != g.position_id())
+            or g.id != req.game_id
+            or g.status != STATUS_PLAYING
+            or len(g.moves) != req.moves
+        ):
             raise HTTPException(409, err_detail("variation.stale"))
         source = g.cfg
         history = [(m.color, m.point) for m in g.moves]
@@ -985,6 +1038,8 @@ async def hint_variation(req: VariationReq) -> StreamingResponse:
             initial_stones=source.initial_stones,
             initial_player=source.initial_player,
             played_color=played_color,
+            stamp=stamp,
+            pinned=pinned,
             current=current,
         ),
         media_type="application/x-ndjson",
@@ -1088,14 +1143,10 @@ async def engine_download(req: DownloadReq) -> dict:
             await local.broadcast({"type": "engine", "engine": local.engine.status()})
             return
         with contextlib.suppress(Exception):
-            await local.hints.cancel_all()
+            await local.hints.cancel_all(replaced=True)
             await local.engine.restart()
         # 引擎重启会杀死在途查询，AI 回合可能无人再驱动——清缓存并补排一次
-        local._hint_cache = None
-        local._terr_cache = None
-        local.quick_cache.clear()
         local.schedule_ai()
-        await local.broadcast({"type": "engine_restarted", "engine": local.engine.status()})
 
     asyncio.create_task(_after())
     return {"ok": True}
@@ -1110,16 +1161,12 @@ async def engine_select(req: SelectReq) -> dict:
     if not package_installed(pkg):
         raise HTTPException(400, err_detail("engine.package_not_installed", {"id": req.id}))
     try:
-        await local.hints.cancel_all()
+        await local.hints.cancel_all(replaced=True)
         await local.engine.select(req.id)
     except EngineError as e:
         raise HTTPException(503, err_detail(e.code, e.params)) from e
     # 新引擎的判断与旧缓存无关；若正值 AI 回合，重启后需要重新驱动
-    local._hint_cache = None
-    local._terr_cache = None
-    local.quick_cache.clear()
     local.schedule_ai()
-    await local.broadcast({"type": "engine_restarted", "engine": local.engine.status()})
     return {"ok": True}
 
 

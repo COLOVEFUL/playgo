@@ -51,7 +51,7 @@ export function connectWs(): void {
         // 断线期间可能换过引擎，重连只会补发普通 engine 事件。
         const engine = data.engine.engine;
         if (engine) {
-          const id = JSON.stringify([engine.backend, engine.model, engine.version, engine.exe]);
+          const id = JSON.stringify([engine.engine_id, engine.backend, engine.model, engine.version, engine.exe]);
           if (analysisEngine && analysisEngine !== id) data = { ...data, type: "engine_restarted" };
           analysisEngine = id;
         }
@@ -136,6 +136,7 @@ export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGe
 export async function streamHint(
   path: string, signal: AbortSignal, update: (hint: HintData) => void,
   isStale?: (signal: AbortSignal) => Promise<boolean>,
+  validate?: (hint: HintData & { record_version?: string | null }) => void,
 ): Promise<void> {
   const controller = new AbortController();
   // 首批限时；之后只在 visits 增长时续期，正常长搜索没有固定总时限。
@@ -147,6 +148,7 @@ export async function streamHint(
   let latest: HintData | null = null;
   try {
     for await (const data of readAnalysis<Exclude<import("./types").HintLine, { error: unknown }>>(path, { signal: controller.signal })) {
+      validate?.(data);
       if (data.visits > (latest?.visits ?? 0)) {
         clearTimeout(deadline);
         waitSeconds = 17;
@@ -163,6 +165,7 @@ export async function streamHint(
     if (latest.thinking) update({ ...latest, thinking: false, stop_reason: "error" });
   } catch (e) {
     if (signal.aborted) return;
+    if (e instanceof ApiError && ["record.stale","review.invalid_result","engine.exited"].includes(e.code)) throw e;
     if (latest) update({ ...latest, thinking: false,
       stop_reason: controller.signal.aborted ? "idle" : "error" });
     else if (controller.signal.aborted) throw new ApiError("engine.analyze_timeout", { timeout: waitSeconds });

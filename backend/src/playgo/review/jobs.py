@@ -195,6 +195,7 @@ class ReviewJobs:
                         priority=-100,
                         strict_review=True,
                     )
+                    await asyncio.to_thread(_verify_source, path, job["version"])
                     self._check_review(job, path)
                     position = {
                         "n": n,
@@ -207,6 +208,7 @@ class ReviewJobs:
                     # 先验证未经舍入的原始值，避免越界值和布尔值被取整为合法归属。
                     position["ownership"] = [round(v, 3) for v in ana.ownership]
                     await _review_write(append_position, partial, metadata, position)
+                    await asyncio.to_thread(_verify_source, path, job["version"])
                     self._check_review(job, path)
                     job["analysis"]["positions"].append(position)
                     job["progress"] = n + 1
@@ -249,6 +251,8 @@ class ReviewJobs:
                 data = metadata | {"positions": prefix}
                 job.update(analysis=data, progress=len(prefix))
                 if prefix:
+                    await asyncio.to_thread(_verify_source, path, job["version"])
+                    self._check_review(job, path)
                     await self.notify(job, snapshot=True)
                 await self._advance_review(job, game, path, partial, metadata)
                 output = path.with_suffix(".analysis.json")

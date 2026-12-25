@@ -112,6 +112,7 @@ class Result(Wire):
 
 
 class GameState(Wire):
+    position_id: str
     id: str
     mode: Literal["pvp", "ai"]
     difficulty: str
@@ -179,6 +180,8 @@ class ReviewQuickHint(HintPosition):
 
 
 class HintFrame(HintPosition):
+    engine_id: str | None = None
+    record_version: str | None = None
     visits: Count
     budget_visits: Count
     ai_visits: Count
@@ -196,6 +199,8 @@ class HintFrame(HintPosition):
 
 
 class VariationFrame(Wire):
+    record_version: str | None = None
+    move_count: Count | None = None
     moves: list[LineMove]
     done: bool
 

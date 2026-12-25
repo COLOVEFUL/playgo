@@ -13,7 +13,8 @@ from playgo.rules import Board, opponent
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
-    from playgo.katago import Analysis, EngineManager
+    from playgo.katago import Analysis, EngineManager, KataGoEngine
+    from playgo.records.identity import RecordStamp
     from playgo.rules import InitialStones
 
 
@@ -24,6 +25,28 @@ def _continuation(analysis: Analysis) -> list[int | None]:
         raise EngineError(code="engine.not_ready")
     best = analysis.best_moves[0]
     return best.get("pv") or [best["point"]]
+
+
+async def _line(manager, engine, stamp, steps, *, done: bool) -> str:
+    if stamp:
+        await stamp.check()
+    if engine is not None and manager.engine is not engine:
+        raise EngineError(code="engine.exited")
+    frame = {"moves": steps, "done": done}
+    return json.dumps(stamp.tag(frame) if stamp else frame) + "\n"
+
+
+async def _started(manager, engine, stamp):
+    if stamp:
+        await stamp.check()
+    if engine is not None and engine is not manager.engine:
+        raise EngineError(code="engine.exited")
+    started = await manager.ensure_started()
+    if stamp:
+        await stamp.check()
+    if (engine is not None and started is not engine) or manager.engine is not started:
+        raise EngineError(code="engine.exited")
+    return started
 
 
 async def variation_stream(
@@ -38,12 +61,15 @@ async def variation_stream(
     initial_player: int,
     played_color: int | None = None,
     current: Callable[[], bool] | None = None,
+    stamp: RecordStamp | None = None,
+    pinned: KataGoEngine | None = None,
 ) -> AsyncIterator[str]:
     # 独立棋盘保留原谱的劫历史，提子与实战共用同一规则。绝不写入 GameSession。
     board = Board(size, komi, initial_stones=initial_stones, initial_player=initial_player)
     moves = history.copy()
     steps: list[dict] = []
-    engine = None
+    engine = pinned if pinned is not None else manager.engine
+
     try:
         for color, point in history:
             board.play(color, point)
@@ -56,13 +82,12 @@ async def variation_stream(
                 moves.append((turn, point))
                 turn = opponent(turn)
                 if len(steps) == limit + 1 or board.is_over_by_passes():
-                    yield json.dumps({"moves": steps, "done": True}) + "\n"
+                    yield await _line(manager, engine, stamp, steps, done=True)
                     return
-            yield json.dumps({"moves": steps, "done": False}) + "\n"
-            if engine is None:
-                engine = await manager.ensure_started()
-            if manager.engine is not engine:
-                raise EngineError(code="engine.exited")
+            yield await _line(manager, engine, stamp, steps, done=False)
+            if current and not current():
+                return
+            engine = await _started(manager, engine, stamp)
             if current and not current():
                 return
             # 续算同一条线，不另起引擎，也不把局部结果回写主局面的推荐或曲线。

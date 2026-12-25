@@ -19,6 +19,8 @@ export async function* practiceLine(request: object, item: KeyMove, line: Line, 
     body: JSON.stringify({ ...request, line, point }),
   })) {
     if (signal.aborted) return;
+    if (!("record_version" in request) || !request.record_version || data.record_version !== request.record_version ||
+        data.move_count !== item.n - 1) throw new Error(t("err.record_stale"));
     if (data.moves[0]?.point !== point || data.moves[0].color !== item.color) throw new Error(t("pv.failed"));
     yield data;
     if (data.done) return;

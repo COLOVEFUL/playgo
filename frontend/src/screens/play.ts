@@ -1,6 +1,6 @@
 /** 对局页：棋盘 + 计时 + 操作 + AI推荐/形势判断 + 点目/结果流程。 */
 
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { paintBowl } from "../board-art";
 import { kit } from "../kit";
 import { icon } from "../icons";
@@ -134,7 +134,7 @@ export function initPlay(): void {
     },
   });
 
-  panel = new HintPanel(root, board, () => ({ game_id: state!.id }));
+  panel = new HintPanel(root, board, () => ({ game_id: state!.id, position_id: state!.position_id }));
   const $ = (id: string) => document.getElementById(id)! as HTMLElement;
   $("wr-cv").addEventListener("pointermove", event => {
     const canvas = event.currentTarget as HTMLCanvasElement;
@@ -357,6 +357,24 @@ function returnToReview(): void {
   showScreen("review");
 }
 
+let displayedEngine: string | undefined;
+
+function resetEstimates(): void {
+  displayedHint = null;
+  hintMoveCount = -1;
+  ownership = null;
+  winrateHist = [];
+  panel.close();
+  board.setHints(null, null);
+  renderTrend();
+}
+
+function acceptEngine(identity?: string | null): void {
+  if (!identity || identity === displayedEngine) return;
+  if (displayedEngine) resetEstimates();
+  displayedEngine = identity;
+}
+
 async function fetchHint(): Promise<void> {
   if (!state || !hintOn || !isHumanTurn()
     || !document.getElementById("screen-play")?.classList.contains("active")) return;
@@ -376,6 +394,7 @@ async function fetchHint(): Promise<void> {
       // 响应到达时局面或轮次已变 → 丢弃
       if (controller.signal.aborted || !hintOn || !state || state.status !== "playing" || key !== positionKey()
         || h.move_count !== state.moves.length || h.to_play !== state.to_play || !isHumanTurn()) return false;
+      acceptEngine(h.engine_id);
       if (!updateWinrate(h.winrate_black, h.score_lead_black, h.visits, "hint")) {
         panel.update(null, t("hint.shallow"), h.thinking);
         return false;
@@ -392,6 +411,7 @@ async function fetchHint(): Promise<void> {
   } catch (e) {
     if (!controller.signal.aborted && hintOn && key === positionKey()
       && state?.status === "playing") {
+      if (e instanceof ApiError && e.code === "engine.exited") resetEstimates();
       panel.update(null, t("play.hint_failed"));
       toast(errText(e), true);
     }
@@ -424,9 +444,10 @@ async function fetchTerritory(): Promise<void> {
   const current = () => !controller.signal.aborted && terrOn && key === positionKey()
     && state?.status === "playing" && !ownership;
   try {
-    const t0 = await api<TerritoryData>("/api/game/territory", undefined, controller.signal);
+    const t0 = await api<TerritoryData>("/api/game/territory?position_id="+encodeURIComponent(state.position_id), undefined, controller.signal);
     // 等待期间推荐流可能已经给出更深的分析，不能用迟到的快速查询覆盖它。
     if (!current() || t0.move_count !== state.moves.length) return;
+    acceptEngine(t0.engine_id);
     if (!updateWinrate(t0.winrate_black, t0.score_lead_black, t0.visits ?? 0, "territory")) return;
     ownership = t0.ownership;
     board.setTerritory(ownership);
@@ -813,6 +834,7 @@ export function onGameEvent(ev: WsEvent): void {
     case "engine":
     case "engine_restarted":
       if (ev.type === "engine_restarted") {
+        displayedEngine = ev.engine.engine?.engine_id;
         ownership = null;
         clearHints();
         clearTerritory();

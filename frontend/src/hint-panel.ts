@@ -32,7 +32,7 @@ function choices(values: number[], key: string, label: string): string {
     `<button data-${key}="${n}">${t("board.count", { n })}</button>`).join("")}</div>`;
 }
 
-type Source = { file: string } | { game_id: string };
+type Source = { file: string; record_version?: string } | { game_id: string; position_id: string };
 type Variation = Exclude<import("./types").VariationLine, { error: unknown }>;
 type DisplayHints = PositionHints & { played?: PlayedMove };
 type Selection = number | "played";
@@ -345,13 +345,17 @@ export class HintPanel {
     let failed = false;
     try {
       if (this.line.length > limit) return;
+      const source = this.source();
+      if ("file" in source && !source.record_version) throw new Error(t("err.record_stale"));
       const stream = readAnalysis<Variation>("/api/hint/variation", {
         method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...this.source(), moves: snapshot.move_count, pv, limit,
+        body: JSON.stringify({ ...source, moves: snapshot.move_count, pv, limit,
           played: this.selected === "played" || undefined }),
       });
       for await (const report of stream) {
         if (controller.signal.aborted) return;
+        if ("file" in source && (report.record_version !== source.record_version ||
+            report.move_count !== snapshot.move_count)) throw new Error(t("err.record_stale"));
         const follow = this.step >= this.line.length - 1;
         this.line = report.moves;
         this.go(follow ? limit : this.step);

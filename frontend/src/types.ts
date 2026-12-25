@@ -61,6 +61,7 @@ export interface HintPosition {
 }
 
 export interface HintData extends HintPosition {
+  engine_id?: string | null;
   retained?: boolean;
   visits: number;
   budget_visits: number;
@@ -80,6 +81,7 @@ export interface PositionHints extends HintData {
 }
 
 export interface TerritoryData {
+  engine_id?: string | null;
   move_count: number;
   visits?: number;
   winrate_black: number;
@@ -162,6 +164,7 @@ export interface EngineStatus {
   starting?: boolean;
   default_ai_style?: GameState["ai_style"]; // 旧服务缺此字段
   engine: {
+    engine_id?: string;
     exe: string;
     model: string;
     backend: EnginePackageInfo["backend"];

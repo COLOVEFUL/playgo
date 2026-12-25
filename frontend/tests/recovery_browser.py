@@ -412,7 +412,7 @@ def analysis_accuracy(ctx, url):
     page.route_web_socket("**/ws", connect)
     page.route("**/api/state", lambda route: route.fulfill(json=view))
     page.route(
-        "**/api/game/territory",
+        "**/api/game/territory*",
         lambda route: route.fulfill(
             json={
                 "move_count": 1,
@@ -435,7 +435,7 @@ def analysis_accuracy(ctx, url):
     page.evaluate(r"""() => {
       const fetchOriginal = window.fetch;
       window.fetch = (path, init) => {
-        if (path === '/api/game/hint/stream') {
+        if (path.startsWith('/api/game/hint/stream')) {
           const data = {move_count:1, to_play:2, visits:900, thinking:true, budget_visits:1000,
             winrate_black:0.77, score_lead_black:3, recommend_pass:false, ai_visits:1,
             moves:[{point:0, order:0, winrate_black:0.72, score_lead_black:2}]};
@@ -518,6 +518,7 @@ def open_quick_record(ctx, url):
     def stream(route):
         n = int(parse_qs(urlsplit(route.request.url).query)["moves"][0])
         hint = {
+            "record_version":parse_qs(urlsplit(route.request.url).query)["record_version"][0],
             "move_count": n,
             "to_play": 2 if n else 1,
             "winrate_black": 0.5,
@@ -670,6 +671,52 @@ def practice_cache(record, total, picks, *, rates=None, model="test", size=9):
         encoding="utf-8",
     )
     return cache
+
+
+def stale_reports(ctx, url, folder):
+    record = folder / "stream.sgf"
+    record.write_bytes(b"(;SZ[9];B[dd];W[ee])")
+    version = hashlib.sha256(record.read_bytes()).hexdigest()
+    ctx.request.get(url + "/api/records?meta=true&refresh=true")
+    for error in ["record.stale", "engine.exited"]:
+        page = ctx.new_page()
+        page.route(
+            "**/api/review/analyze", lambda x: x.fulfill(json={"kind": "idle", "status": "paused"})
+        )
+        menu(page, url)
+        page.click("#card-records")
+        page.click('[data-f="stream.sgf"]')
+        page.click("#rv-home")
+        page.click("#rv-next")
+        page.evaluate(
+            r"""version=>{
+          const f=window.fetch; window.q={};
+          window.fetch=(p,i)=>{
+            const row={record_version:version,move_count:1,to_play:2,winrate_black:.55,score_lead_black:2,
+              visits:900,budget_visits:100000,thinking:true,ai_visits:160,recommend_pass:false,ownership:Array(81).fill(.5),
+              moves:[{point:30,order:0,winrate_black:.75,score_lead_black:2}]};
+            if(p.startsWith('/api/review/hint/stream'))return Promise.resolve(new Response(new ReadableStream({
+             start(c){ const emit=x=>c.enqueue(new TextEncoder().encode(JSON.stringify(x)+'\n'));emit(row);
+               window.fail=e=>{emit({error:{code:e,args:{}}});c.close()}; }
+            })));
+            if(p.startsWith('/api/review/hint?'))return new Promise(ok=>{
+              const n=Number(new URL(p,location.href).searchParams.get('moves'));
+              q[n]={signal:i.signal,finish:()=>ok(Response.json({...row,move_count:n,to_play:1,winrate_black:.85}))};
+            });
+            return f(p,i);
+          }
+        }""",
+            version,
+        )
+        page.click("#rv-hint")
+        page.wait_for_function("() => q[0] && q[2]")
+        page.evaluate("e=>window.fail(e)", error)
+        page.wait_for_function("() => q[0].signal.aborted && q[2].signal.aborted")
+        page.evaluate("()=>{q[0].finish();q[2].finish()}")
+        page.evaluate("()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))")
+        expect(page.locator(".review-live .hint-row:visible")).to_have_count(0)
+        page.close()
+    print("通过：双向补算在推荐失效时同步撤销，错谱和切引擎不回写")
 
 
 def review_late_control(ctx, url, folder):
@@ -852,6 +899,7 @@ def review_subscription(ctx, url, folder):
         "thinking": False,
         "stop_reason": "visits",
     }
+    frame["record_version"] = hashlib.sha256(record.read_bytes()).hexdigest()
     held[0].fulfill(body=json.dumps(frame) + "\n", content_type="application/x-ndjson")
     expect(page.locator("#rv-hint-sec .hint-row:visible").first).to_be_visible()
     page.click("#nav-lang")
@@ -1071,7 +1119,7 @@ def quick_hint_priority(ctx, url, folder):
           const original = window.fetch;
           window.queries = [];
           window.fetch = (path, init) => {
-            const report = {move_count:1, to_play:2, winrate_black:.5, score_lead_black:0,
+            const report = {record_version:version,move_count:1, to_play:2, winrate_black:.5, score_lead_black:0,
               visits:80, budget_visits:100000, ai_visits:160, thinking:false, recommend_pass:false,
               moves:[{point:40, order:0, winrate_black:.46, score_lead_black:1}]};
             if (path.startsWith('/api/review/hint/stream?')) {
@@ -1266,7 +1314,7 @@ def review_panes(page):
     }
     page.route(
         "**/api/review/hint/stream*",
-        lambda r: r.fulfill(content_type="application/x-ndjson", body=json.dumps(hint) + "\n"),
+        lambda r: r.fulfill(content_type="application/x-ndjson", body=json.dumps({**hint,"record_version":parse_qs(urlsplit(r.request.url).query)["record_version"][0]}) + "\n"),
     )
     page.click("#rv-prev")
     expect(page.locator("#rv-label")).to_have_text("9 / 10")
@@ -1302,7 +1350,7 @@ def variation_size(page, before):
     path = "**/api/hint/variation"
     line = [{"point": p, "color": 2 - i % 2, "captured": []} for i, p in enumerate([0, 1, 2])]
     page.route(path, lambda r: r.fulfill(
-        content_type="application/x-ndjson", body=json.dumps({"moves": line, "done": True}) + "\n",
+        content_type="application/x-ndjson", body=json.dumps({"moves": line, "done": True, "record_version":r.request.post_data_json["record_version"],"move_count":r.request.post_data_json["moves"]}) + "\n",
     ))
     slider = page.locator("header .board-scale input")
     slider.press("ArrowLeft")
@@ -1351,7 +1399,7 @@ def paired_review(page):
         ]
         route.fulfill(
             content_type="application/x-ndjson",
-            body=json.dumps({"moves": steps, "done": True}) + "\n",
+            body=json.dumps({"moves":steps,"done":True,"record_version":body["record_version"],"move_count":body["n"]-1}) + "\n",
         )
 
     path = "**/api/review/practice"
@@ -1505,7 +1553,7 @@ def resume_replaced_record(page, record):
     page.click("#card-resume-review")
     expect(page.locator("#rv-label")).to_have_text("0 / 2")
     page.click("#rv-back")
-    record.unlink()
+    delete_fixture(record)
     page.click("#card-resume-review")
     expect(page.locator("#screen-menu.active")).to_be_visible()
     expect(page.locator("#card-resume-review")).to_be_hidden()
@@ -1549,6 +1597,19 @@ def terminal_retry(page, folder):
     print("通过：终局失败阻止开局，重试只生成一份棋谱")
 
 
+def delete_fixture(path):
+    # 仅在 Windows 扫描线程短暂持有共享读句柄时等待，不掩盖其他错误或持久占用。
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            path.unlink()
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(.02)
+
+
 def trial_source(ctx, url, folder):
     # 新标签没有原标签的 sessionStorage，只能依靠试下快照核对来源。
     record = folder / "trial.sgf"
@@ -1585,7 +1646,7 @@ def trial_source(ctx, url, folder):
     expect(tab.locator("#rv-black")).to_have_text("Replacement")
     expect(tab.locator("#rv-label")).to_have_text("0 / 3")
     tab.close()
-    record.unlink()
+    delete_fixture(record)
     tab = resume()
     expect(tab.locator("#toast")).to_contain_text("棋谱不存在")
     expect(tab.locator("#screen-menu.active")).to_be_visible()
@@ -1833,6 +1894,7 @@ def main():
                 review_subscription(ctx, url, folder)
                 review_windows_cache(ctx, url, folder)
                 review_late_control(ctx, url, folder)
+                stale_reports(ctx,url,folder)
                 practice_review(ctx, url, folder)
                 practice_order(ctx, url, folder)
                 review_curve_layout(ctx, url, folder)

@@ -47,6 +47,18 @@
             "title": "Budget Visits",
             "type": "integer"
           },
+          "engine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Engine Id"
+          },
           "move_count": {
             "minimum": 0,
             "title": "Move Count",
@@ -93,6 +105,18 @@
           "recommend_pass": {
             "title": "Recommend Pass",
             "type": "boolean"
+          },
+          "record_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Record Version"
           },
           "retained": {
             "default": false,
@@ -1156,6 +1180,10 @@
           "names": {
             "$ref": "#/$defs/Names"
           },
+          "position_id": {
+            "title": "Position Id",
+            "type": "string"
+          },
           "result": {
             "anyOf": [
               {
@@ -1227,6 +1255,7 @@
           }
         },
         "required": [
+          "position_id",
           "id",
           "mode",
           "difficulty",
@@ -1829,6 +1858,10 @@
           "names": {
             "$ref": "#/$defs/Names"
           },
+          "position_id": {
+            "title": "Position Id",
+            "type": "string"
+          },
           "result": {
             "anyOf": [
               {
@@ -1900,6 +1933,7 @@
           }
         },
         "required": [
+          "position_id",
           "id",
           "mode",
           "difficulty",
@@ -2430,12 +2464,37 @@
             "title": "Done",
             "type": "boolean"
           },
+          "move_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Move Count"
+          },
           "moves": {
             "items": {
               "$ref": "#/$defs/LineMove"
             },
             "title": "Moves",
             "type": "array"
+          },
+          "record_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Record Version"
           }
         },
         "required": [

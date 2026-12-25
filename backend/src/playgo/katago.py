@@ -54,31 +54,64 @@ def from_kata_coords(s: str, size: int = 19) -> int:
     return y * size + x
 
 
-def _check_review_reply(data: dict, size: int) -> None:
-    """整谱持久化前，不允许以通用展示的默认值补齐缺失的根估计或归属。"""
+def _numeric(value: object, low: float = -math.inf, high: float = math.inf) -> bool:
+    try:
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and low <= value <= high
+        )
+    except OverflowError:
+        return False
+
+
+def _estimate(info: dict) -> bool:
+    return (
+        isinstance(info, dict)
+        and _numeric(info.get("winrate"), 0, 1)
+        and _numeric(info.get("scoreLead"))
+    )
+
+
+def _check_reply(data: dict, size: int, to_move: int, expected_turn: int | None) -> None:
+    """校验原始报告。ID 只负责路由，手数、行棋方和数值仍要与查询相符。"""
     root = data.get("rootInfo")
-    ownership = data.get("ownership")
+    if not isinstance(root, dict) or not _estimate(root):
+        raise EngineError(code="review.invalid_result")
+    if expected_turn is not None and (
+        type(data.get("turnNumber")) is not int
+        or data["turnNumber"] != expected_turn
+        or root.get("currentPlayer") != ("B" if to_move == BLACK else "W")
+    ):
+        raise EngineError(code="review.invalid_result")
+    own = data.get("ownership")
     moves = data.get("moveInfos", [])
+    visits = root.get("visits", 0)
     if (
-        not isinstance(root, dict)
-        or "winrate" not in root
-        or "scoreLead" not in root
-        or not isinstance(ownership, list)
-        or len(ownership) != size * size
+        not isinstance(own, list)
+        or len(own) != size**2
+        or not all(_numeric(v, -1, 1) for v in own)
         or not isinstance(moves, list)
+        or type(visits) is not int
+        or visits < 0
     ):
         raise EngineError(code="review.invalid_result")
     for info in moves:
-        if not isinstance(info, dict) or "winrate" not in info or "scoreLead" not in info:
-            raise EngineError(code="review.invalid_result")
-        move = info.get("move")
-        if not isinstance(move, str):
-            raise EngineError(code="review.invalid_result")
-        if move.lower() != "pass":
-            try:
-                from_kata_coords(move, size)
-            except (IndexError, ValueError) as exc:
-                raise EngineError(code="review.invalid_result") from exc
+        _check_move(info, size)
+
+
+def _check_move(info: dict, size: int) -> None:
+    if not _estimate(info) or type(info.get("order", 0)) is not int or info.get("order", 0) < 0:
+        raise EngineError(code="review.invalid_result")
+    move = info.get("move")
+    if not isinstance(move, str):
+        raise EngineError(code="review.invalid_result")
+    if move.lower() != "pass":
+        try:
+            from_kata_coords(move, size)
+        except (IndexError, ValueError) as exc:
+            raise EngineError(code="review.invalid_result") from exc
 
 
 def _principal_variation(info: dict, point: int, size: int) -> list[int | None]:
@@ -130,6 +163,7 @@ class KataGoEngine:
         self, exe: Path, model: Path, backend: str, *, closing: asyncio.Event | None = None
     ) -> None:
         self.exe = exe
+        self.instance_id = uuid.uuid4().hex
         self._closing = closing
         self.model = model
         self.backend = backend
@@ -155,6 +189,7 @@ class KataGoEngine:
 
     def describe(self) -> dict:
         return {
+            "engine_id": self.instance_id,
             "exe": str(self.exe),
             "model": self.model.name,
             "backend": self.backend,
@@ -284,6 +319,8 @@ class KataGoEngine:
             data = json.loads(text)
         except json.JSONDecodeError:
             return  # 表头等非 JSON 行
+        if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+            return
         self._any_response_seen = True
         fut = self._pending.get(data.get("id"))
         if not fut or fut.done():
@@ -291,7 +328,19 @@ class KataGoEngine:
         if data.get("isDuringSearch"):
             callback = self._progress.get(data.get("id"))
             if callback:
-                callback(data)
+                try:
+                    callback(data)
+                except (
+                    EngineError,
+                    TypeError,
+                    ValueError,
+                    OverflowError,
+                    KeyError,
+                    IndexError,
+                ) as exc:
+                    # 仅结束这次查询，保持读管道可为其他请求服务。
+                    fut.set_exception(EngineError(str(exc), code="review.invalid_result"))
+                    self._terminate(data["id"])
             return
         if "warning" in data and "rootInfo" not in data:
             log.warning("引擎告警: %s", data)
@@ -400,7 +449,9 @@ class KataGoEngine:
         if on_update:
             payload["analysisPVLen"] = settings.VARIATION_REPLIES
             payload["reportDuringSearchEvery"] = settings.HINT_REPORT_SECONDS
-            self._progress[rid] = lambda data: on_update(self._normalize(data, to_move, size))
+            self._progress[rid] = lambda data: on_update(
+                self._normalize(data, to_move, size, expected_turn=payload["analyzeTurns"][0])
+            )
         fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
@@ -426,16 +477,28 @@ class KataGoEngine:
         if "error" in data or data.get("noResults"):
             msg = "引擎无可用分析结果"
             raise EngineError(msg, code="engine.not_ready")
-        return self._normalize(data, to_move, size, strict_review=strict_review)
+        return self._normalize(
+            data,
+            to_move,
+            size,
+            strict_review=strict_review,
+            expected_turn=payload["analyzeTurns"][0],
+        )
 
     def _terminate(self, rid: str) -> None:
-        if self.proc and self.proc.returncode is None and self.proc.stdin:
+        if self.proc and getattr(self.proc, "returncode", None) is None and self.proc.stdin:
             payload = {"id": uuid.uuid4().hex, "action": "terminate", "terminateId": rid}
             with contextlib.suppress(OSError, RuntimeError):
                 self.proc.stdin.write((json.dumps(payload) + "\n").encode())
 
     def _normalize(
-        self, data: dict, to_move: int, size: int, *, strict_review: bool = False
+        self,
+        data: dict,
+        to_move: int,
+        size: int,
+        *,
+        strict_review: bool = False,
+        expected_turn: int | None = None,
     ) -> Analysis:
         """归一化引擎输出。启动已钉死 reportAnalysisWinratesAs=BLACK，
         winrate/scoreLead/ownership 本身即黑方视角（+黑 −白），直接透传。
@@ -444,10 +507,11 @@ class KataGoEngine:
         的局面胜率/归属被反向（复盘曲线在 50% 上下锯齿、白回合形势判断黑白颠倒）。
         可用 rootInfo.currentPlayer 核对行棋方，但视角本身不再依赖 to_move。
         """
-        if strict_review:
-            _check_review_reply(data, size)
-        root = data.get("rootInfo", {})
-        ownership = list(data.get("ownership") or [0.0] * (size * size))
+        _check_reply(data, size, to_move, expected_turn)
+        if strict_review and data.get("isDuringSearch"):
+            raise EngineError(code="review.invalid_result")
+        root = data["rootInfo"]
+        ownership = list(data["ownership"])
         best: list[dict] = []
         ordered = sorted(data.get("moveInfos", []), key=lambda m: m.get("order", 99))
         passing = next((m for m in ordered if m.get("move", "").lower() == "pass"), {})
@@ -471,8 +535,8 @@ class KataGoEngine:
             )
         return Analysis(
             to_move=to_move,
-            winrate_black=root.get("winrate", 0.5),
-            score_lead_black=root.get("scoreLead", 0.0),
+            winrate_black=root["winrate"],
+            score_lead_black=root["scoreLead"],
             ownership=ownership,
             best_moves=best,
             visits=root.get("visits", 0),
@@ -625,6 +689,7 @@ class EngineManager:
         self.engine: KataGoEngine | None = None
         self._starting: asyncio.Task | None = None
         self.selected_id: str = read_choice() or _default_choice()
+        self.on_change: Callable[[], Awaitable[None]] | None = None
         self._restart_lock = asyncio.Lock()
         self._closing = asyncio.Event()
 
@@ -720,7 +785,10 @@ class EngineManager:
                 try:
                     await cand.start()
                     self._check_running()
+                    previous = self.engine
                     self.engine = cand
+                    if previous is not None and self.on_change:
+                        await self.on_change()
                     return cand
                 except EngineError as e:  # 选中包失败则回退另一包
                     await cand.stop()
@@ -760,7 +828,11 @@ class EngineManager:
             if self.engine:
                 await self.engine.stop()
                 self.engine = None
-            return await self.ensure_started()
+            try:
+                return await self.ensure_started()
+            finally:
+                if self.on_change and not self._closing.is_set():
+                    await self.on_change()
 
     async def select(self, pkg_id: str) -> KataGoEngine:
         """切换引擎包：持久化选择 → 停旧 → 启新（选中包启动失败回落另一已装包，

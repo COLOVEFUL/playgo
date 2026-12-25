@@ -16,7 +16,7 @@
 | 请求 | 局面与返回 |
 | --- | --- |
 | `GET /api/game/hint/stream` | 当前对局或试下，NDJSON 渐进推荐 |
-| `GET /api/review/hint/stream?file=…&moves=N` | 棋谱前 N 手，NDJSON 渐进推荐 |
+| `GET /api/review/hint/stream?file=…&moves=N&record_version=…` | 棋谱前 N 手，NDJSON 渐进推荐 |
 | `GET /api/game/hint` | 对局单次 JSON 快搜，GPU 200、CPU 80 visits |
 | `GET /api/review/hint?file=…&moves=N&record_version=…` | 原谱单次 JSON 快搜，预算同上。必传打开详情时的内容版本，成功返回实际 `record_version`、`move_count`、`to_play` 和分析。`Cache-Control: no-store` |
 | `GET /api/game/hint?previous=true` | 只读补算落子前的局面，返回 N−1 手，空盘或局面失效时返回 null |
@@ -25,9 +25,9 @@
 
 推荐流的 `Content-Type` 为 `application/x-ndjson`。每行独立携带完整报告，按换行拆包，不能假定网络分块与行对齐。WebSocket 用于对局、引擎和整谱进度等事件。协议变动时对照 [types.ts](../../frontend/src/types.ts) 与 [api.ts](../../frontend/src/api.ts)。
 
-- 原谱单次快搜缺参、手数类型不合法返回 422。对有效原谱，版本为空、版本不符或手数超出 0 至谱尾返回 409 `record.stale`，不截断。不存在或越界路径返回 404，内容损坏返回 400。引擎故障或实例被替换返回 503。实时推荐流和变化图沿用原有协议。
+- 原谱单次快搜缺参、手数类型不合法返回 422。对有效原谱，版本为空、版本不符或手数超出 0 至谱尾返回 409 `record.stale`，不截断。不存在或越界路径返回 404，内容损坏返回 400。引擎故障或实例被替换返回 503。原谱实时推荐和变化图也必须传入详情的内容版本。
 - JSON 与推荐流都有 `move_count`、`to_play`、`winrate_black`、`score_lead_black`、`moves`、`recommend_pass` 及停着自身的 `pass_winrate_black`、`pass_score_lead_black`。候选包含 `point`、`order`、两项估计和 `pv`。
-- 推荐流另带 `ownership`、`visits`、`budget_visits`、`ai_visits`、`thinking` 与 `stop_reason`。深化期间原因为 null，正常收尾为 `visits`，无进展为 `idle`，出错为 `error`。后两者保留最近结果。首报前出错或超时时发 `{"error":{"code":…,"args":…}}`。
+- 推荐流另带 `ownership`、`visits`、`budget_visits`、`ai_visits`、`thinking` 与 `stop_reason`。深化期间原因为 null，正常收尾为 `visits`，无进展为 `idle`，出错为 `error`。后两者在来源仍有效时保留最近结果。谱源或实例失效时发送结构化错误，同时取消前后补算并撤下实时估值。首报前出错或超时时发 `{"error":{"code":…,"args":…}}`。
 - `budget_visits` 是应用给 CPU、GPU 设置的同一上限 `ENGINE_MAX_VISITS=100000`。启动和查询共用上限。查询的 `maxVisits` 最多取上限减 `num_threads`，为并行收尾留空间。判断超过最强对局档看实际 `visits > ai_visits`，不以标称预算或最大胜率判定。
 
 ## 搜索生命周期
@@ -49,7 +49,7 @@
 
 | 用途 | 身份及失效条件 |
 | --- | --- |
-| 推荐流 | 引擎实例、来源（对局 UUID 或棋谱文件与修改时间）、完整着法、行棋方、尺寸、贴目、开局摆子。最多 64 项 LRU，正常收尾才复用。取消、无进展和异常不写入 |
+| 推荐流 | 引擎实例、来源（对局 UUID 或棋谱规范路径与内容版本）、完整着法、行棋方、尺寸、贴目、开局摆子与预算。最多 64 项 LRU，正常收尾才复用。取消、无进展和异常不写入 |
 | 单次对局快搜与形势 | `_hint_cache` 与 `_terr_cache` 分开，按完整着法区分。等待前捕获会话、手数与轮次，完成后核对会话和着法，旧回复不写入新对局缓存 |
 | 单次复盘快搜 | [ReviewQuickCache](../../backend/src/playgo/review_quick.py) 按实际引擎实例分区，键为规范路径、内容摘要、N 与预算，最多 64 项 LRU。命中也要重新核对源文件。最后一次等待后再确认实例、退出状态和预算，成功才更新缓存 |
 | 上一手估计 | 前端只留最近 32 个已接纳的局面。对局 ID 或棋谱版本、先手和摆子，再加尺寸、贴目、完整颜色与落点前缀。普通同源重连保留较深报告，切换模型、后端或显式重启时清空。切换语言时用正在显示的同一份报告重绘。 |
@@ -89,7 +89,7 @@ N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)
 
 - 推荐候选 `pv` 来自 `moveInfos.pv`，`pvVisits` 是访问次数。流式请求使用 `analysisPVLen=20`。按实际尺寸换算坐标，普通候选首项为该点，停着为 null。异常尾部截断，不能跳过一手导致黑白错位。
 - `POST /api/hint/variation` 传 `game_id` 或 `file` 二选一，以及 `moves=N`、`pv`、`limit`。上限是首手之后的 10 或 20 手，默认 10，偏好键 `playgo.replies`。实战另传 `played:true`，只有该模式允许首手为 null。校验原谱下一手并取真实颜色，后续由客户端提交的候选主线或 AI 续算提供。
-- 入流前检查对局 ID、状态、手数或棋谱范围，过期报 `variation.stale`。对局流开始后再核对会话和完整着法。请求不携带原局面的完整前缀或文件版本，不能据此推断服务端能识别所有同手数替换。
+- 入流前检查对局 ID、状态、手数或棋谱范围，过期报 `variation.stale`。对局流开始后再核对会话和完整着法。对局预览携带 `position_id`，原谱预览与实战推演携带 `record_version`。
 - [variations.py](../../backend/src/playgo/variations.py) 用独立棋盘重放开局和历史，以原劫历史校验。已有主线足够时零查询，否则同一引擎从末端续算，GPU 200／CPU 80 visits，每次查询超时 15 秒。每行 `{moves:[{color,point,captured}],done}` 给出含首手的完整前缀，流内错误为 `{error:{code,args}}`。
 - [board.ts](../../frontend/src/board.ts) 用副本绘制。首手是字母或「实」／P，实战首手沿用普通末手圈。后续从 1 编号，停着计步，提子清标号。选中行、Esc、切换路线或页面等操作由 `HintPanel` 管理，切换语言时关闭旧面板。预览拦截 Ctrl+Z，箭头和滑块只改变预览。
 
@@ -136,3 +136,9 @@ WS 整谱帧以 `job` 携带文件、版本、任务标识、序号和 N+1 进�
 `contracts.py` 的 HTTP、事件与逐行模型生成根目录 `contracts/` 和 `frontend/src/generated/api.ts`。在 frontend 运行 `npm run contracts` 更新，`npm run contracts:check` 检查漂移。`contracts/examples.json` 是对固定 3 路谱执行控制、快搜、整谱广播与变化图的去标识样本，两端测试共用。新增协议优先声明模型，展示态与传输态分开。
 
 复盘推荐以本次打开的棋谱和手数标记在途订阅。切换语言只重绘游标，不发送写请求。等待首报时原位导航和「只看当前手」复用同一推荐流，换谱、换手、重启引擎、离页和关闭推荐会释放旧订阅。`review_subscription` 用真实浏览器挂起首报，检查请求数与取消信号。
+
+## 流式来源隔离
+
+原谱推荐、候选与实战推演请求携带 `record_version`，不接受错误手数。流中的报告另含 `move_count` 与版本。`records/identity.py` 在计算期间按原始字节复核，规范路径和同一前缀才共享搜索。推演在逐帧发布和续算前核对，错误帧沿用结构化错误码。实战的 `position_id` 由棋局实例、完整着法、先手、轮次、贴目、路数与摆子共同决定，与时钟变化无关。单局快搜和形势另按实例、用途和预算隔离。
+
+KataGo 进度和终态都要核对查询手数、行棋方、估值及归属。无效进度只终止对应请求。实际引擎重建（含自动回落）发 `engine_restarted`，客户端另以 `engine_id` 区分首报并清除旧深报告。等待引擎就绪后，续算还会复核谱源。

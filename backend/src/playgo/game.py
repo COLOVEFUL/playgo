@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import uuid4
@@ -100,8 +102,23 @@ class GameSession:
 
     # ── 快照 ─────────────────────────────────────────────
 
+    def position_id(self) -> str:
+        """棋局实例和完整前缀的身份，不因时钟跳动改变。"""
+        basis = (
+            self.id,
+            self.cfg.size,
+            self.cfg.komi,
+            self.cfg.initial_player,
+            self.cfg.initial_stones,
+            self.status,
+            self.to_play,
+            [(m.color, m.point) for m in self.moves],
+        )
+        return hashlib.sha256(json.dumps(basis).encode()).hexdigest()
+
     def snapshot(self) -> dict:
         return {
+            "position_id": self.position_id(),
             "id": self.id,
             "mode": self.cfg.mode,
             "difficulty": self.cfg.difficulty,

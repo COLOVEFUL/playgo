@@ -183,7 +183,7 @@ export function initReview(): void {
     onHover: point => panel.hover(point),
     onPlay: (point) => void doTakeover(point),
   });
-  panel = new HintPanel(root, board, () => ({ file: detail!.file }), renderMoveInfo);
+  panel = new HintPanel(root, board, () => ({ file: detail!.file, record_version: detail!.record_version }), renderMoveInfo);
   board.mode = "review";
   board.clickableColor = null;
 
@@ -655,7 +655,16 @@ async function fetchHint(): Promise<void> {
     }, () => analysis);
   } catch (e) {
     if (!isCurrent()) return;
+    // 同步撤销实战补算，不能在等候 N+1 时重新展示已作废的候选。
+    cancelSubscription();
     hintStatus = "error";
+    if (e instanceof ApiError && ["record.stale", "engine.exited", "review.invalid_result"].includes(e.code)) {
+      panel.close();
+      hintData = null;
+      liveOwnership = null;
+      postMove = null;
+      quickStale = e.code === "record.stale";
+    }
     toast(errText(e), true);
     render();
   } finally {

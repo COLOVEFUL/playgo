@@ -64,10 +64,12 @@ def test_invalid_human_policy_never_falls_back_to_best(policy):
 
 def test_normalization_retains_best_pass_and_human_policy():
     data = {
+        "rootInfo": {"winrate": 0.5, "scoreLead": 0},
+        "ownership": [0.0] * 361,
         "humanPolicy": [0.1] * 362,
         "moveInfos": [
             {"move": "C6", "order": 1, "winrate": 0.5, "scoreLead": 0},
-            {"move": "pass", "order": 0},
+            {"move": "pass", "order": 0, "winrate": 0.5, "scoreLead": 0},
         ],
     }
     ana = engine()._normalize(data, WHITE, 19)
@@ -108,7 +110,20 @@ def test_human_query_has_per_request_settings_and_does_not_bias_hint():
         def write(raw):
             payload = json.loads(raw)
             sent.append(payload)
-            eng._handle_stdout_line(json.dumps({"id": payload["id"], "rootInfo": {}}))
+            eng._handle_stdout_line(
+                json.dumps(
+                    {
+                        "id": payload["id"],
+                        "turnNumber": len(payload["moves"]),
+                        "rootInfo": {
+                            "currentPlayer": payload["initialPlayer"],
+                            "winrate": 0.5,
+                            "scoreLead": 0,
+                        },
+                        "ownership": [0.0] * payload["boardXSize"] ** 2,
+                    }
+                )
+            )
 
         eng.proc = SimpleNamespace(stdin=SimpleNamespace(write=write, drain=AsyncMock()))
         await eng.analyze([], to_move=WHITE, max_visits=64, human_profile="rank_20k", komi=0.5)

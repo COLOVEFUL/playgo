@@ -1,12 +1,12 @@
 /** 原谱 N−1 与 N+1 共用同一组来源和数值检查。 */
 import { api, ApiError } from "./api";
-import type { RecordDetail, ReviewQuickHint } from "./types";
+import type { HintPosition, RecordDetail, ReviewQuickHint } from "./types";
 
 function rate(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
-function validReport(data: ReviewQuickHint, size: number): boolean {
+export function validReport(data: HintPosition, size: number): boolean {
   const inBoard = (p: number) => Number.isInteger(p) && p >= 0 && p < size * size;
   return rate(data.winrate_black) && Number.isFinite(data.score_lead_black)
     && typeof data.recommend_pass === "boolean"

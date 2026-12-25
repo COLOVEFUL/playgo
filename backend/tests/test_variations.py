@@ -1,6 +1,7 @@
 """变化图的主线解析、提子、续算、停一手与原局面隔离。"""
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -24,11 +25,27 @@ def test_pv_uses_coordinates_instead_of_visit_counts():
         "pv": ["J9", "pass", "A1", "K8", "B3"],
         "pvVisits": [120, 81, 32],
     }
-    result = engine._normalize({"moveInfos": [info]}, WHITE, 9)
+    result = engine._normalize(
+        {
+            "moveInfos": [info],
+            "ownership": [0.0] * 81,
+            "rootInfo": {"winrate": 0.65, "scoreLead": 5},
+        },
+        WHITE,
+        9,
+    )
     # 9 路越界点 K8 不能折算成下一行的 A7，也不能跳过它再接 B3。
     assert result.best_moves[0]["pv"] == [8, None, 72]
     info["pv"] = []
-    assert engine._normalize({"moveInfos": [info]}, BLACK, 9).best_moves[0]["pv"] == [8]
+    assert engine._normalize(
+        {
+            "moveInfos": [info],
+            "ownership": [0.0] * 81,
+            "rootInfo": {"winrate": 0.65, "scoreLead": 5},
+        },
+        BLACK,
+        9,
+    ).best_moves[0]["pv"] == [8]
 
 
 @pytest.fixture
@@ -44,6 +61,10 @@ def app_state(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "RECORDS_DIR", tmp_path)
     (tmp_path / "setup.sgf").write_bytes(b"(;SZ[9]KM[0.5]AB[aa]AW[ba]PL[W];W[ab])")
     return state
+
+
+def version(name):
+    return hashlib.sha256((settings.RECORDS_DIR / name).read_bytes()).hexdigest()
 
 
 async def collect(req):
@@ -80,9 +101,14 @@ def test_setup_white_first_capture_then_extend_with_real_history(app_state, gpu)
         Analysis(BLACK, 0.7, 2, [], [{"point": 8}], top_is_pass=True),
     ]
     before = app_state.game.snapshot()
-    req = main.VariationReq(file="setup.sgf", moves=0, pv=[9])
+    req = main.VariationReq(file="setup.sgf", record_version=version("setup.sgf"), moves=0, pv=[9])
     first, second, last = asyncio.run(collect(req))
-    assert first == {"moves": [{"point": 9, "color": WHITE, "captured": [0]}], "done": False}
+    assert first == {
+        "move_count": 0,
+        "record_version": version("setup.sgf"),
+        "moves": [{"point": 9, "color": WHITE, "captured": [0]}],
+        "done": False,
+    }
     assert not second["done"]
     assert last["done"]
     assert [m["point"] for m in last["moves"]] == [9, 40, None, None]
@@ -127,7 +153,13 @@ def test_preview_cancels_when_original_prefix_changes(app_state):
 
 def test_played_variation_preserves_recorded_color_and_capture(app_state):
     before = app_state.game.snapshot()
-    req = main.VariationReq(file="setup.sgf", moves=0, pv=[9, None, None], played=True)
+    req = main.VariationReq(
+        file="setup.sgf",
+        record_version=version("setup.sgf"),
+        moves=0,
+        pv=[9, None, None],
+        played=True,
+    )
     (result,) = asyncio.run(collect(req))
     assert result["moves"][0] == {"color": WHITE, "point": 9, "captured": [0]}
     assert [m["color"] for m in result["moves"]] == [WHITE, BLACK, WHITE]
@@ -141,7 +173,9 @@ def test_played_pass_uses_original_move_then_ai_replies(app_state, tmp_path):
     engine.analyze.return_value = Analysis(
         BLACK, 0.7, 1, [], [{"point": 40, "pv": [40, None, None]}]
     )
-    req = main.VariationReq(file="pass.sgf", moves=1, pv=[None], played=True)
+    req = main.VariationReq(
+        file="pass.sgf", record_version=version("pass.sgf"), moves=1, pv=[None], played=True
+    )
     first, result = asyncio.run(collect(req))
     assert first["moves"] == [{"color": WHITE, "point": None, "captured": []}]
     assert [move["point"] for move in result["moves"]] == [None, 40, None, None]
@@ -151,7 +185,9 @@ def test_played_pass_uses_original_move_then_ai_replies(app_state, tmp_path):
 
 @pytest.mark.parametrize(("moves", "point"), [(0, 40), (0, None), (1, 40)])
 def test_played_variation_rejects_changed_move_or_end_of_record(app_state, moves, point):
-    req = main.VariationReq(file="setup.sgf", moves=moves, pv=[point], played=True)
+    req = main.VariationReq(
+        file="setup.sgf", record_version=version("setup.sgf"), moves=moves, pv=[point], played=True
+    )
     with pytest.raises(HTTPException) as exc:
         asyncio.run(collect(req))
     assert exc.value.status_code == 409
@@ -162,9 +198,66 @@ def test_played_variation_is_review_only(app_state):
     for req in (
         main.VariationReq(game_id=app_state.game.id, moves=1, pv=[40], played=True),
         main.VariationReq(game_id=app_state.game.id, moves=1, pv=[None]),
-        main.VariationReq(file="setup.sgf", moves=0, pv=[None]),
+        main.VariationReq(
+            file="setup.sgf", record_version=version("setup.sgf"), moves=0, pv=[None]
+        ),
     ):
         with pytest.raises(HTTPException) as exc:
             asyncio.run(collect(req))
         assert exc.value.status_code == 400
     app_state.engine.ensure_started.assert_not_awaited()
+
+
+def test_preview_replaced_while_open(app_state, tmp_path):
+    async def run():
+        req = main.VariationReq(
+            file="setup.sgf", moves=0, pv=[9], record_version=version("setup.sgf")
+        )
+        stream = (await main.hint_variation(req)).body_iterator
+        assert json.loads(await anext(stream))["record_version"] == req.record_version
+        (tmp_path / "setup.sgf").write_bytes(b"(;SZ[9];B[aa])")
+        assert json.loads(await anext(stream))["error"]["code"] == "record.stale"
+        app_state.engine.engine.analyze.assert_not_awaited()
+        with pytest.raises(HTTPException) as stale:
+            await main.hint_variation(req)
+        assert stale.value.status_code == 409
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("played", [True, False])
+def test_pinned_before_first_frame(app_state, played):
+    async def run():
+        req = main.VariationReq(
+            file="setup.sgf", record_version=version("setup.sgf"), moves=0, pv=[9], played=played
+        )
+        stream = (await main.hint_variation(req)).body_iterator
+        hint = (await main.review.review_hint_stream(req.file, 0, req.record_version)).body_iterator
+        app_state.engine.engine = Mock()
+        for response in (stream, hint):
+            assert json.loads(await anext(response))["error"]["code"] == "engine.exited"
+        app_state.engine.ensure_started.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("played", [True, False])
+def test_deleted_while_waiting_for_engine(app_state, tmp_path, played):
+    async def run():
+        req = main.VariationReq(
+            file="setup.sgf", record_version=version("setup.sgf"), moves=0, pv=[9], played=played
+        )
+        response = await main.hint_variation(req)
+        engine = app_state.engine.engine
+
+        async def start():
+            (tmp_path / "setup.sgf").unlink()
+            return engine
+
+        app_state.engine.ensure_started = start
+        stream = response.body_iterator
+        assert not json.loads(await anext(stream))["done"]
+        assert json.loads(await anext(stream))["error"]["code"] == "record.stale"
+        engine.analyze.assert_not_awaited()
+
+    asyncio.run(run())

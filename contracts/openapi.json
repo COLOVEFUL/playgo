@@ -284,6 +284,10 @@
           "names": {
             "$ref": "#/components/schemas/Names"
           },
+          "position_id": {
+            "title": "Position Id",
+            "type": "string"
+          },
           "result": {
             "anyOf": [
               {
@@ -355,6 +359,7 @@
           }
         },
         "required": [
+          "position_id",
           "id",
           "mode",
           "difficulty",
@@ -1899,6 +1904,17 @@
             "title": "Played",
             "type": "boolean"
           },
+          "position_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Id"
+          },
           "pv": {
             "items": {
               "anyOf": [
@@ -1914,6 +1930,17 @@
             "minItems": 1,
             "title": "Pv",
             "type": "array"
+          },
+          "record_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Version"
           }
         },
         "required": [
@@ -2192,6 +2219,22 @@
               "title": "Previous",
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "position_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Position Id"
+            }
           }
         ],
         "responses": {
@@ -2231,6 +2274,24 @@
     "/api/game/hint/stream": {
       "get": {
         "operationId": "hint_stream_api_game_hint_stream_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "position_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Position Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2241,6 +2302,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Hint Stream"
@@ -2632,6 +2703,24 @@
     "/api/game/territory": {
       "get": {
         "operationId": "territory_api_game_territory_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "position_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Position Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2644,6 +2733,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Territory"
@@ -2996,6 +3095,7 @@
     },
     "/api/review/hint": {
       "get": {
+        "description": "原谱前缀的单次补算。文件版本取自打开详情时读取的原始字节。",
         "operationId": "review_hint_api_review_hint_get",
         "parameters": [
           {
@@ -3071,6 +3171,15 @@
             "schema": {
               "title": "Moves",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "record_version",
+            "required": true,
+            "schema": {
+              "title": "Record Version",
+              "type": "string"
             }
           }
         ],

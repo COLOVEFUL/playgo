@@ -619,7 +619,7 @@ def test_review_hint_uses_prefix_size_komi_and_cache(review_env, tmp_path):
 
 
 @pytest.mark.parametrize("territory", [False, True])
-@pytest.mark.parametrize("change", ["move", "takeover"])
+@pytest.mark.parametrize("change", ["move", "takeover", "engine"])
 def test_inflight_analysis_keeps_original_position_and_does_not_cache(
     review_env,
     territory,
@@ -638,21 +638,22 @@ def test_inflight_analysis_keeps_original_position_and_does_not_cache(
             await release.wait()
             return Analysis(BLACK, 0.7, 2.0, [0.0] * 81)
 
-        review_env.engine.ensure_started = AsyncMock(return_value=SimpleNamespace(is_gpu=False))
+        review_env.engine.engine = SimpleNamespace(is_gpu=False)
+        review_env.engine.ensure_started = AsyncMock(return_value=review_env.engine.engine)
         review_env.engine.analyze = analyze
         endpoint = main.territory if territory else main.hint
         task = asyncio.create_task(endpoint())
         await started.wait()
         if change == "takeover":
             review_env.game = GameSession(GameConfig(size=13, komi=0.5))
+        elif change == "engine":
+            review_env.engine.engine = SimpleNamespace(is_gpu=False)
         else:
             original.play(BLACK, 40)
         release.set()
-        response = await task
-        assert response is not None
-        assert response["move_count"] == 0
-        if not territory:
-            assert response["to_play"] == BLACK
+        with pytest.raises(HTTPException) as stale:
+            await task
+        assert stale.value.status_code == 409
         assert review_env._hint_cache is None
         assert review_env._terr_cache is None
 
@@ -708,7 +709,9 @@ def test_setup_review_hints_takeover_capture_and_undo(review_env, tmp_path, move
         assert [hist for hist, _ in calls] == [[], [(WHITE, 9)]]
         assert [opts["to_move"] for _, opts in calls] == [WHITE, BLACK]
         assert (await _quick(tmp_path / "setup.sgf", 0))["to_play"] == WHITE
-        await check_white_to_play(await main.review.review_hint_stream("setup.sgf", 0))
+        await check_white_to_play(
+            await main.review.review_hint_stream("setup.sgf", 0, detail["record_version"])
+        )
         req = _takeover("setup.sgf", moves, point)
         snap = await main.review_takeover(req)
         assert snap["review_source"] == {
@@ -1136,5 +1139,83 @@ def test_nested_cache_reports_only_confirmed_filename(review_env, tmp_path):
         for mismatch in ({"file": r"other\probe.sgf"}, {"record_version": "old"}, {"file": None}):
             cache.write_bytes(json.dumps(data | mismatch).encode())
             assert (await main.record_detail(key))["analysis"] is None
+
+    asyncio.run(run())
+
+
+def test_stream_version_shared_alias_and_replacement(review_env, tmp_path):
+    async def run():
+        engine, calls = setup_review_engine(review_env)
+        file = tmp_path / "same.sgf"
+        a, b = b"(;SZ[9];B[aa])", b"(;SZ[9];B[bb])"
+        file.write_bytes(a)
+        stamp = file.stat().st_mtime_ns
+        v = hashlib.sha256(a).hexdigest()
+        stream = main.review.review_hint_stream
+
+        async def reports(name, version):
+            return [
+                json.loads(line) async for line in (await stream(name, 1, version)).body_iterator
+            ]
+
+        first = await reports(file.name, v)
+        assert first == await reports("./same.sgf", v)
+        assert first[0]["record_version"] == v
+        assert len(calls) == 1
+        for n in (-1, 2):
+            with pytest.raises(HTTPException) as exc:
+                await stream(file.name, n, v)
+            assert exc.value.status_code == 409
+        pending = await stream(file.name, 1, v)
+        file.write_bytes(b)
+        os.utime(file, ns=(stamp, stamp))
+        result = [json.loads(line) async for line in pending.body_iterator]
+        assert result[0]["error"]["code"] == "record.stale"
+        with pytest.raises(HTTPException) as exc:
+            await stream(file.name, 1, v)
+        assert exc.value.status_code == 409
+        assert len(calls) == 1
+        before = engine.analyze
+
+        async def mutate(moves, **kw):
+            report = await before(moves, **kw)
+            file.write_bytes(a)
+            os.utime(file, ns=(stamp, stamp))
+            return report
+
+        engine.analyze = mutate
+        vb = hashlib.sha256(b).hexdigest()
+        assert (await reports(file.name, vb))[0]["error"]["code"] == "record.stale"
+        assert len(review_env.hints.cache) == 1
+        file.write_bytes(b)
+        engine.analyze = before
+        assert (await reports(file.name, vb))[0]["record_version"] == vb
+        assert calls[-1][0] == [(BLACK, 10)]
+        assert len(calls) == 3
+
+    asyncio.run(run())
+
+
+def test_job_checks_content_before_publishing_each_position(review_env, tmp_path):
+    async def run():
+        engine, _ = setup_review_engine(review_env)
+        f = tmp_path / "race.sgf"
+        f.write_bytes(b"(;SZ[9];B[aa])")
+        stamp = f.stat().st_mtime_ns
+        before = engine.analyze
+
+        async def mutate(moves, **kw):
+            f.write_bytes(b"(;SZ[9];B[bb])")
+            os.utime(f, ns=(stamp, stamp))
+            return await before(moves, **kw)
+
+        engine.analyze = mutate
+        await review_env.reviews.submit(ReviewReq(file=f.name))
+        await review_env.reviews.active[f.name]["task"]
+        assert [e.args[0]["type"] for e in review_env.broadcast.await_args_list] == [
+            "review_status",
+            "review_error",
+        ]
+        assert not f.with_suffix(".analysis.partial.ndjson").exists()
 
     asyncio.run(run())

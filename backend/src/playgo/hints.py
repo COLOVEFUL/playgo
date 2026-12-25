@@ -10,13 +10,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from playgo import settings
-from playgo.errors import payload_of
+from playgo.errors import RecordError, payload_of
 from playgo.katago import Analysis, EngineError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
     from playgo.katago import EngineManager, KataGoEngine
+    from playgo.records.identity import RecordStamp
     from playgo.rules import InitialStones
 
 
@@ -33,6 +34,7 @@ class _HintSearch:
     latest: dict | None = None
     task: asyncio.Task | None = None
     best: Analysis | None = None
+    replaced: bool = False
 
     def publish(self, ana: Analysis, *, done: bool = False) -> None:
         if not done and ana.visits <= 0:
@@ -47,8 +49,10 @@ class _HintSearch:
             p["visits"] if self.engine.is_gpu else p["cpu_visits"]
             for p in settings.DIFFICULTY_PRESETS.values()
         )
+        identity = getattr(self.engine, "instance_id", None)
         self.enqueue(
             {
+                **({"engine_id": identity} if isinstance(identity, str) else {}),
                 "to_play": self.to_move,
                 "move_count": len(self.moves),
                 "winrate_black": ana.winrate_black,
@@ -130,6 +134,50 @@ def _failure(latest: dict | None, exc: TimeoutError | EngineError) -> dict:
     return {"error": payload_of(error)}
 
 
+class SourceExpired(EngineError):
+    """实例已更换，此时不能把旧首报包装成终态。"""
+
+
+def _require_engine(manager, engine, search=None, latest=None):
+    if latest and not latest["thinking"]:
+        return
+    if manager.engine is not engine or (search and search.replaced):
+        raise SourceExpired(code="engine.exited")
+
+
+def _line(frame: dict, stamp: RecordStamp | None) -> str:
+    return json.dumps(stamp.tag(frame) if stamp else frame) + "\n"
+
+
+async def start_bound(manager, pinned):
+    if pinned is not None and manager.engine is not pinned:
+        raise EngineError(code="engine.exited")
+    engine = await manager.ensure_started()
+    if pinned is not None and engine is not pinned:
+        raise EngineError(code="engine.exited")
+    return engine
+
+
+async def _check_source(stamp):
+    if stamp:
+        await stamp.check()
+
+
+async def _checked_line(frame, stamp, current, budget):
+    if stamp:
+        await stamp.check()
+    if not current() or budget != settings.ENGINE_MAX_VISITS:
+        raise EngineError(code="engine.exited")
+    return _line(frame, stamp)
+
+
+async def _interrupted(data, stamp, current, budget):
+    try:
+        return await _checked_line(data, stamp, current, budget)
+    except (RecordError, EngineError) as exc:
+        return _line({"error": payload_of(exc)}, None)
+
+
 class HintService:
     def __init__(self) -> None:
         self.cache: OrderedDict[tuple, dict] = OrderedDict()
@@ -152,7 +200,7 @@ class HintService:
         is_current: Callable[[], bool],
     ) -> Analysis | None:
         """只补算上一手落子前的局面。换局或走棋时与当前推荐一同终止。"""
-        engine = await manager.ensure_started()
+        engine = await start_bound(manager, manager.engine)
 
         def current() -> bool:
             return is_current() and manager.engine is engine
@@ -188,8 +236,11 @@ class HintService:
         tasks = [task for task, current in self._active.items() if not current()]
         await self._cancel(tasks)
 
-    async def cancel_all(self) -> None:
+    async def cancel_all(self, *, replaced: bool = False) -> None:
+        for work in self._running.values():
+            work.replaced = replaced
         await self._cancel(list(self._active))
+        self.cache.clear()
 
     @staticmethod
     async def _cancel(tasks: list[asyncio.Task]) -> None:
@@ -216,6 +267,16 @@ class HintService:
             if not data["thinking"]:
                 return
 
+    def _join(self, key, work, current):
+        search = self._running.get(key)
+        if search is None:
+            search = work
+            search.task = asyncio.create_task(search.run())
+            search.task.add_done_callback(search.finished)
+            self._active[search.task] = current
+            self._running[key] = search
+        return search
+
     async def stream(
         self,
         manager: EngineManager,
@@ -227,6 +288,8 @@ class HintService:
         initial_stones: InitialStones = (),
         source: tuple,
         is_current: Callable[[], bool],
+        stamp: RecordStamp | None = None,
+        pinned: KataGoEngine | None = None,
     ) -> AsyncIterator[str]:
         latest: dict | None = None
         search: _HintSearch | None = None
@@ -234,39 +297,51 @@ class HintService:
         deadline = asyncio.get_running_loop().time() + settings.HINT_FIRST_RESULT_SECONDS
         try:
             engine = await asyncio.wait_for(
-                manager.ensure_started(), settings.HINT_FIRST_RESULT_SECONDS
+                start_bound(manager, pinned), settings.HINT_FIRST_RESULT_SECONDS
             )
 
             def current() -> bool:
                 return is_current() and manager.engine is engine
 
+            await _check_source(stamp)
+            _require_engine(manager, engine)
             if not current():
                 return
-            key = (engine, source, tuple(moves), to_move, size, komi, initial_stones)
+            budget = settings.ENGINE_MAX_VISITS
+            key = (engine, source, tuple(moves), to_move, size, komi, initial_stones, budget)
             if key in self.cache:
                 self.cache.move_to_end(key)
-                yield json.dumps(self.cache[key]) + "\n"
+                yield _line(self.cache[key], stamp)
                 return
-            search = self._running.get(key)
-            if search is None:
-                search = _HintSearch(engine, moves, to_move, size, komi, deadline, initial_stones)
-                search.task = asyncio.create_task(search.run())
-                search.task.add_done_callback(search.finished)
-                self._active[search.task] = current
-                self._running[key] = search
+            search = self._join(
+                key,
+                _HintSearch(engine, moves, to_move, size, komi, deadline, initial_stones),
+                current,
+            )
             search.subscribe(updates)
             async for latest in self._updates(search, updates, current):
-                yield json.dumps(latest) + "\n"
+                line = await _checked_line(latest, stamp, current, budget)
                 if not latest["thinking"]:
                     self.remember(key, latest)
+                yield line
+            _require_engine(manager, engine, search, latest)
+        except (RecordError, SourceExpired) as exc:
+            yield json.dumps({"error": payload_of(exc)}) + "\n"
         except (TimeoutError, EngineError) as exc:
-            yield json.dumps(_failure(latest, exc)) + "\n"
+            data = _failure(latest, exc)
+            if not latest:
+                yield _line(data, None)
+            else:
+                yield await _interrupted(data, stamp, current, budget)
         finally:
             if search:
-                search.listeners.discard(updates)
-                if not search.listeners:
-                    self._running.pop(key, None)
-                    await self._stop(search)
+                await self._unsubscribe(key, search, updates)
+
+    async def _unsubscribe(self, key, search, updates):
+        search.listeners.discard(updates)
+        if not search.listeners:
+            self._running.pop(key, None)
+            await self._stop(search)
 
     async def _stop(self, search: _HintSearch) -> None:
         assert search.task is not None

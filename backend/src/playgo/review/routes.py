@@ -12,8 +12,10 @@ from playgo import settings
 from playgo.contracts import NDJSON, PracticeReply, ReviewControlReply, ReviewQuickHint
 from playgo.errors import err_detail
 from playgo.hint_response import hint_data
+from playgo.hints import start_bound
 from playgo.katago import EngineError, EngineManager, KataGoEngine
 from playgo.practice import PracticeReq, evaluate_choice
+from playgo.records.identity import RecordStamp
 from playgo.records.source import (
     _load_record,
     _parse_record,
@@ -63,10 +65,15 @@ class ReviewAPI:
         response.headers["Cache-Control"] = "no-store"
         return await self.current().reviews.get(file, record_version)
 
-    async def review_hint_stream(self, file: str, moves: int) -> StreamingResponse:
+    async def review_hint_stream(
+        self, file: str, moves: int, record_version: str
+    ) -> StreamingResponse:
         state = self.current()
-        sgf, path, _ = _load_record(file)
-        n = max(0, min(moves, len(sgf.moves)))
+        pinned = state.engine.engine
+        sgf, path, version = await asyncio.to_thread(_load_record, file)
+        if version != record_version or not 0 <= moves <= len(sgf.moves):
+            raise HTTPException(409, err_detail("record.stale"))
+        n = moves
         hist = list(sgf.moves[:n])
         return StreamingResponse(
             state.hints.stream(
@@ -76,7 +83,9 @@ class ReviewAPI:
                 size=sgf.size,
                 komi=sgf.komi,
                 initial_stones=sgf.initial_stones,
-                source=(file, path.stat().st_mtime_ns),
+                source=(path, version, sgf.initial_player),
+                stamp=RecordStamp(path, version, n),
+                pinned=pinned,
                 is_current=lambda: True,
             ),
             media_type="application/x-ndjson",
@@ -94,15 +103,16 @@ class ReviewAPI:
     async def review_hint(
         self, file: str, moves: int, record_version: str, response: Response
     ) -> dict:
-        state = self.current()
         """原谱前缀的单次补算。文件版本取自打开详情时读取的原始字节。"""
+        state = self.current()
+        pinned = state.engine.engine
         sgf, path, version = await asyncio.to_thread(_load_record, file)
         if version != record_version or not 0 <= moves <= len(sgf.moves):
             raise HTTPException(409, err_detail("record.stale"))
         cache = state.quick_cache
         manager = state.engine
         try:
-            engine = await manager.ensure_started()
+            engine = await start_bound(manager, pinned)
             visits = self._quick_visits(manager, engine)
             key = (path, version, moves, visits)
             data = cache.get(engine, key)
@@ -130,6 +140,7 @@ class ReviewAPI:
 
     async def practice(self, req: PracticeReq) -> dict | StreamingResponse:
         state = self.current()
+        pinned = state.engine.engine
         sgf, path, version = _load_record(req.file)
         if version != req.record_version or req.n > len(sgf.moves):
             raise HTTPException(409, err_detail("record.stale"))
@@ -162,6 +173,8 @@ class ReviewAPI:
                 initial_stones=sgf.initial_stones,
                 initial_player=sgf.initial_player,
                 played_color=color,
+                stamp=RecordStamp(path, version, req.n - 1),
+                pinned=pinned,
                 current=lambda: state.engine.engine is engine,
             ),
             media_type="application/x-ndjson",
