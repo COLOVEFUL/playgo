@@ -181,14 +181,14 @@ export interface EngineStatus {
   installed?: Record<string, boolean>;
 }
 
-export type GameReply = GameState & { session?: SessionInfo };
+export type GameReply = GameState & Pick<SessionView, "instance_id" | "state_seq"> & { session?: SessionInfo };
 export type ExitReply = { exiting: true };
 
 /** WS 事件 */
 export type WsEvent =
   | { type: "exiting" }
   | ({ type: "state" } & SessionView)
-  | { type: "clocks"; revision?: string; clocks: Record<string, ClockView>; to_play: 1 | 2; status: string }
+  | Wire["ClocksEvent"]
   | { type: "engine"; engine: EngineStatus }
   | { type: "error"; error: ErrPayload }
   | { type: "saved"; path: string }

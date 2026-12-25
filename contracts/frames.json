@@ -1,4 +1,103 @@
 {
+  "ClocksEvent": {
+    "$defs": {
+      "ClockView": {
+        "additionalProperties": false,
+        "properties": {
+          "byo_left": {
+            "title": "Byo Left",
+            "type": "number"
+          },
+          "byo_periods": {
+            "title": "Byo Periods",
+            "type": "integer"
+          },
+          "display": {
+            "title": "Display",
+            "type": "number"
+          },
+          "in_byo": {
+            "title": "In Byo",
+            "type": "boolean"
+          },
+          "main": {
+            "title": "Main",
+            "type": "number"
+          },
+          "unlimited": {
+            "title": "Unlimited",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "main",
+          "byo_periods",
+          "byo_left",
+          "in_byo",
+          "unlimited",
+          "display"
+        ],
+        "title": "ClockView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "clocks": {
+        "additionalProperties": {
+          "$ref": "#/$defs/ClockView"
+        },
+        "title": "Clocks",
+        "type": "object"
+      },
+      "instance_id": {
+        "title": "Instance Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "string"
+      },
+      "state_seq": {
+        "minimum": 0,
+        "title": "State Seq",
+        "type": "integer"
+      },
+      "status": {
+        "enum": [
+          "playing",
+          "scoring",
+          "ended"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "to_play": {
+        "enum": [
+          1,
+          2
+        ],
+        "title": "To Play",
+        "type": "integer"
+      },
+      "type": {
+        "const": "clocks",
+        "title": "Type",
+        "type": "string"
+      }
+    },
+    "required": [
+      "instance_id",
+      "state_seq",
+      "type",
+      "revision",
+      "clocks",
+      "to_play",
+      "status"
+    ],
+    "title": "ClocksEvent",
+    "type": "object"
+  },
   "HintLine": {
     "$defs": {
       "ErrPayload": {
@@ -1687,11 +1786,22 @@
           }
         ]
       },
+      "instance_id": {
+        "title": "Instance Id",
+        "type": "string"
+      },
       "session": {
         "$ref": "#/$defs/SessionInfo"
+      },
+      "state_seq": {
+        "minimum": 0,
+        "title": "State Seq",
+        "type": "integer"
       }
     },
     "required": [
+      "instance_id",
+      "state_seq",
       "game",
       "session"
     ],
@@ -2365,8 +2475,17 @@
           }
         ]
       },
+      "instance_id": {
+        "title": "Instance Id",
+        "type": "string"
+      },
       "session": {
         "$ref": "#/$defs/SessionInfo"
+      },
+      "state_seq": {
+        "minimum": 0,
+        "title": "State Seq",
+        "type": "integer"
       },
       "type": {
         "const": "state",
@@ -2375,6 +2494,8 @@
       }
     },
     "required": [
+      "instance_id",
+      "state_seq",
       "game",
       "session",
       "type"

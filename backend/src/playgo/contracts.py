@@ -139,7 +139,20 @@ class GameState(Wire):
     saved_file: str | None
 
 
-class SessionView(Wire):
+class StateStamp(Wire):
+    instance_id: str
+    state_seq: Count
+
+
+class ClocksEvent(StateStamp):
+    type: Literal["clocks"]
+    revision: str
+    clocks: dict[str, ClockView]
+    to_play: Side
+    status: Literal["playing", "scoring", "ended"]
+
+
+class SessionView(StateStamp):
     game: GameState | None
     session: SessionInfo
 

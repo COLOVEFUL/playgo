@@ -1,7 +1,8 @@
 import { versionHeaders } from "./build";
 /** REST + WebSocket 客户端；WS 事件通过 bus 广播。 */
 
-import type { ErrPayload, HintData, WsEvent } from "./types";
+import { StateOrder } from "./app/order";
+import type { ErrPayload, HintData, SessionView, WsEvent } from "./types";
 import { t } from "./i18n";
 
 export const bus = new EventTarget();
@@ -41,39 +42,78 @@ export function disconnectWs(): void {
   }
 }
 
-export function connectWs(): void {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
-  ws.onmessage = (e) => {
-    try {
-      let data = JSON.parse(e.data) as WsEvent;
-      if (data.type === "engine" || data.type === "engine_restarted") {
-        // 断线期间可能换过引擎，重连只会补发普通 engine 事件。
-        const engine = data.engine.engine;
-        if (engine) {
-          const id = JSON.stringify([engine.engine_id, engine.backend, engine.model, engine.version, engine.exe]);
-          if (analysisEngine && analysisEngine !== id) data = { ...data, type: "engine_restarted" };
-          analysisEngine = id;
-        }
-      }
-      bus.dispatchEvent(new CustomEvent("ws", { detail: data }));
-    } catch {
-      /* 忽略非 JSON */
-    }
-  };
-  ws.onclose = () => {
-    reconnectTimer = setTimeout(connectWs, 1500); // 断线重连
-  };
-  ws.onopen = () => {
-    if (opened) window.dispatchEvent(new Event("playgo-reconnected"));
-    opened = true;
-    if (wsTimer) clearInterval(wsTimer);
-    wsTimer = setInterval(() => {
-      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
-    }, 25000);
-  };
+export const order = new StateOrder();
+function fire(data: WsEvent): void {
+  bus.dispatchEvent(new CustomEvent("ws", { detail: data }));
 }
 
+let recovery: WebSocket | null = null;
+
+async function recover(socket: WebSocket) {
+  if (recovery === socket) return;
+  recovery = socket;
+  try {
+    for (let n=0;n<2 && order.needsSnapshot();n++) {
+      const state = await api<SessionView>("/api/state", undefined, AbortSignal.timeout(5000));
+      if (ws !== socket) return;
+      if (state.instance_id !== order.instance) break;
+      const event = { ...state, type:"state" } as const;
+      if (order.accept(event) === "apply") fire(event);
+    }
+    if (ws === socket && order.needsSnapshot()) socket.close();
+  } catch {
+    if (ws === socket) socket.close();
+  } finally {
+    if (recovery === socket) recovery = null;
+  }
+}
+
+export function connectWs(): void {
+  clearTimeout(reconnectTimer);
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const socket = new WebSocket(`${proto}://${location.host}/ws`);
+  const old = ws;
+  ws = socket;
+  old?.close();
+  let handshake = true;
+  socket.onmessage = (e) => {
+    if (socket !== ws) return;
+    try {
+      let data = JSON.parse(e.data) as WsEvent;
+      if (data.type === "state" || data.type === "clocks") {
+        const outcome = order.accept(data,handshake);
+        if (data.type === "state") handshake=false;
+        if (outcome === "ignore") return;
+        if (outcome === "recover") { void recover(socket); return; }
+        if (outcome === "restart") {
+          analysisEngine = "restart";
+          window.dispatchEvent(new Event("playgo-instance"));
+        }
+      }
+      if (data.type === "engine" || data.type === "engine_restarted") {
+        const engine = data.engine.engine;
+        const id = engine ? JSON.stringify([engine.engine_id,engine.backend,engine.model,engine.version,engine.exe]) : "";
+        if (analysisEngine && analysisEngine !== id) data = { ...data, type:"engine_restarted" };
+        analysisEngine=id;
+      }
+      fire(data);
+    } catch { /* 仅接收完整消息 */ }
+  };
+  socket.onclose = () => {
+    if (socket !== ws) return;
+    if (wsTimer) clearInterval(wsTimer);
+    reconnectTimer = setTimeout(connectWs,1500);
+  };
+  socket.onopen = () => {
+    if (ws!==socket) return;
+    if (opened) window.dispatchEvent(new Event("playgo-reconnected"));
+    opened=true;
+    if (wsTimer) clearInterval(wsTimer);
+    wsTimer=setInterval(()=>{
+      if (socket.readyState===WebSocket.OPEN) socket.send(JSON.stringify({type:"ping"}));
+    },25000);
+  };
+}
 export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     signal,

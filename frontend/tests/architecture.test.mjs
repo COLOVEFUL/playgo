@@ -9,6 +9,7 @@ const vite = await createServer({configFile:false,server:{middlewareMode:true,ws
 const { replay, ReplayProjection } = await vite.ssrLoadModule("/src/domain/replay.ts");
 const { mergeReview } = await vite.ssrLoadModule("/src/features/review/state.ts");
 const { GoBoard } = await vite.ssrLoadModule("/src/board.ts");
+const { StateOrder } = await vite.ssrLoadModule("/src/app/order.ts");
 await vite.close();
 
 test("实录复放，旧终态、重复、错谱、跳号均不追加曲线", () => {
@@ -93,4 +94,21 @@ test("新作业及失败只回退到详情中已发布的整谱，空前缀与�
     state=mergeReview(detail,old,{...job,seq:job.seq+1,status:"error"}).accepted;
     assert.equal(state.analysis,saved);
   }
+});
+
+test("跨号补读、同序不回退、连接首帧切换实例、拒收旧 HTTP", () => {
+  const order = new StateOrder();
+  const initial = {type:"state",instance_id:"a",state_seq:1,session:{revision:"r"},game:null};
+  const clock = {type:"clocks",instance_id:"a",state_seq:3,revision:"r"};
+  assert.equal(order.accept(initial,true),"apply");
+  assert.equal(order.accept(clock),"recover");
+  assert.equal(order.needsSnapshot(),true);
+  assert.equal(order.accept({...initial,state_seq:3}),"apply");
+  assert.equal(order.needsSnapshot(),false);
+  assert.equal(order.accept(clock),"ignore");
+  assert.equal(order.accept({...clock,state_seq:4}),"apply");
+  assert.equal(order.http(initial),false);
+  assert.equal(order.accept({...initial,instance_id:"b",state_seq:0},true),"restart");
+  assert.equal(order.accept({...initial,state_seq:8}),"ignore");
+  assert.equal(order.http({...initial,state_seq:9}),false);
 });

@@ -384,6 +384,18 @@ async function syncReview(): Promise<void> {
 }
 
 window.addEventListener("playgo-reconnected", () => void syncReview());
+window.addEventListener("playgo-instance", () => {
+  activeJob = null;
+  controlSerial++;
+  cancelSubscription();
+  if (detail) {
+    analysis = publishedAnalysis(detail);
+    reviewProgress = null;
+    reviewRunning = false;
+    render();
+    void syncReview();
+  }
+});
 
 export async function activateReview(): Promise<void> {
   panel.syncRecent();

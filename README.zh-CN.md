@@ -299,6 +299,8 @@
 
 同名棋谱被替换后，请重新打开再查看 AI 推荐与变化图。过期报告不会更新新局面。
 
+多标签页各自接收棋局更新。页面积压或断线时自动重连并读取当前状态，不会重发落子。
+
 `session.finishing` 表示终局存档待处理，服务优先处理 `records/.pending-result`。
 页面开局与接管使用强制携带版本的 `POST /api/session/new`、`POST /api/session/takeover`，旧服务无法执行这两个请求。
 新开局、接管和恢复遇到冲突返回 409，确认需携带原版本及明确处理方式。详见[恢复与并发](docs/engineering/game-state.md#恢复与并发)。

@@ -1,6 +1,6 @@
 /** 主菜单：新对局 / 继续对局 / 棋谱库 / 引擎管理。 */
 
-import { api, onWs } from "../api";
+import { api, onWs, order } from "../api";
 import { errPayloadText, errText, t } from "../i18n";
 import type { MsgKey } from "../i18n";
 import { defaultAiStyle, difficultyDetails, difficultyLabel } from "../difficulty";
@@ -283,7 +283,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
     const st = await api<MenuState>("/api/state");
     if (request !== menuRequest || !document.getElementById("screen-menu")?.classList.contains("active")) return;
     // 等待 HTTP 期间若已收到新 WS 快照，不能把新局面退回旧手数。
-    if (currentGame() === previous && session === previousSession) {
+    if (currentGame() === previous && session === previousSession && order.http(st)) {
       // clocks 消息更新对象内的钟面，不会替换整个对局。保留等待时收到的新余时。
       if (previous && st.game && previous.clocks !== previousClocks
         && st.game.id === previous.id && st.session?.revision === previousSession?.revision) {

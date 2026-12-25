@@ -20,7 +20,6 @@ from fastapi import (
     HTTPException,
     Request,
     WebSocket,
-    WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,6 +30,7 @@ from playgo import runtime, settings
 from playgo.contracts import NDJSON, StateReply
 from playgo.downloader import DownloadError, DownloadManager, installed, item_ids
 from playgo.errors import RecordError, err_detail, payload_of
+from playgo.events import EventHub
 from playgo.game import (
     MODE_PVP,
     STATUS_ENDED,
@@ -121,7 +121,9 @@ class AppState:
         if isinstance(self.engine, EngineManager):
             self.engine.on_change = self.engine_changed
         self.downloads = DownloadManager()
-        self.clients: set[WebSocket] = set()
+        self.events = EventHub()
+        self.instance_id = uuid.uuid4().hex
+        self.state_seq = 0
         self.request_exit: Callable[[], None] | None = None
         self.exit_task: asyncio.Task | None = None
         self.warmup: asyncio.Task | None = None
@@ -148,14 +150,10 @@ class AppState:
             self.library.start(force=True)
 
     async def broadcast(self, event: dict) -> None:
-        dead = []
-        for ws in tuple(self.clients):
-            try:
-                await ws.send_json(event)
-            except Exception:  # noqa: BLE001
-                dead.append(ws)
-        for ws in dead:
-            self.clients.discard(ws)
+        await self.events.broadcast(event)
+
+    def stamp(self) -> dict:
+        return {"instance_id": self.instance_id, "state_seq": self.state_seq}
 
     def session_info(self) -> dict:
         return {
@@ -171,6 +169,7 @@ class AppState:
     def view(self) -> dict:
         g = self.game
         return {
+            **self.stamp(),
             "game": g.snapshot()
             | {
                 "clocks": g.clock_view(),
@@ -250,7 +249,7 @@ class AppState:
                 self.emit_state()
                 if g and g.status == STATUS_SCORING and g.score_preview is None:
                     if revision == self.revision:
-                        asyncio.ensure_future(self.auto_scoring(g))
+                        self.spawn(self.auto_scoring(g))
                 elif self._ai_needs_move() and (self._ai_task is None or self._ai_task.done()):
                     self.schedule_ai()
         # 同一局在等待期间进入读秒也会更新 revision，不视为换局。
@@ -258,18 +257,34 @@ class AppState:
             raise HTTPException(409, err_detail("game.stale"))
         if g is None:
             return self.view()
-        return g.snapshot() | {"clocks": g.clock_view(), "session": self.session_info()}
+        return g.snapshot() | {
+            "clocks": g.clock_view(),
+            "session": self.session_info(),
+            **self.stamp(),
+        }
+
+    def spawn(self, coro):
+        """所有由当前应用发起的短期工作在关闭时一起收回。"""
+        task = asyncio.create_task(coro)
+        self.notifications.add(task)
+        task.add_done_callback(self._finished)
+        return task
+
+    def _finished(self, task: asyncio.Task):
+        self.notifications.discard(task)
+        if not task.cancelled() and (error := task.exception()):
+            log.error("后台任务中止", exc_info=error)
 
     def notify(self, event: dict) -> None:
-        task = asyncio.create_task(self.broadcast(event))
-        self.notifications.add(task)
-        task.add_done_callback(self.notifications.discard)
+        self.spawn(self.broadcast(event))
 
     def emit_state(self, *, clocks_only: bool = False) -> None:
         """构造并广播状态事件（fire-and-forget 任务）。"""
         g = self.game
+        self.state_seq += 1
         if clocks_only and g:
             event = {
+                **self.stamp(),
                 "type": "clocks",
                 "revision": self.revision,
                 "clocks": g.clock_view(),
@@ -286,7 +301,7 @@ class AppState:
         self.stop_ai()
         if not self._ai_needs_move():
             return
-        self._ai_task = asyncio.create_task(self._ai_move())
+        self._ai_task = self.spawn(self._ai_move())
 
     def _ai_needs_move(self) -> bool:
         g = self.game
@@ -338,7 +353,7 @@ class AppState:
                 self.changed(g)
                 await self.sessions.finalize()
             log.exception("AI 行棋失败: %s", e)
-            asyncio.ensure_future(self.broadcast({"type": "error", "error": payload_of(e)}))
+            self.notify({"type": "error", "error": payload_of(e)})
         finally:
             if current():
                 g.ai_thinking = False
@@ -1122,9 +1137,7 @@ async def engine_download(req: DownloadReq) -> dict:
 
     def on_progress(ev: dict) -> None:
         # 下载回调来自工作线程，只能回到主循环后创建广播任务。
-        loop.call_soon_threadsafe(
-            lambda: asyncio.create_task(local.broadcast({"type": "download", **ev}))
-        )
+        loop.call_soon_threadsafe(lambda: local.notify({"type": "download", **ev}))
 
     try:
         local.downloads.start(req.ids, on_progress)
@@ -1148,7 +1161,7 @@ async def engine_download(req: DownloadReq) -> dict:
         # 引擎重启会杀死在途查询，AI 回合可能无人再驱动——清缓存并补排一次
         local.schedule_ai()
 
-    asyncio.create_task(_after())
+    local.spawn(_after())
     return {"ok": True}
 
 
@@ -1176,20 +1189,7 @@ async def engine_select(req: SelectReq) -> dict:
 @router.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
     local = current_state()
-    await ws.accept()
-    local.clients.add(ws)
-    try:
-        await ws.send_json({"type": "state", **local.view()})
-        await ws.send_json({"type": "engine", "engine": local.engine.status()})
-        while True:
-            msg = await ws.receive_json()
-            match msg.get("type"):
-                case "ping":
-                    await ws.send_json({"type": "pong", "t": time.time()})
-    except WebSocketDisconnect:
-        pass
-    finally:
-        local.clients.discard(ws)
+    await local.events.connect(ws, local.view, local.engine.status)
 
 
 # ── 生命周期 ─────────────────────────────────────────────
@@ -1256,7 +1256,7 @@ async def _stop_analysis() -> None:
     local = current_state()
     local.engine.begin_shutdown()
     tasks = [job["task"] for job in local.reviews.active.values() if job.get("task")]
-    tasks.extend(local.notifications)
+    tasks.extend(local.notifications - {asyncio.current_task()})
     tasks.extend(t for t in (local.ticker, local.warmup, local._ai_task) if t)
     for task in tasks:
         task.cancel()
@@ -1274,6 +1274,7 @@ async def _finish_exit(stop: Callable[[], None]) -> None:
         await _stop_analysis()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(current_state().broadcast({"type": "exiting"}), timeout=1)
+        await current_state().events.close()
     finally:
         stop()
 
@@ -1291,6 +1292,7 @@ async def shutdown() -> None:
         await asyncio.shield(local.exit_task)
     else:
         await _stop_analysis()
+    await local.events.close()
     if local.library:
         await local.library.close(cancel_scan=True)
 

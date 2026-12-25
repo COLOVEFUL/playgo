@@ -439,6 +439,8 @@ cannot execute these requests. See the
 
 Reopen a replaced game record to start a fresh recommendation stream or variation. Outdated reports cannot update the new position.
 
+PlayGo keeps each tab’s updates independent. A lagging tab reconnects and reads current state without repeating a move.
+
 `GET /api/state` advertises `board_sizes`. Send an integer `size` of 9, 13 or 19
 to `POST /api/game/new`. Omitting it defaults to 19. Game snapshots, record lists
 and record details all include `size`.

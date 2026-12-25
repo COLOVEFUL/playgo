@@ -1622,11 +1622,22 @@
               }
             ]
           },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
           "session": {
             "$ref": "#/components/schemas/SessionInfo"
+          },
+          "state_seq": {
+            "minimum": 0.0,
+            "title": "State Seq",
+            "type": "integer"
           }
         },
         "required": [
+          "instance_id",
+          "state_seq",
           "game",
           "session",
           "board_sizes",

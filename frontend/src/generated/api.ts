@@ -635,6 +635,34 @@ export interface components {
             /** White */
             white: number;
         };
+        /** ClocksEvent */
+        ClocksEvent: {
+            /** Clocks */
+            clocks: {
+                [key: string]: components["schemas"]["ClockView"];
+            };
+            /** Instance Id */
+            instance_id: string;
+            /** Revision */
+            revision: string;
+            /** State Seq */
+            state_seq: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "playing" | "scoring" | "ended";
+            /**
+             * To Play
+             * @enum {integer}
+             */
+            to_play: 1 | 2;
+            /**
+             * Type
+             * @constant
+             */
+            type: "clocks";
+        };
         /** ClockView */
         ClockView: {
             /** Byo Left */
@@ -1231,7 +1259,11 @@ export interface components {
         /** SessionView */
         SessionView: {
             game: components["schemas"]["GameState"] | null;
+            /** Instance Id */
+            instance_id: string;
             session: components["schemas"]["SessionInfo"];
+            /** State Seq */
+            state_seq: number;
         };
         /** Source */
         Source: {
@@ -1245,7 +1277,11 @@ export interface components {
         /** StateEvent */
         StateEvent: {
             game: components["schemas"]["GameState"] | null;
+            /** Instance Id */
+            instance_id: string;
             session: components["schemas"]["SessionInfo"];
+            /** State Seq */
+            state_seq: number;
             /**
              * Type
              * @constant
@@ -1263,7 +1299,11 @@ export interface components {
                 [key: string]: unknown;
             };
             game: components["schemas"]["GameState"] | null;
+            /** Instance Id */
+            instance_id: string;
             session: components["schemas"]["SessionInfo"];
+            /** State Seq */
+            state_seq: number;
         };
         /** StatusEvent */
         StatusEvent: {

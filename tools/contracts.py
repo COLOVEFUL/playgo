@@ -30,6 +30,7 @@ emit(
         for name, model in {
             "SessionView": wire.SessionView,
             "StateEvent": wire.StateEvent,
+            "ClocksEvent": wire.ClocksEvent,
             "ReviewControlReply": wire.ReviewControlReply,
             "ReviewEvent": wire.ReviewEvent,
             "HintLine": wire.HintFrame | wire.Failure,

@@ -1,5 +1,5 @@
 /** 未完局的版本随棋局变更，普通的秒级走时不改变版本。 */
-import { api, ApiError } from "./api";
+import { api, ApiError, order } from "./api";
 import { errPayloadText, errText, lang, t } from "./i18n";
 import { coordName, fmtClock } from "./domain/format";
 import { closeDialog, toast } from "./ui/dialog";
@@ -41,7 +41,7 @@ export function refreshSaveNotice(): void {
     btn.disabled = true;
     try {
       const view = await api<SessionView>("/api/game/retry-save", { revision: next.revision });
-      if (session?.revision === next.revision) setSession(view.session);
+      if (session?.revision === next.revision && order.http(view)) setSession(view.session);
       const remaining = error === "trial.save_failed" ? view.session?.trial_error : view.session?.error;
       if (!remaining) toast(t("save.retry_ok"));
       else toast(errPayloadText({ code: remaining, args: {} }), true);
@@ -78,7 +78,7 @@ export function savedInfo(saved: PausedGame, showPhase = true): string {
 
 /** 不把 REST 旧快照覆盖到 WS 先到的 AI 回复上。 */
 export function acceptGame(game: GameReply, decision: Decision): void {
-  if (session?.revision === decision.revision) {
+  if (session?.revision === decision.revision && game.session && order.http({ ...game, session:game.session })) {
     syncMenuGame(game, game.session);
   } else if (currentGame()?.id !== game.id) {
     throw new ApiError("game.stale", {});
@@ -91,7 +91,7 @@ export async function suspendGame(btn: HTMLButtonElement): Promise<void> {
   btn.disabled = true;
   try {
     const view = await api<SessionView>("/api/game/suspend", { revision });
-    if (session.revision === revision) syncMenuGame(null, view.session);
+    if (session.revision === revision && order.http(view)) syncMenuGame(null, view.session);
     if (session?.revision === view.session?.revision) {
       showScreen("menu");
       toast(t("save.done"));
@@ -164,7 +164,7 @@ export async function restoreTrial(trial: TrialSummary, button: HTMLButtonElemen
 export async function protect(kind: Action): Promise<Decision | null> {
   if (!serverKnown) {
     const fallback = await api<SessionView>("/api/state");
-    if (!serverKnown) syncMenuGame(fallback.game, fallback.session);
+    if (!serverKnown && order.http(fallback)) syncMenuGame(fallback.game, fallback.session);
   }
   // 旧服务没有原子替换能力；一次空盘查询也不能证明提交时仍为空盘。
   if (!session?.revision) throw new Error(t("save.legacy"));

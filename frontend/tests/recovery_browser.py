@@ -386,6 +386,8 @@ def ordered_update(ctx, url, *, legacy):
             json.dumps(
                 {
                     "type": "clocks",
+                    "instance_id":active["instance_id"],
+                    "state_seq":active["state_seq"]+1,
                     "clocks": clocks,
                     "revision": active["session"]["revision"],
                     "to_play": 2,
@@ -399,6 +401,55 @@ def ordered_update(ctx, url, *, legacy):
         expect(page.locator(".resume-time")).to_contain_text("26:57")
     page.close()
     print("通过：旧服务拦截" if legacy else "通过：菜单时钟乱序")
+
+
+def recover_missing_state(ctx, url):
+    """页面只读补齐缺口，晚到请求和上一连接不能覆盖新状态。"""
+    view = ctx.request.get(url + "/api/state").json()
+    page = ctx.new_page()
+    sockets, posts = [], []
+    page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+    page.route("**/api/state", lambda route: route.fulfill(json=view))
+    page.on("request", lambda req: posts.append(req.url) if req.method == "POST" else None)
+    menu(page, url)
+
+    def state(seq, name, instance=None):
+        result = copy.deepcopy(view)
+        result.update(state_seq=seq, instance_id=instance or view["instance_id"])
+        result["game"]["names"]["black"] = name
+        return result
+
+    n = view["state_seq"]
+    page.route("**/api/state", lambda route: route.fulfill(json=state(n + 3, "Recovered")), times=1)
+    clock = {
+        "type": "clocks",
+        "instance_id": view["instance_id"],
+        "state_seq": n + 3,
+        "revision": view["session"]["revision"],
+        "clocks": view["game"]["clocks"],
+        "to_play": 2,
+        "status": "playing",
+    }
+    with page.expect_response("**/api/state"):
+        sockets[0].send(json.dumps(clock))
+    card = page.locator("#card-resume")
+    expect(card).to_contain_text("Recovered")
+    sockets[0].send(json.dumps({"type": "state", **state(n + 2, "Late")}))
+    page.evaluate("()=>new Promise(requestAnimationFrame)")
+    expect(card).to_contain_text("Recovered")
+    sockets[0].close()
+    deadline = time.monotonic() + 5
+    while len(sockets) < 2 and time.monotonic() < deadline:
+        page.wait_for_timeout(40)
+    assert len(sockets) == 2
+    sockets[1].send(json.dumps({"type": "state", **state(0, "Restarted", "other")}))
+    expect(card).to_contain_text("Restarted")
+    sockets[1].send(json.dumps({"type": "state", **state(n + 5, "Obsolete")}))
+    page.evaluate("()=>new Promise(requestAnimationFrame)")
+    expect(card).to_contain_text("Restarted")
+    assert not posts
+    page.close()
+    print("通过：时钟缺口只读重同步，换实例拒绝旧状态")
 
 
 def analysis_accuracy(ctx, url):
@@ -460,6 +511,7 @@ def analysis_accuracy(ctx, url):
     game.update(to_play=1, last_move=None)
 
     def send():
+        view["state_seq"]+=1
         sockets[0].send(json.dumps({"type": "state", **view}))
 
     send()
@@ -1898,6 +1950,7 @@ def main():
                 practice_review(ctx, url, folder)
                 practice_order(ctx, url, folder)
                 review_curve_layout(ctx, url, folder)
+                recover_missing_state(ctx,url)
                 ordered_update(ctx, url, legacy=False)
                 ordered_update(ctx, url, legacy=True)
                 terminal_retry(page, folder)
