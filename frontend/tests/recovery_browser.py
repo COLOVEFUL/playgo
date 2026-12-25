@@ -17,7 +17,6 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
 FRONTEND = Path(__file__).resolve().parents[1]
@@ -39,14 +38,12 @@ def isolated_server(root):
         cwd=FRONTEND,
         check=True,
     )
-    from playgo.main import app  # noqa: PLC0415
+    from playgo.__main__ import create_server  # noqa: PLC0415
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        server = uvicorn.Server(
-            uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
-        )
+        server = create_server(sock.getsockname()[1], log_level="warning")
         worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         worker.start()
         try:
@@ -202,6 +199,11 @@ def board_size(ctx, url):
     slider.press("Escape")
     expect(toggle).to_be_focused()
     expect(slider).to_be_hidden()
+    expect(page.locator("#nav-exit")).to_have_accessible_name("Exit PlayGo")
+    page.click("#nav-exit")
+    expect(page.locator("#exit-cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#nav-exit")).to_be_focused()
     # 低高度横屏的自适应档也要能向两侧调整，棋钟不能把底边挤出视口。
     page.set_viewport_size({"width": 568, "height": 320})
     toggle.click()
@@ -1027,6 +1029,9 @@ def trial_rotation(ctx, url, folder):
     first, formal, paused, second = trial_start(page, current, folder)
     page.click("#btn-review")
     expect(page.locator("#rv-label")).to_have_text("1 / 3")
+    page.click("#nav-exit")
+    page.click("#exit-cancel")
+    expect(page.locator("#rv-label")).to_have_text("1 / 3")
     page.click("#rv-next")
     canvas = page.locator("#rv-canvas")
     edge = canvas.bounding_box()["width"] / 10
@@ -1130,6 +1135,62 @@ def trial_save_retry(page, folder):
     print("通过：试下写入失败保留两盘，允许原地重试")
 
 
+def exit_program(ctx, url, folder):
+    # 最后运行，真实关闭绑定临时端口的服务。
+    first, second = ctx.new_page(), ctx.new_page()
+    sockets, requests = [], []
+    for page in (first, second):
+        page.clock.install()
+        page.on("websocket", lambda ws: sockets.append(ws))
+        page.on("request", lambda req: requests.append(req.url))
+        menu(page, url)
+    first.click("#nav-records")
+    expect(first.locator("#lib-home")).to_be_visible()
+    button = first.get_by_role("button", name="退出程序", exact=True)
+    button.press("Enter")
+    expect(first.locator("#exit-cancel")).to_be_focused()
+    first.keyboard.press("Escape")
+    expect(button).to_be_focused()
+    assert url + "/api/app/exit" not in requests
+    second.click("#nav-lang")
+    second.set_viewport_size({"width": 320, "height": 640})
+    expect(second.locator("#nav-exit")).to_have_accessible_name("Exit PlayGo")
+    assert second.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
+    second.route("**/api/app/exit", lambda route: route.fulfill(status=404), times=1)
+    second.click("#nav-exit")
+    second.click("#exit-confirm")
+    expect(second.locator("#exit-dialog [role=alert]")).to_contain_text("Ctrl+C")
+    second.click("#exit-cancel")
+    second.route("**/api/app/exit", lambda route: route.abort(), times=1)
+    second.click("#nav-exit")
+    second.click("#exit-confirm")
+    expect(second.locator("#exit-dialog [role=alert]")).to_contain_text("Could not confirm")
+    second.click("#exit-cancel")
+    # 此时为上一场景结束的试下，阻断实际写入，验证失败后可以重试。
+    barrier = folder / ".trials.json.tmp"
+    barrier.mkdir()
+    try:
+        button.click()
+        first.click("#exit-confirm")
+        expect(first.locator("#exit-dialog [role=alert]")).to_contain_text("试下保存失败")
+        assert ctx.request.get(url + "/api/state").ok
+    finally:
+        barrier.rmdir()
+    requests.clear()
+    first.locator("#exit-confirm").evaluate("b => { b.click(); b.click(); }")
+    expect(first.locator("#exit-screen")).to_contain_text("PlayGo 已退出")
+    expect(second.locator("#exit-screen")).to_contain_text("KataGo has stopped")
+    assert requests.count(url + "/api/app/exit") == 1
+    assert len(sockets) == 2
+    requests.clear()
+    for page in (first, second):
+        page.clock.fast_forward(6000)
+        expect(page.locator("#nav-exit")).to_be_hidden()
+    assert len(sockets) == 2
+    assert not requests, requests
+    print("通过：退出确认、旧服务、断线、保存失败、重复点击、双语双页停止轮询与重连")
+
+
 def main():
     with (
         TemporaryDirectory(prefix="playgo-ui-") as tmp,
@@ -1158,6 +1219,7 @@ def main():
                 terminal_retry(page, folder)
                 trial_source(ctx, url, folder)
                 trial_rotation(ctx, url, folder)
+                exit_program(ctx, url, folder)
                 ctx.close()
                 assert not errors, errors
             finally:

@@ -9,6 +9,7 @@ import hashlib
 import io
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -278,6 +279,69 @@ def test_interrupted_query_does_not_restart_new_engine(fake_dirs, monkeypatch):
         await mgr.shutdown()
 
     monkeypatch.setattr(katago.KataGoEngine, "start", start)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("switching", [False, True])
+def test_shutdown_reaps_starting_engine_without_fallback(fake_dirs, monkeypatch, switching):
+    async def scenario():
+        _install("cpu", "gpu")
+        mgr = EngineManager()
+        created = asyncio.Event()
+        process = Mock(
+            returncode=None, stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader()
+        )
+        process.wait = AsyncMock(return_value=0)
+
+        async def launch(*args, **kwargs):
+            created.set()
+            # 退出时可能刚创建子进程，还没拿到进程句柄。
+            await asyncio.sleep(0)
+            return process
+
+        spawn = AsyncMock(side_effect=launch)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        task = asyncio.create_task(mgr.select("cpu") if switching else mgr.ensure_started())
+        await asyncio.wait_for(created.wait(), 2)
+        if switching:
+            await asyncio.sleep(0.02)
+        await asyncio.wait_for(mgr.shutdown(), 2)
+        with pytest.raises(EngineError):
+            await task
+        with pytest.raises(EngineError):
+            await mgr.ensure_started()
+        with pytest.raises(EngineError):
+            await mgr.restart()
+        spawn.assert_awaited_once()
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+        assert mgr.engine is None
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_does_not_retry_interrupted_query(fake_dirs, monkeypatch):
+    async def scenario():
+        _install("cpu")
+        mgr = EngineManager()
+        pkg = settings.PACKAGES["cpu"]
+        engine = mgr.engine = katago.KataGoEngine(pkg.exe, pkg.model, pkg.backend)
+        engine.ready = True
+        engine.proc = Mock(returncode=None, wait=AsyncMock(), stdin=Mock(drain=AsyncMock()))
+        process = engine.proc
+        restart = AsyncMock()
+        monkeypatch.setattr(mgr, "restart", restart)
+        query = asyncio.create_task(mgr.analyze([], to_move=1, max_visits=50))
+        await asyncio.sleep(0)
+        assert engine._pending
+        await mgr.shutdown()
+        await mgr.shutdown()
+        with pytest.raises(EngineError):
+            await query
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+        restart.assert_not_awaited()
+
     asyncio.run(scenario())
 
 

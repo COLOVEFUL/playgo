@@ -11,6 +11,12 @@
 - [board.ts](../../frontend/src/board.ts) 以同一套间距绘制和命中交叉点，棋盘边距至少一格，`coordName` 传实际路数。9 路取三线四角与中心，13 路取四线四角与中心，19 路标九星。换尺寸先清推荐、实战点、变化与归属。回放和切语言先恢复尺寸再重放。
 - 最近标号的 1／2／5 手由 `hint-panel.ts` 和 `playgo.recent` 共享，默认一手。`GoBoard.setHistory(moves, end)` 从已走前缀倒数非停着，保留实际手数。先限定名额，再按当前盘面过滤被提走的子和重复点，同点只留最新。初始摆子不编号，点目优先画叉。
 
+## 退出程序
+
+[启动入口](../../backend/src/playgo/__main__.py) 持有本实例的 Uvicorn Server。顶栏确认时向 `POST /api/app/exit` 发送打开弹窗时的 `{revision}`，要求本机同源 JSON。保存失败、版本过期、终局待存或下载进行中时保留服务。未绑定退出回调的外部托管返回 `app.exit_unavailable`。
+
+服务在首次等待前完成正式局或试下的写盘和会话隔离，再停止工作并[回收引擎](katago-runtime.md#退出与回收)。退出任务独立于请求连接。收到 `{exiting: true}` 或 WS 的 `exiting` 事件后页面停止交互与重连，普通断线仍自动恢复。关标签页不会发送退出请求。
+
 ## 合法性与回退
 
 [rules.py](../../backend/src/playgo/rules.py) 的 `Board` 从开局摆子及先手建立历史。落子先处理对方无气棋块，再检查己方存活和重复。当前重复键为 `(bytes(grid), opponent(color))`，含下一行棋方。停着不会加入该键。判断回归时按实际键核对，避免仅凭旧注释中的「位置」二字改成只比较棋盘。

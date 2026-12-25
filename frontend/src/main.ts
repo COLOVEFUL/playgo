@@ -9,7 +9,8 @@ import "./board-scale.css";
 import { boardScaleControl, collapseScale } from "./board-scale";
 import { openKit } from "./kit-picker";
 import { icon } from "./icons";
-import { api, connectWs, onWs } from "./api";
+import { api, connectWs, disconnectWs, onWs } from "./api";
+import { confirmExit } from "./exit";
 import { initLang, lang, onLangChange, setLang, t } from "./i18n";
 import type { EngineStatus, WsEvent } from "./types";
 import { initMenu, refreshMenu, refreshResume } from "./screens/menu";
@@ -36,6 +37,7 @@ app.innerHTML = `
     <span class="mode-chip" id="top-chip" style="display:none"></span>
     <button class="icon-btn" id="nav-kit">${icon("board")}<span></span></button>
     <button class="icon-btn" id="nav-lang" title="${t("app.lang_tip")}">EN</button>
+    <button class="icon-btn" id="nav-exit" aria-haspopup="dialog">${icon("power")}<span></span></button>
   </header>
   <div id="save-notice" role="alert" hidden><span></span><button class="btn" id="retry-save"></button></div>
   <section class="screen" id="screen-menu"></section>
@@ -61,6 +63,9 @@ function updateHeader(): void {
   const langBtn = document.getElementById("nav-lang")!;
   langBtn.textContent = lang() === "zh" ? "EN" : "中";
   langBtn.title = t("app.lang_tip");
+  const exit = document.getElementById("nav-exit")!;
+  exit.querySelector("span")!.textContent = exit.title = t("nav.exit");
+  exit.setAttribute("aria-label", exit.title);
   document.getElementById("nav-records")!.title = t("app.records_tip");
 }
 
@@ -189,9 +194,28 @@ document.getElementById("nav-review")!.onclick = () => {
 };
 window.addEventListener("review-loaded", () => { refreshNav(); refreshResume(); });
 document.getElementById("nav-kit")!.addEventListener("click", openKit);
+document.getElementById("nav-exit")!.onclick = () => confirmExit(session?.revision, finishExit);
 document.getElementById("nav-lang")!.addEventListener("click", () => {
   setLang(lang() === "zh" ? "en" : "zh");
 });
+
+/** 退出响应和广播可能先后抵达。保留原有节点供在途回调收尾。 */
+function finishExit(): void {
+  if (app.hidden) return;
+  disconnectWs();
+  app.hidden = true;
+  app.querySelector(".screen.active")?.classList.remove("active");
+  deactivatePlay();
+  deactivateReview();
+  document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach(d => d.close());
+  const notice = document.createElement("main");
+  notice.id = "exit-screen";
+  notice.tabIndex = -1;
+  notice.innerHTML = `<span class="logo"><span class="badge">弈</span></span>
+    <h1>${t("exit.done")}</h1><p>${t("exit.close_tab")}</p>`;
+  document.body.append(notice);
+  notice.focus();
+}
 
 // 语言切换：重建三屏并重放当前状态（棋局在后端，曲线历史等模块内保留）
 onLangChange(() => {
@@ -216,6 +240,9 @@ export function setEngineStatus(s: EngineStatus): void {
 
 onWs((ev: WsEvent) => {
   switch (ev.type) {
+    case "exiting":
+      finishExit();
+      return;
     case "engine":
     case "engine_restarted":
       engineStatus = ev.engine;

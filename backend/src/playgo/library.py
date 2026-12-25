@@ -269,9 +269,14 @@ class RecordIndex:
             else:
                 self._write_failed = False
 
-    async def close(self) -> None:
+    async def close(self, *, cancel_scan: bool = False) -> None:
         if self.task:
-            await self.task
+            if cancel_scan and not self.task.done():
+                # 大库无需扫完才能退出，已提交的游标仍由写入任务落盘。
+                self.task.cancel()
+                await asyncio.gather(self.task, return_exceptions=True)
+            else:
+                await self.task
         if self._writer:
             await self._writer
 

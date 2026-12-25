@@ -89,6 +89,10 @@ on your own machine, no account, no network required after setup.
   and keeps finished games out of the resume list. It preserves incomplete saves for inspection.
   On a server without game protection, you can browse records and finish the current game.
   Update the server and refresh before starting another game. Reopen externally edited records before takeover.
+- **Exit PlayGo** in the top right (the power icon on narrow screens) asks for confirmation,
+  saves your unfinished game or trial, and stops the local server and KataGo. You can then
+  close all tabs connected to that server. If saving fails, PlayGo stays open so you can
+  retry. Wait for any engine download and installation to finish before exiting.
 - **Reading analysis** — Black's win-rate curve leaves gaps for moves without reports. Changes compare
   the mover's win rate before and after play. Losses use the top pick when available. Scoring shows
   board area, komi and the winning margin in points.
@@ -417,6 +421,8 @@ Switching languages preserves the board size and position.
 summary, recovery indicator and save error. `session.trials` lists the most recent trial first.
 `session.trial_error` reports trial errors separately. Restore a trial via `POST /api/session/trial`
 with `id` and `revision`. Add `decision="suspend"` when pausing an active regular game.
+`POST /api/app/exit` accepts local same-origin JSON with the `revision` shown at confirmation.
+Tabs that receive the `exiting` event stop reconnecting.
 Send `revision` with `POST /api/game/suspend`,
 `/api/game/restore` or `/api/game/retry-save`. Conflicting new games, takeovers and restores
 return 409. Confirm with the original revision and an explicit decision. Resigning and confirming
@@ -441,17 +447,17 @@ the pick's coordinates, win rate and lead. A pass has a `null` point.
 REST: `GET /api/state` · `POST /api/game/new|move|pass|resign|undo|dead-stones|confirm-score` ·
 `GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/records/cursor` · `POST /api/review/analyze` · `POST /api/review/practice` ·
 `GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves` (NDJSON) · `POST /api/hint/variation` (NDJSON) · `POST /api/review/takeover` ·
-`GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select`
+`GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select` · `POST /api/app/exit`
 
 WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
-`review_progress|done|error`, `error`.
+`review_progress|done|error`, `error`, `exiting`.
 
 ## 🛠️ Technology choices
 
 | Layer | Choice | Why |
 |---|---|---|
 | Backend | **Python 3.11+ / FastAPI / uvicorn** | subprocess management and async I/O for the engine pipes; typed request models; first-class WebSocket |
-| Backend tooling | **uv** (deps + venv), **ruff** (lint/format), **pytest** | modern, fast, one-file config; the package builds via `uv_build` so `uv run uvicorn playgo.main:app` just works |
+| Backend tooling | **uv** (deps + venv), **ruff** (lint/format), **pytest** | Built with `uv_build`. Run the local server with `uv run python -m playgo` |
 | Frontend | **TypeScript + Canvas 2D, Vite** | a Go board is one big custom-drawn surface; no framework overhead (~40 KB gz), full control of rendering, DPR-correct drawing |
 | Charts | hand-rolled canvas lines, colors validated for CVD | the win-rate curve is one diverging series; a charting library would outweigh it |
 | Audio | WebAudio synthesis | zero audio assets to license or ship |
@@ -511,8 +517,11 @@ double-click  start.bat
 
 The launcher builds the frontend if needed, syncs the backend dependencies and
 opens your browser when the [PlayGo home page](http://127.0.0.1:8900/) is ready.
-Keep the terminal open while playing. Press `Ctrl+C` to stop the server.
+Keep the terminal open while playing. Select **Exit PlayGo** in the top right and
+confirm, or press `Ctrl+C` in the terminal to stop the server.
 Double-click again to reopen the running game without restarting it.
+When upgrading from an earlier version, stop the old server, rebuild the frontend
+and start PlayGo with the updated launcher.
 If the browser does not open, use the link above. If startup fails, the terminal
 stays open so you can read the error.
 
@@ -529,7 +538,7 @@ cd ../backend
 uv sync                  # add --group dev for pytest/ruff/ty
 
 # 3. Run the server (it also serves frontend/dist at /)
-uv run uvicorn playgo.main:app --host 127.0.0.1 --port 8900
+uv run python -m playgo --port 8900
 
 # 4. Open http://127.0.0.1:8900
 ```
@@ -586,7 +595,7 @@ Or manually, in two terminals:
 # terminal 1 — backend (do NOT add --reload: on Windows, reload mode
 # disables asyncio subprocesses and the KataGo engine cannot start;
 # restart manually after backend changes)
-cd backend && uv run uvicorn playgo.main:app --port 8900
+cd backend && uv run python -m playgo --port 8900
 
 # terminal 2 — Vite dev server with /api and /ws proxied to 8900
 cd frontend && npm run dev    # http://localhost:5173

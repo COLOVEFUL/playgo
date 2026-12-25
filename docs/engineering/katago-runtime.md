@@ -43,6 +43,10 @@
 4. 停止或意外退出使挂起查询收到 `engine.exited`。经管理器的普通 `analyze/pick_move` 遇到它或 `engine.analyze_timeout` 时走 `_retry_on_wedge`，只重试一次。`restart(failed=...)` 在锁中核对失败实例，已切换则复用新实例。直接调用绑定实例的实时推荐、整谱分析等自有中止规则。
 5. 切换或下载成功重启前取消推荐，之后清理单次推荐、形势和复盘快搜缓存，调用 `schedule_ai()` 再广播 `engine_restarted`。两屏清旧推荐及实时归属，保留棋谱和整谱结果。若引擎就绪晚于首报，当前页仅在仍启用、无结果且无在途请求时重发。
 
+## 退出与回收
+
+确认退出并写好进度后，`EngineManager.begin_shutdown()` 禁止启动、回落和查询重试。正在创建的进程先取得句柄，再从就绪检查返回并由管理器回收。关闭与切换使用同一把锁。等待子进程退出时保留管道读取，最后收回读取任务。只操作本实例创建的进程，不按名称结束其他 KataGo。
+
 ## 下载与发行
 
 [downloader.py](../../backend/src/playgo/downloader.py) 的下载批次按项执行。工作线程由 `asyncio.to_thread` 驱动，进度先经 `loop.call_soon_threadsafe` 回主循环创建 WS 广播任务。[menu.ts](../../frontend/src/screens/menu.ts) 按下载项 ID 更新所有共享进度行。已有批次返回 `download.busy`，没有有效项目返回 `download.no_items`。

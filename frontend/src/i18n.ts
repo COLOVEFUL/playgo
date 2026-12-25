@@ -70,6 +70,9 @@ export function t(key: MsgKey, params?: Record<string, string | number>): string
 
 // ── 错误码 → 文案（与后端 errors.py 的 code 一一对应） ──
 const ERR_KEY: Record<string, MsgKey> = {
+  "app.exit_unavailable": "exit.unavailable",
+  "app.exit_forbidden": "exit.forbidden",
+  "app.exiting": "exit.busy",
   "game.conflict": "err.game_conflict",
   "game.stale": "err.game_stale",
   "recovery.save_failed": "err.save_failed",

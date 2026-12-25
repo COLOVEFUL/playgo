@@ -26,6 +26,18 @@ export function onWs(listener: (ev: WsEvent) => void): () => void {
 let ws: WebSocket | null = null;
 let analysisEngine: string | undefined;
 let wsTimer: ReturnType<typeof setInterval> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** 只有服务明确确认退出后才停止重连。 */
+export function disconnectWs(): void {
+  clearTimeout(reconnectTimer);
+  if (wsTimer) clearInterval(wsTimer);
+  if (ws) {
+    ws.onmessage = ws.onopen = ws.onclose = null;
+    ws.close();
+    ws = null;
+  }
+}
 
 export function connectWs(): void {
   const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -48,7 +60,7 @@ export function connectWs(): void {
     }
   };
   ws.onclose = () => {
-    setTimeout(connectWs, 1500); // 断线重连
+    reconnectTimer = setTimeout(connectWs, 1500); // 断线重连
   };
   ws.onopen = () => {
     if (wsTimer) clearInterval(wsTimer);
@@ -74,6 +86,9 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
       /* ignore */
     }
     // 旧服务不认识保护入口。切勿退回会静默替换原局的旧 POST。
+    if (path === "/api/app/exit" && [404, 405].includes(res.status)) {
+      throw new ApiError("app.exit_unavailable", {});
+    }
     if (path.startsWith("/api/session/") && [404, 405].includes(res.status) && typeof detail === "string") {
       throw new Error(t("save.legacy"));
     }

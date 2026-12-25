@@ -1,6 +1,6 @@
 """FastAPI 入口：对局 API + WebSocket 实时通道 + 前端静态托管。
 
-用法：uv run uvicorn playgo.main:app --port 8900
+用法：uv run python -m playgo
 """
 
 from __future__ import annotations
@@ -9,11 +9,12 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import re
 import time
 import uuid
 from typing import TYPE_CHECKING, Literal
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -49,12 +50,29 @@ from playgo.trials import TrialStore
 from playgo.variations import variation_stream
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Callable
     from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("playgo.main")
 
-app = FastAPI(title="弈 · PlayGo")
+
+async def _require_running() -> None:
+    # FastAPI 读取请求体之后再检查，阻止已建立连接上的迟到请求。
+    if state.exit_task is not None:
+        raise HTTPException(503, err_detail("app.exiting"))
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    await startup()
+    try:
+        yield
+    finally:
+        await shutdown()
+
+
+app = FastAPI(title="弈 · PlayGo", dependencies=[Depends(_require_running)], lifespan=_lifespan)
 
 
 class AppState:
@@ -69,6 +87,9 @@ class AppState:
         self.hints = HintService()
         self.downloads = DownloadManager()
         self.clients: set[WebSocket] = set()
+        self.request_exit: Callable[[], None] | None = None
+        self.exit_task: asyncio.Task | None = None
+        self.warmup: asyncio.Task | None = None
         self.ticker: asyncio.Task | None = None
         self._ai_task: asyncio.Task | None = None
         # 缓存键为完整着法序列（悔棋重下同手数也会失效），值为分析结果
@@ -444,6 +465,43 @@ async def get_state() -> dict:
         "engine": state.engine.status(),
         "downloading": state.downloads.busy,
     }
+
+
+@app.post("/api/app/exit")
+async def exit_app(req: GameAction, request: Request) -> dict:
+    """只有本机同源页面可以请求停止拥有当前应用的服务。"""
+    host = request.headers.get("host", "")
+    if (
+        not request.client
+        or request.client.host not in {"127.0.0.1", "::1"}
+        or not re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", host)
+        or request.headers.get("origin") != f"{request.url.scheme}://{host}"
+        or request.headers.get("content-type", "").split(";")[0].strip() != "application/json"
+    ):
+        raise HTTPException(403, err_detail("app.exit_forbidden"))
+    if not state.request_exit:
+        raise HTTPException(409, err_detail("app.exit_unavailable"))
+    state.check(req.revision, required=True)
+    if state.downloads.busy:
+        raise HTTPException(409, err_detail("download.busy"))
+    if state.recovery.pending is not None:
+        raise HTTPException(409, err_detail("recovery.result_pending"))
+    if state.recovery.error == "recovery.result_invalid":
+        raise HTTPException(409, err_detail("recovery.result_invalid"))
+
+    # 写盘成功前不打断原局，首次让出事件循环前禁止换局、计时和迟到的应手。
+    g = state.game
+    if g and g.cfg.takeover:
+        state.save_trial(g, required=True)
+    elif g and g.status != STATUS_ENDED:
+        state.save(g, required=True)
+    state.game = None
+    state.revision = uuid.uuid4().hex
+    state.stop_ai()
+    state.engine.begin_shutdown()
+    state.exit_task = asyncio.create_task(_finish_exit(state.request_exit))
+    await asyncio.shield(state.exit_task)
+    return {"exiting": True}
 
 
 @app.post("/api/session/new")
@@ -1541,7 +1599,6 @@ async def _ticker() -> None:
             state.emit_state(clocks_only=previous == state.recovery.error)
 
 
-@app.on_event("startup")
 async def startup() -> None:
     state.recovery.load(settings.RECORDS_DIR)
     state.trials.load(settings.RECORDS_DIR)
@@ -1568,15 +1625,31 @@ async def startup() -> None:
             log.warning("引擎不可用: %s", e)
             await state.broadcast({"type": "engine", "engine": state.engine.status()})
 
-    asyncio.create_task(_warm_engine())
+    state.warmup = asyncio.create_task(_warm_engine())
 
 
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    reviews = [job["task"] for job in state.review_jobs.values() if job.get("task")]
-    for task in reviews:
+async def _stop_analysis() -> None:
+    state.engine.begin_shutdown()
+    tasks = [job["task"] for job in state.review_jobs.values() if job.get("task")]
+    tasks.extend(t for t in (state.ticker, state.warmup, state._ai_task) if t)
+    for task in tasks:
         task.cancel()
-    await asyncio.gather(*reviews, return_exceptions=True)
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await state.hints.cancel_all()
+    await state.engine.shutdown()
+
+
+async def _finish_exit(stop: Callable[[], None]) -> None:
+    """不依赖发起退出的标签页保持连接。先回收引擎，再通知页面和服务。"""
+    try:
+        await _stop_analysis()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(state.broadcast({"type": "exiting"}), timeout=1)
+    finally:
+        stop()
+
+
+async def shutdown() -> None:
     g = state.game
     if state.recovery.pending is not None:
         await finalize_game()
@@ -1584,14 +1657,12 @@ async def shutdown() -> None:
         state.save_trial(g)
     elif g and g.status != STATUS_ENDED:
         state.save(g)
-    if state.ticker:
-        state.ticker.cancel()
-    if state._ai_task and not state._ai_task.done():
-        state._ai_task.cancel()
-    await state.hints.cancel_all()
-    await state.engine.shutdown()
+    if state.exit_task:
+        await asyncio.shield(state.exit_task)
+    else:
+        await _stop_analysis()
     if state.library:
-        await state.library.close()
+        await state.library.close(cancel_scan=True)
 
 
 # ── 前端静态托管 ─────────────────────────────────────────

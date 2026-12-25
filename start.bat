@@ -43,7 +43,7 @@ uv sync || goto failed
 
 rem 等首页可访问后再打开浏览器，不阻塞下方的服务启动。
 echo [PlayGo] 正在启动 %PLAYGO_URL%
-echo [PlayGo] 请保留此窗口。按 Ctrl+C 停止服务。
+echo [PlayGo] 请保留此窗口。点击页面右上角的「退出程序」或按 Ctrl+C 停止服务。
 start "" /b powershell.exe -NoProfile -NonInteractive -Command ^
   "$ProgressPreference = 'SilentlyContinue';" ^
   "$deadline = (Get-Date).AddSeconds(30);" ^
@@ -54,7 +54,7 @@ start "" /b powershell.exe -NoProfile -NonInteractive -Command ^
   "  } catch {}" ^
   "  Start-Sleep -Milliseconds 250" ^
   "}; Write-Host '[PlayGo]' $env:PLAYGO_URL"
-uv run --no-sync uvicorn playgo.main:app --host 127.0.0.1 --port 8900 || goto failed
+uv run --no-sync python -m playgo || goto failed
 exit /b 0
 
 :failed

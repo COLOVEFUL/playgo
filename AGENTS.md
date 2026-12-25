@@ -6,7 +6,7 @@
 
 - **重启前先检查并保护未完棋局。** 每个服务最多一盘活动棋，返回菜单不会停表或暂停 AI。`dev.bat` 会强制停止 8900 上的服务并重建前端。
 - 测试开局、接管、终局、恢复或大棋谱库时，**用独立实例和临时棋谱目录**。确认前端连到测试端口，避免写入用户的 `records/`。
-- `start.bat` 会复用已有服务和前端产物。后端改动需重启，静态页面改动需重新构建。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
+- `start.bat` 会复用已有服务和前端产物。后端改动需重启，静态页面改动需重新构建。用 `python -m playgo` 绑定本机退出操作。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
 - 引擎程序、模型、`choice.json` 和 `KataGoData/` 不入库。`package.bat` 重建 `dist-app/`，按白名单打包 CPU 轻量引擎、模型及许可。
 
 ## OpenSpec 与交付
@@ -35,7 +35,7 @@
 | --- | --- |
 | 普通开局、悔棋、路数、棋盘绘制、最近落子、菜单往返 | [对局](openspec/specs/game-session/spec.md) |
 | 棋桌、棋具、棋盘缩放、开局预设、键盘与布局 | [界面](openspec/specs/interface-navigation/spec.md) |
-| 未完局保护、保存暂离、恢复文件、版本冲突 | [恢复与保护](openspec/specs/game-recovery/spec.md) |
+| 未完局保护、保存暂离、恢复文件、版本冲突、退出保存 | [恢复与保护](openspec/specs/game-recovery/spec.md) |
 | 提子、自杀、超级劫、合法性试探 | [棋规](openspec/specs/go-rules/spec.md) |
 | 主时、读秒、超时判负 | [计时](openspec/specs/time-control/spec.md) |
 | 双停、死活改判、计分、恢复与确认 | [点目](openspec/specs/scoring/spec.md) |
@@ -47,7 +47,7 @@
 | 上一手、一选、胜率变化、损目、色阶与评级 | [着手评级](openspec/specs/move-grading/spec.md) |
 | 候选或实战主线、预览、应手与退出 | [只读变化图](openspec/specs/variations/spec.md) |
 | 地盘归属、死子预览与推荐叠加 | [形势判断](openspec/specs/territory-estimation/spec.md) |
-| 启动、选择、回落、切换、超时与重试 | [引擎运行](openspec/specs/ai-engine/spec.md) |
+| 启动、选择、回落、切换、超时与重试、退出程序 | [引擎运行](openspec/specs/ai-engine/spec.md) |
 | 下载、共享组件、旧模型升级、运行库与打包 | [引擎安装与发行](openspec/specs/engine-packages/spec.md) |
 | 人类棋风、快速练习、最强档、等级兼容与校准 | [AI 棋力](openspec/specs/ai-difficulty/spec.md) |
 
@@ -58,7 +58,7 @@
 | 目录 | 用途 | 命令 |
 | --- | --- | --- |
 | `backend/` | 安装依赖及开发工具 | `uv sync --group dev` |
-| `backend/` | 启动服务（端口空闲时） | `uv run uvicorn playgo.main:app --port 8900` |
+| `backend/` | 启动服务（端口空闲时） | `uv run python -m playgo --port 8900` |
 | `backend/` | 全量测试或只测超级劫 | `uv run pytest` 或 `uv run pytest tests/test_rules.py -k superko` |
 | `backend/` | 静态检查 | `uv run ruff check .` |
 | `backend/` | 引擎冒烟测试（需已安装引擎） | `uv run python scripts/smoke_engine.py` |

@@ -55,6 +55,12 @@ header .spacer { flex:1 }
 .icon-btn:hover { color:var(--jade); background:var(--soft) }
 #nav-lang { border:1px solid var(--panel-edge); min-width:32px; height:30px; font-size:13px; font-weight:600; position:relative; z-index:60 }
 #nav-kit { color:var(--jade) }
+#nav-exit { width:auto; flex:none; gap:6px; padding-inline:8px; font-size:14px; white-space:nowrap }
+#nav-exit:hover { color:var(--red); background:#ffefeb }
+@media(max-width:900px),(min-width:1041px) and (max-width:1160px) {
+  #nav-exit { padding-inline:5px }
+  #nav-exit span { display:none }
+}
 @media(max-width:800px) {
   header { gap:6px; padding:0 12px; flex-basis:52px }
   .mode-chip { display:none }
@@ -99,6 +105,17 @@ header .spacer { flex:1 }
 .dialog h2 { font-size:24px; margin-bottom:18px }
 .dialog .body { line-height:1.75 }
 .dialog .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:22px; justify-content:flex-end }
+#exit-dialog { width:min(440px,94vw) }
+#exit-dialog h2 { margin-bottom:10px }
+#exit-dialog [role=alert]:not(:empty) { margin-top:12px; color:var(--red) }
+#exit-confirm { color:white; background:var(--red); border-color:transparent }
+#exit-confirm:hover:enabled { background:#88332e }
+#exit-screen {
+  display:grid; justify-items:center; align-content:center; min-height:100dvh;
+  gap:10px; padding:24px; outline:none; text-align:center;
+}
+#exit-screen h1 { font-size:24px; margin-top:6px }
+#exit-screen p { color:var(--ink-dim); font-size:16px }
 .guard-games > div { display:grid; grid-template-columns:1fr auto; gap:4px 12px; padding:13px; border-left:3px solid var(--jade); margin-block:10px; background:var(--soft) }
 .guard-games strong { font-size:16px; overflow-wrap:anywhere }
 .guard-games b { grid-column:1/-1; font-weight:500; color:var(--jade) }

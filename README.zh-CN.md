@@ -59,6 +59,7 @@
   若终局存档未完成，请在退出前点「重试保存」。成功前不能另开新局或试下。已写入本机的待存结果会在重启时自动重试，
   已存谱的棋局不会再次进入对弈。缺少关键设置的恢复文件会保留并提示检查。
   旧服务无法保护换局时，仍可查看棋谱和继续原局。先完成原局，再更新服务并刷新页面。原谱被外部改动后需重新打开才能试下。
+- **退出程序**　点击右上角「退出程序」（窄窗显示电源图标）并确认。PlayGo 会保存未完棋局或试下，停止本机服务和 KataGo，所有连接到该服务的页面都可以关闭。保存失败时会留在原页面，排除故障后可重试。正在下载安装引擎组件时，请等安装完成后再退出。
 - **分析读数**　趋势为黑方胜率，按实际手数绘制，未分析的局面留空。候选和上一手按落子方显示，变化对比落子前，损失优先对比一选。点目分别显示盘面与贴目，胜差以目计。
 - **复盘本局**　终局存谱后直接打开这盘棋。复盘页选黑、白或双方，默认按本机人机局的玩家执色。「关键手练习」按失误程度精选最多三手，也可查看全部疑问手和恶手。两份清单都按手数从小到大排列，「下一题」从当前手往后找。
 - **读懂关键手**　胜率变化以落子方为准，比较落子前后，单位是百分点。「较一选」显示相对 AI 首选损失的目数。白棋胜率从 45% 升到 48% 时显示 +3.0，仍可能比一选少 3 目。揭晓后也可对照各选择的胜率变化。
@@ -290,6 +291,7 @@
 `GET /api/state` 和 WS 的 `state` 携带 `session`（版本、暂存摘要、重启恢复标记与保存错误）。
 `session.trials` 按最近使用顺序返回试下摘要，`session.trial_error` 单独标记错误。`POST /api/session/trial` 按 `id`、`revision` 恢复，需暂存正式棋时加 `decision="suspend"`。
 用当前 `revision` 调用 `POST /api/game/suspend`、`/api/game/restore` 或 `/api/game/retry-save`。
+`POST /api/app/exit` 仅接受本机同源 JSON 请求，携带确认时的 `revision`。收到 `exiting` 事件的页面会停止自动重连。
 认输和确认点目也必须提供当前 `revision`。接管需同时传入棋谱详情中的 `record_version` 和有效手数。
 `session.finishing` 表示终局存档待处理，服务优先处理 `records/.pending-result`。
 页面开局与接管使用强制携带版本的 `POST /api/session/new`、`POST /api/session/takeover`，旧服务无法执行这两个请求。
@@ -306,17 +308,17 @@
 REST：`GET /api/state` · `POST /api/game/new|move|pass|resign|undo|dead-stones|confirm-score` ·
 `GET /api/game/hint|territory` · `GET /api/records[/{file}]` · `POST /api/records/cursor` · `POST /api/review/analyze` · `POST /api/review/practice` ·
 `GET /api/review/hint` · `GET /api/game/hint/stream` · `GET /api/review/hint/stream?file&moves`（NDJSON）· `POST /api/hint/variation`（NDJSON）· `POST /api/review/takeover` ·
-`GET /api/engines/status` · `POST /api/engines/download`
+`GET /api/engines/status` · `POST /api/engines/download` · `POST /api/engines/select` · `POST /api/app/exit`
 
 WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
-`review_progress|done|error`、`error`。
+`review_progress|done|error`、`error`、`exiting`。
 
 ## 🛠️ 技术说明
 
 | 层 | 选型 | 理由 |
 |---|---|---|
 | 后端 | **Python 3.11+ / FastAPI / uvicorn** | 子进程与管道的异步管理；类型化请求模型；原生 WebSocket |
-| 后端工具 | **uv**（依赖+虚拟环境）、**ruff**（lint/format）、**pytest** | 现代、快速、单一配置；`uv_build` 打包后 `uv run uvicorn playgo.main:app` 开箱即用 |
+| 后端工具 | **uv**（依赖+虚拟环境）、**ruff**（lint/format）、**pytest** | 用 `uv_build` 打包，`uv run python -m playgo` 启动本机服务 |
 | 前端 | **TypeScript + Canvas 2D + Vite** | 棋盘是一整块自绘表面：无框架负担（产物约 40 KB gzip），渲染与 DPR 处理完全可控 |
 | 图表 | 手绘 Canvas 折线，配色经 CVD 校验 | 胜率曲线是单一分叉序列，引图表库得不偿失 |
 | 音效 | WebAudio 实时合成 | 无音频资源需要许可或分发 |
@@ -362,7 +364,8 @@ WS `/ws` 事件：`state`、`clocks`、`engine`、`download`、`saved`、
 ```
 
 脚本会按需构建前端、同步后端依赖，等 [PlayGo 首页](http://127.0.0.1:8900/) 就绪后自动打开浏览器。
-使用期间请保留启动窗口，按 `Ctrl+C` 可停止服务。再次双击会打开已有的 PlayGo，不会重启对局。
+使用期间请保留启动窗口。点击页面右上角「退出程序」并确认，或在启动窗口按 `Ctrl+C` 停止服务。再次双击会打开已有的 PlayGo，不会重启对局。
+从旧版升级时，先正常停止旧服务，重新构建前端，再用新版脚本启动。
 如果浏览器没有自动打开，可点击上面的链接。启动失败时窗口会保留报错信息。
 
 ### 手动分步
@@ -378,7 +381,7 @@ cd ../backend
 uv sync                  # 开发工具加 --group dev
 
 # 3. 启动服务（同时托管 frontend/dist）
-uv run uvicorn playgo.main:app --host 127.0.0.1 --port 8900
+uv run python -m playgo --port 8900
 
 # 4. 浏览器打开 http://127.0.0.1:8900
 ```
@@ -425,7 +428,7 @@ TensorRT、Transformer OpenCL、GPU 经典版、CPU 轻量版。启动失败会�
 ```bash
 # 终端 1 —— 后端（勿加 --reload：reload 模式在 Windows 上会禁用
 # asyncio 子进程，KataGo 引擎起不来；改代码后重启即可）
-cd backend && uv run uvicorn playgo.main:app --port 8900
+cd backend && uv run python -m playgo --port 8900
 
 # 终端 2 —— Vite 开发服务器（/api 与 /ws 代理到 8900）
 cd frontend && npm run dev    # http://localhost:5173

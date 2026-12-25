@@ -264,6 +264,7 @@ export interface SessionView {
 }
 
 export type GameReply = GameState & { session?: SessionInfo };
+export type ExitReply = { exiting: true };
 
 export interface ReviewStatus {
   file: string;
@@ -277,6 +278,7 @@ export interface ReviewStatus {
 
 /** WS 事件 */
 export type WsEvent =
+  | { type: "exiting" }
   | ({ type: "state" } & SessionView)
   | { type: "clocks"; revision?: string; clocks: Record<string, ClockView>; to_play: number; status: string }
   | { type: "engine"; engine: EngineStatus }

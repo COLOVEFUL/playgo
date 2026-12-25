@@ -126,8 +126,11 @@ class EngineError(PlayGoError):
 class KataGoEngine:
     """单进程 analysis 引擎。所有方法线程安全（内部 asyncio 锁）。"""
 
-    def __init__(self, exe: Path, model: Path, backend: str) -> None:
+    def __init__(
+        self, exe: Path, model: Path, backend: str, *, closing: asyncio.Event | None = None
+    ) -> None:
         self.exe = exe
+        self._closing = closing
         self.model = model
         self.backend = backend
         self.version: str | None = None  # 按运行中进程的输出识别，允许旧版离线启动
@@ -237,6 +240,8 @@ class KataGoEngine:
     async def _wait_ready(self) -> None:
         """等待就绪：stderr 出现就绪标记，或 stdout 收到任何 JSON。"""
         while self.proc and self.proc.returncode is None:
+            if self._closing and self._closing.is_set():
+                raise EngineError(code="engine.exited")
             if self._ready_line_seen or self._any_response_seen:
                 return
             await asyncio.sleep(0.1)
@@ -317,12 +322,16 @@ class KataGoEngine:
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(EngineError("引擎进程已退出", code="engine.exited"))
-        for t in (self._reader, self._watcher):
-            if t:
-                t.cancel()
-        if self.proc and self.proc.returncode is None:
-            self.proc.kill()
+        if self.proc:
+            if self.proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    self.proc.kill()
+            # 保持读取管道直到子进程退出，避免积压的输出阻塞 wait。
             await self.proc.wait()
+        readers = [task for task in (self._reader, self._watcher) if task]
+        for task in readers:
+            task.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
         self.proc = None
 
     def auto_timeout(self, max_visits: int) -> float:
@@ -617,6 +626,15 @@ class EngineManager:
         self._starting: asyncio.Task | None = None
         self.selected_id: str = read_choice() or _default_choice()
         self._restart_lock = asyncio.Lock()
+        self._closing = asyncio.Event()
+
+    def begin_shutdown(self) -> None:
+        """同步禁止再次启动，让正在等待模型就绪的进程尽快交回控制权。"""
+        self._closing.set()
+
+    def _check_running(self) -> None:
+        if self._closing.is_set():
+            raise EngineError(code="engine.exited")
 
     def _ordered_packages(self) -> list[settings.EnginePackage]:
         """TensorRT 启动失败时优先用 OpenCL 加载相同的 Transformer 权重。"""
@@ -677,12 +695,13 @@ class EngineManager:
 
     async def ensure_started(self) -> KataGoEngine:
         """启动选中（或兜底）引擎（幂等）。无任何可用引擎时抛 EngineError。"""
+        self._check_running()
         if self.engine and self.engine.ready:
             return self.engine
         if self._starting:
             return await asyncio.shield(self._starting)
         cands = [
-            KataGoEngine(p.runtime_exe, p.runtime_model, p.backend)
+            KataGoEngine(p.runtime_exe, p.runtime_model, p.backend, closing=self._closing)
             for p in self._ordered_packages()
             if package_installed(p)
         ]
@@ -693,11 +712,15 @@ class EngineManager:
         async def _start() -> KataGoEngine:
             last_err: Exception | None = None
             for cand in cands:
+                self._check_running()
                 try:
                     await cand.start()
+                    self._check_running()
                     self.engine = cand
                     return cand
                 except EngineError as e:  # 选中包失败则回退另一包
+                    await cand.stop()
+                    self._check_running()
                     last_err = e
                     log.warning("引擎 %s 启动失败: %s", cand.backend, e)
             msg = f"所有引擎启动失败: {last_err}"
@@ -719,6 +742,7 @@ class EngineManager:
     ) -> KataGoEngine:
         """重建引擎（下载补齐文件/实例疑似卡死时）。select/_after/自愈重试共用，串行执行。"""
         async with self._restart_lock:
+            self._check_running()
             # 切换引擎会唤醒旧进程的挂起查询。等到锁时新实例已就绪，不能再杀一次。
             if failed is not None and failed is not self.engine:
                 return await self.ensure_started()
@@ -747,7 +771,11 @@ class EngineManager:
             try:
                 return await query(engine)
             except EngineError as e:
-                if e.code not in ("engine.analyze_timeout", "engine.exited") or attempt == 2:
+                if (
+                    self._closing.is_set()
+                    or e.code not in ("engine.analyze_timeout", "engine.exited")
+                    or attempt == 2
+                ):
                     raise
                 log.warning("引擎无响应/已退出，检查当前实例后重试: %s", e)
                 await self.restart(failed=engine)
@@ -802,5 +830,11 @@ class EngineManager:
         )
 
     async def shutdown(self) -> None:
-        if self.engine:
-            await self.engine.stop()
+        self.begin_shutdown()
+        async with self._restart_lock:
+            # 不取消创建子进程的协程。候选拿到进程句柄后会检查退出信号并回收。
+            if self._starting:
+                await asyncio.gather(asyncio.shield(self._starting), return_exceptions=True)
+            if self.engine:
+                await self.engine.stop()
+                self.engine = None
