@@ -78,7 +78,7 @@ function header() {
   const on=['study','quiet','pair','answer','quiz','preview','trial'].includes(scene);
   const live=['setup','play'].includes(scene);
   const text=on?t('练习者  对  对手','Player vs Opponent'):scene==='play'?t('双人对弈','Local game'):t('本机棋谱','Local records');
-  const brand='<span class="seal">弈</span><span class="word">PlayGo</span>';
+  const brand='<img class="seal" src="../../../frontend/src/brand/ifgo.svg" alt="如弈"><span class="word">IfGo</span>';
   $('mast').innerHTML=btn('home',brand,'brand',t('回到棋桌','Home'))+
     '<nav class="tabs">'+tab('home',t('棋桌','Home'),scene==='home')+tab('play',t('对局','Play'),live)+
     tab('review',t('复盘','Review'),on)+tab('library',t('棋谱库','Library'),scene==='library')+'</nav>'+
@@ -89,7 +89,7 @@ function header() {
 }
 function deck() {
   const alt=scene==='quiet'?'quiet':scene==='pair'?'pair':'study';
-  $('deck').innerHTML='<div class="edition"><b>PlayGo 2.0</b><span>'+t('离线提案','Offline study')+'</span></div>'+
+  $('deck').innerHTML='<div class="edition"><b>IfGo 2.0</b><span>'+t('离线提案','Offline study')+'</span></div>'+
     '<div class="concepts">'+
     tab('a','<b>A</b> '+t('沉浸棋桌','Focus'),alt==='quiet')+
     tab('b','<b>B</b> '+t('单盘研习','Study'),alt==='study')+

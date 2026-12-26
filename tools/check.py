@@ -70,8 +70,9 @@ if __name__ == "__main__":
     select_node()
     os.environ["PYTHONUTF8"] = "1"
     os.environ.pop("PYTHONPATH", None)
+    os.environ.pop("IFGO_HOME", None)
     os.environ.pop("PLAYGO_HOME", None)
-    os.environ.pop("VITE_PLAYGO_BUILD", None)
+    os.environ.pop("VITE_IFGO_BUILD", None)
     os.environ.pop("UV_PROJECT_ENVIRONMENT", None)
-    with TemporaryDirectory(prefix="playgo-check-") as work:
+    with TemporaryDirectory(prefix="ifgo-check-") as work:
         check(Path(work))

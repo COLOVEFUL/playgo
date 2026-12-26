@@ -125,7 +125,7 @@ if __name__ == "__main__":
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for name in ("native", "vue"):
-            with tempfile.TemporaryDirectory(prefix="playgo-pilot-") as temp:
+            with tempfile.TemporaryDirectory(prefix="ifgo-pilot-") as temp:
                 files, folder = build(Path(temp), name, opts.full)
                 results[name] = {
                     "js_gzip": files,

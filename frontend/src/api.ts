@@ -95,7 +95,7 @@ export function connectWs(): void {
         if (outcome === "recover") { void recover(socket); return; }
         if (outcome === "restart") {
           analysisEngine = "restart";
-          window.dispatchEvent(new Event("playgo-instance"));
+          window.dispatchEvent(new Event("ifgo-instance"));
         }
       }
       if (data.type === "engine" || data.type === "engine_restarted") {
@@ -114,7 +114,7 @@ export function connectWs(): void {
   };
   socket.onopen = () => {
     if (ws!==socket) return;
-    if (opened) window.dispatchEvent(new Event("playgo-reconnected"));
+    if (opened) window.dispatchEvent(new Event("ifgo-reconnected"));
     opened=true;
     if (wsTimer) clearInterval(wsTimer);
     wsTimer=setInterval(()=>{
@@ -181,7 +181,7 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
 /** 推荐和只读变化图共用逐行解析，取消信号交给 fetch 关闭连接。 */
 export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGenerator<T> {
   const headers = new Headers(init.headers);
-  headers.set("X-PlayGo-Build", versionHeaders["X-PlayGo-Build"]);
+  headers.set("X-IfGo-Build", versionHeaders["X-IfGo-Build"]);
   untilExit.throwIfAborted();
   const signal = init.signal ? AbortSignal.any([untilExit, init.signal]) : untilExit;
   const res = await fetch(path, { ...init, headers, signal });

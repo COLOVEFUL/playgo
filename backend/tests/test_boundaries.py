@@ -4,7 +4,7 @@ import ast
 from graphlib import TopologicalSorter
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "src/playgo"
+SRC = Path(__file__).resolve().parents[1] / "src/ifgo"
 DOMAIN = {"game", "rules", "game_options", "errors"}
 
 
@@ -19,9 +19,9 @@ def dependencies(tree):
     elif isinstance(tree, ast.ImportFrom):
         name = tree.module or ""
         if tree.level:
-            name = "playgo." + name if name else "playgo"
-        if name == "playgo":
-            yield from ("playgo." + n.name for n in tree.names)
+            name = "ifgo." + name if name else "ifgo"
+        if name == "ifgo":
+            yield from ("ifgo." + n.name for n in tree.names)
         else:
             yield name
     for child in ast.iter_child_nodes(tree):
@@ -34,7 +34,7 @@ def test_python_dependency_directions():
         name = ".".join(path.relative_to(SRC).with_suffix("").parts)
         tree = ast.parse(path.read_text("utf-8"))
         imports = set(dependencies(tree))
-        inside = {n.removeprefix("playgo.") for n in imports if n.startswith("playgo.")}
+        inside = {n.removeprefix("ifgo.") for n in imports if n.startswith("ifgo.")}
         if name not in {"main", "__main__"}:
             assert "main" not in inside, name
         if name in DOMAIN:

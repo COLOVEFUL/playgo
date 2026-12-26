@@ -2,7 +2,7 @@
 
 import pytest
 
-from playgo.rules import BLACK, EMPTY, WHITE, Board, IllegalMove, opponent
+from ifgo.rules import BLACK, EMPTY, WHITE, Board, IllegalMove, opponent
 
 
 def pt(b: Board, x: int, y: int) -> int:

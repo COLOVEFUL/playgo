@@ -51,7 +51,7 @@ let lastGrid: Int8Array | null = null;
 let detail: RecordDetail | null = null;
 let curIdx = 0; // 第 0 手为原谱的起始局面，可能已有摆子
 let analysis: ReviewAnalysis | null = null;
-window.addEventListener("playgo-kit", () => drawBowl(), { signal: untilExit });
+window.addEventListener("ifgo-kit", () => drawBowl(), { signal: untilExit });
 
 function drawBowl(): void {
   const bowl = document.getElementById("rv-bowl") as HTMLCanvasElement | null;
@@ -143,7 +143,7 @@ type ReviewCursor = Pick<RecordDetail, "file" | "black" | "white"> & {
   total: number;
   version?: string;
 };
-const CURSOR_KEY = "playgo.review";
+const CURSOR_KEY = "ifgo.review";
 const missingFiles = new Set<string>();
 
 export function hasReviewSource(file: string): boolean {
@@ -437,9 +437,9 @@ async function syncReview(): Promise<void> {
   }
 }
 
-window.addEventListener("playgo-reconnected", () => void syncReview(), { signal: untilExit });
+window.addEventListener("ifgo-reconnected", () => void syncReview(), { signal: untilExit });
 window.addEventListener(
-  "playgo-instance",
+  "ifgo-instance",
   () => {
     activeJob = null;
     controlSerial++;

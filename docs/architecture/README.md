@@ -1,4 +1,4 @@
-# 弈 · PlayGo 系统架构演进提案
+# 如弈 · IfGo 系统架构演进提案
 
 **2026-12-25　试用期决策稿**　|　评审范围为当前工作树　|　规划期 6–12 个月
 
@@ -91,4 +91,4 @@ flowchart LR
 
 ### 架构原则的出处和适用范围
 
-采用[模块化单体的演进思路](https://martinfowler.com/bliki/MonolithFirst.html)，结合 PlayGo 的单局单写入者约束，维持进程内调用。参考[逐步替换实现](https://martinfowler.com/bliki/BranchByAbstraction.html)，在高风险边界先建立可替换接口。保留短期对照实现是为测量和撤回，试用期不长期维护两套客户端、两份业务协议或两条写入路径。
+采用[模块化单体的演进思路](https://martinfowler.com/bliki/MonolithFirst.html)，结合 IfGo 的单局单写入者约束，维持进程内调用。参考[逐步替换实现](https://martinfowler.com/bliki/BranchByAbstraction.html)，在高风险边界先建立可替换接口。保留短期对照实现是为测量和撤回，试用期不长期维护两套客户端、两份业务协议或两条写入路径。

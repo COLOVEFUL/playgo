@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
-from playgo import katago, main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.katago import Analysis, EngineError, KataGoEngine
-from playgo.rules import BLACK, WHITE
-from playgo.sgf import from_session
+from ifgo import katago, main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.katago import Analysis, EngineError, KataGoEngine
+from ifgo.rules import BLACK, WHITE
+from ifgo.sgf import from_session
 
 
 def analysis(**kwargs):

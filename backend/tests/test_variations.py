@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.katago import Analysis, KataGoEngine
-from playgo.rules import BLACK, WHITE
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.katago import Analysis, KataGoEngine
+from ifgo.rules import BLACK, WHITE
 
 
 def test_pv_uses_coordinates_instead_of_visit_counts():

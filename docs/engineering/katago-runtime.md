@@ -1,6 +1,6 @@
 # KataGo 运行、安装包与棋力
 
-源码仓库按需求查 [引擎运行](../../openspec/specs/ai-engine/spec.md)、[安装与发行](../../openspec/specs/engine-packages/spec.md) 或 [棋力档位](../../openspec/specs/ai-difficulty/spec.md)。实时推荐的首报时限、共享与取消见 [AI 分析开发与排错](ai-analysis.md)。以下目录相对 `backend/engines/`，配置以 [settings.py](../../backend/src/playgo/settings.py) 为准。
+源码仓库按需求查 [引擎运行](../../openspec/specs/ai-engine/spec.md)、[安装与发行](../../openspec/specs/engine-packages/spec.md) 或 [棋力档位](../../openspec/specs/ai-difficulty/spec.md)。实时推荐的首报时限、共享与取消见 [AI 分析开发与排错](ai-analysis.md)。以下目录相对 `backend/engines/`，配置以 [settings.py](../../backend/src/ifgo/settings.py) 为准。
 
 界面用 [model-label.ts](../../frontend/src/model-label.ts) 解释 TF3、B18、B10、旧版 B6 和 Human SL。只在渲染时转换，未知型号显示中性名称。整谱与练习读取该次分析的模型和预算，首页和开局读取实际引擎。切换检测、整谱缓存、档位选择和练习请求均使用原始模型标识。
 
@@ -21,7 +21,7 @@
 
 ## 选择与回落
 
-[引擎接口](../../backend/src/playgo/api/engine.py) 的 `POST /api/engines/select` 只允许已安装的 ID。未知或未安装分别报 `engine.bad_package` 和 `engine.package_not_installed`。`GET /api/engines/status` 与引擎 WS 事件提供以下判断依据。
+[引擎接口](../../backend/src/ifgo/api/engine.py) 的 `POST /api/engines/select` 只允许已安装的 ID。未知或未安装分别报 `engine.bad_package` 和 `engine.package_not_installed`。`GET /api/engines/status` 与引擎 WS 事件提供以下判断依据。
 
 | 字段 | 应如何解释 |
 | --- | --- |
@@ -35,7 +35,7 @@
 
 ## 子进程与重启
 
-一个常驻 `katago analysis` 进程通过标准输入输出的逐行 JSON 服务行棋、推荐、形势和复盘，启动预热 5 visits。OpenCL 与 TensorRT 都属于 GPU。代码见 [katago.py](../../backend/src/playgo/katago.py)。
+一个常驻 `katago analysis` 进程通过标准输入输出的逐行 JSON 服务行棋、推荐、形势和复盘，启动预热 5 visits。OpenCL 与 TensorRT 都属于 GPU。代码见 [katago.py](../../backend/src/ifgo/katago.py)。
 
 1. CPU 就绪上限 120 秒，GPU 600 秒。单次查询的 `auto_timeout` 以 60 秒为下限，按后端和 visits 增长。渐进推荐单独监测进展，不能把 GPU 冷启动时限套给推荐流。
 2. `create_subprocess_exec` 设置 `limit=2**22`。高预算 JSON 单行曾超过 135 KB，默认 64 KB 可能令 `readline()` 异常、读取任务提前退出，之后所有查询表现为超时。Windows 开发服务使用单进程，避免 `--reload` 或多 worker 导致不支持异步子进程。
@@ -49,7 +49,7 @@
 
 ## 下载与发行
 
-[downloader.py](../../backend/src/playgo/downloader.py) 的下载批次按项执行。工作线程由 `asyncio.to_thread` 驱动，进度先经 `loop.call_soon_threadsafe` 回主循环创建 WS 广播任务。[menu.ts](../../frontend/src/screens/menu.ts) 按下载项 ID 更新所有共享进度行。已有批次返回 `download.busy`，没有有效项目返回 `download.no_items`。
+[downloader.py](../../backend/src/ifgo/downloader.py) 的下载批次按项执行。工作线程由 `asyncio.to_thread` 驱动，进度先经 `loop.call_soon_threadsafe` 回主循环创建 WS 广播任务。[menu.ts](../../frontend/src/screens/menu.ts) 按下载项 ID 更新所有共享进度行。已有批次返回 `download.busy`，没有有效项目返回 `download.no_items`。
 
 先写 `.part`，有有效 Content-Length 时校验长度，始终校验 SHA-256。压缩包在临时目录解开并确认标志文件，修复残缺目录时最后发布标志文件。校验失败报 `download.integrity`，清理临时下载，保留当前进程。已完成的单项可能已落盘，整批成功后才触发重启。
 
@@ -64,7 +64,7 @@
 - `ai_style` 省略或为 `auto` 时，按 `human_sl.installed` 选择 `human` 或 `rank`。前端 [difficulty.ts](../../frontend/src/difficulty.ts) 对旧服务按安装状态回退，缺 `default_ai_style` 时提示旧快速算法。页面记住显式选择。开局弹窗展示实际主模型、网络规模、后端和搜索预算，侧栏随引擎状态更新。
 - 新局先规范旧别名 `easy → 15k`、`medium → 1d`、`hard → max`。别名只作兼容。对局保存解析后的模式和等级，SGF 在 AI 方姓名中记录两者。切换引擎不改变已定策略，但可能改变快速练习强度。未知等级或模式为 `game.bad_difficulty`，不支持的快速档为 `game.quick_rank_unavailable`，缺人类模型为 `engine.human_model_required`。
 - 人类棋风用可选的 `human-model`，约 95 MB。CPU、GPU 通过 `-human-model b18c384nbt-humanv0.bin.gz` 复用同一 18 块、384 通道网络。仅该请求传 `includePolicy=true` 及 `overrideSettings={humanSLProfile:rank_*, ignorePreRootHistory:false}`。主网用 64 visits 判断是否停着。`_choose` 先校验 `humanPolicy` 长度为 `size * size + 1`，再尊重 `top_is_pass`。否则排除末尾停着、非法点与非正或非有限权重，保留原比例，不截候选或调温度。缺有效策略报 `engine.human_policy_missing`，无合法着手可停一手。[Human SL Guide](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md#human-sl-analysis-guide)
-- 快速练习只取主网 1 visit 的完整 `policy`。形状错误、含非有限值或没有任何正权重报 `engine.policy_missing`。通过整体验证后，按真实历史枚举合法点，保留正权重，停着并列最高也停着。其余点按 `p ** exponent` 抽样。[strength.py](../../backend/src/playgo/strength.py) 的列序对应 `QUICK_RANKS`，以模型文件名区分 TF3、B18 和轻量网。TF3 两后端共用参数，旧 lionffen 使用轻量网系数。不要恢复按一选概率、前二合计或停着进入前五强制选点的旧规则。历史许可见 [KaTrain](../licenses/KATRAIN-LICENSE.txt)。
+- 快速练习只取主网 1 visit 的完整 `policy`。形状错误、含非有限值或没有任何正权重报 `engine.policy_missing`。通过整体验证后，按真实历史枚举合法点，保留正权重，停着并列最高也停着。其余点按 `p ** exponent` 抽样。[strength.py](../../backend/src/ifgo/strength.py) 的列序对应 `QUICK_RANKS`，以模型文件名区分 TF3、B18 和轻量网。TF3 两后端共用参数，旧 lionffen 使用轻量网系数。不要恢复按一选概率、前二合计或停着进入前五强制选点的旧规则。历史许可见 [KaTrain](../licenses/KATRAIN-LICENSE.txt)。
 - 两种策略都重放本地棋盘，过滤超级劫等非法点。试探必须原地恢复棋盘且不提交提子与历史，见 [合法性与回退](game-state.md#合法性与回退)。`max` 独立取主网首选，CPU 160、GPU 800 visits。`top_is_pass` 保留第一候选为停着的事实，`best_moves` 只含实际落点。分析请求不使用人类档案。
 
 默认 10K，完整分档表见 [棋力规格](../../openspec/specs/ai-difficulty/spec.md)。目标和估计都不对应考段或棋站认证，9D 不能当作职业九段。高段实际水平可能偏低，[小棋盘训练数据较少](https://github.com/lightvector/KataGo/issues/1020)，开局提示实际棋力可能不同。主模型规模和 visits 也不能直接换算为固定等级。

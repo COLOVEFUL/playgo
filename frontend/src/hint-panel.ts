@@ -38,8 +38,8 @@ function saveChoice(key: string, value: number): void {
   }
 }
 
-let recent = readChoice("playgo.recent", [1, 2, 5]);
-let limit = readChoice("playgo.replies", [10, 20]);
+let recent = readChoice("ifgo.recent", [1, 2, 5]);
+let limit = readChoice("ifgo.replies", [10, 20]);
 
 type Source = { file: string; record_version?: string } | { game_id: string; position_id: string };
 type Variation = Exclude<import("./types").VariationLine, { error: unknown }>;
@@ -116,7 +116,7 @@ export class HintPanel {
         "click",
         () => {
           recent = Number(button.dataset.recent);
-          saveChoice("playgo.recent", recent);
+          saveChoice("ifgo.recent", recent);
           this.syncRecent();
         },
         { signal },
@@ -129,7 +129,7 @@ export class HintPanel {
           const next = Number(button.dataset.limit);
           if (next === limit) return;
           limit = next;
-          saveChoice("playgo.replies", limit);
+          saveChoice("ifgo.replies", limit);
           void this.loadLine();
         },
         { signal },
@@ -142,7 +142,7 @@ export class HintPanel {
     this.bar
       .querySelector<HTMLButtonElement>("[data-close]")!
       .addEventListener("click", () => this.close(), { signal });
-    window.addEventListener("playgo-kit", this.paintBadges, { signal });
+    window.addEventListener("ifgo-kit", this.paintBadges, { signal });
     this.syncRecent();
   }
 

@@ -12,11 +12,11 @@
 | --- | --- |
 | M2 自动检查 | [Windows 隔离入口](../../tools/check.py)、[CI](../../.github/workflows/windows.yml)、独立 SGF 和选题样例、[导入与双语检查](../../frontend/tests/boundaries.test.mjs) |
 | M3 开发工具 | [构建环境](../../tools/build_info.py) 固定 Node 24.22.1，Vite 8.4.6，Pydantic 为直接依赖 |
-| M4 跨端契约 | [传输模型](../../backend/src/playgo/contracts.py)、[实录](../../contracts/examples.json)、OpenAPI、流帧模式与 [TS 生成物](../../frontend/src/generated/api.ts) |
-| M5 后端复盘 | [谱源](../../backend/src/playgo/records/source.py)、[作业](../../backend/src/playgo/review/jobs.py)、[路由](../../backend/src/playgo/review/routes.py)、只读快照、终态摘要与锁回收 |
+| M4 跨端契约 | [传输模型](../../backend/src/ifgo/contracts.py)、[实录](../../contracts/examples.json)、OpenAPI、流帧模式与 [TS 生成物](../../frontend/src/generated/api.ts) |
+| M5 后端复盘 | [谱源](../../backend/src/ifgo/records/source.py)、[作业](../../backend/src/ifgo/review/jobs.py)、[路由](../../backend/src/ifgo/review/routes.py)、只读快照、终态摘要与锁回收 |
 | M6 前端解耦 | [导航注入](../../frontend/src/app/ports.ts)、[连续进度接纳](../../frontend/src/features/review/state.ts)、[重放投影](../../frontend/src/domain/replay.ts)。入口反引从 9 降到 0，运行时循环为 0 |
 | M7 Vue 试点 | [同机对照与决策](pilot.md)。Vue 3 仅接管复盘任务和关键手列表，原生对照仅在工具目录 |
-| M8 会话生命周期 | [交接协调](../../backend/src/playgo/sessions.py)、[上下文](../../backend/src/playgo/runtime.py) 和 [双应用回归](../../backend/tests/test_factory.py) |
+| M8 会话生命周期 | [交接协调](../../backend/src/ifgo/sessions.py)、[上下文](../../backend/src/ifgo/runtime.py) 和 [双应用回归](../../backend/tests/test_factory.py) |
 | M9 Windows 发行 | [构建](../../tools/package_app.py)、[校验启动](../../tools/launch.py)、[双版本演练](../../tools/rehearse.py)。普通权限本机演练，冷启动未覆盖全新操作系统和拔网环境 |
 
 ## 后续实施盘点

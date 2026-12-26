@@ -11,21 +11,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from playgo import contracts as wire
-from playgo import main, runtime, settings
-from playgo.katago import EngineManager
-from playgo.recovery import RecoveryStore
+from ifgo import contracts as wire
+from ifgo import main, runtime, settings
+from ifgo.katago import EngineManager
+from ifgo.recovery import RecoveryStore
 
 
 def test_import_does_not_create_directories(tmp_path):
-    package = tmp_path / "backend/src/playgo"
+    package = tmp_path / "backend/src/ifgo"
     shutil.copytree(
         Path(main.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__")
     )
     env = dict(os.environ, PYTHONPATH=str(package.parent), PYTHONDONTWRITEBYTECODE="1")
-    env.pop("PLAYGO_RECORDS", None)
+    env.pop("IFGO_RECORDS", None)
     subprocess.run(
-        [sys.executable, "-c", "from playgo.main import create_app; create_app()"],
+        [sys.executable, "-c", "from ifgo.main import create_app; create_app()"],
         cwd=tmp_path,
         env=env,
         check=True,
@@ -61,7 +61,7 @@ async def running(app):
         assert (await outgoing.get())["type"] == "lifespan.shutdown.complete"
 
 
-async def call(app, path="state", body=None, status=200):
+async def call(app, path="state", body=None, status=200, *, headers=()):
     scope = {
         "type": "http",
         "scheme": "http",
@@ -72,6 +72,7 @@ async def call(app, path="state", body=None, status=200):
             (b"content-type", b"application/json"),
             (b"host", b"127.0.0.1:9999"),
             (b"origin", b"http://127.0.0.1:9999"),
+            *headers,
         ],
         "query_string": b"",
     }
@@ -84,6 +85,26 @@ async def call(app, path="state", body=None, status=200):
     start, response = (c.args[0] for c in send.await_args_list)
     assert start["status"] == status, response
     return json.loads(response["body"])
+
+
+def test_ifgo_identity_rejects_legacy_pages(tmp_path, monkeypatch):
+    async def run():
+        app = main.create_app(records=tmp_path, engine=engine())
+        async with running(app):
+            assert await call(app, "build") == {"app": "IfGo", "build": "source", "protocol": 4}
+            assert app.openapi()["info"]["title"] == "如弈 · IfGo"
+            old = (b"x-playgo-build", b"source/3")
+            current = (b"x-ifgo-build", b"source/4")
+            for headers in ([old], [old, current], [current, current], [(current[0], old[1])]):
+                error = await call(app, "game/new", {}, 409, headers=headers)
+                assert error["detail"]["code"] == "app.version_mismatch"
+            assert (await call(app))["game"] is None
+            await call(app, "game/new", {"size": 9}, headers=[current])
+            monkeypatch.setattr(settings, "BUILD_ID", "test-build")
+            await call(app, "game/undo", {}, 409)
+            await call(app, "game/undo", {}, 409, headers=[current])
+
+    asyncio.run(run())
 
 
 def test_two_apps_byoyomi_and_restart(tmp_path):
@@ -184,7 +205,7 @@ def test_second_ai_turn_crosses_byoyomi_during_hint_cleanup(tmp_path):
                 "game/new",
                 {"size": 9, "time_preset": "blitz", "mode": "ai", "ai_style": "rank"},
             )
-            state = app.state.playgo
+            state = app.state.ifgo
 
             async def move(point):
                 revision = (await call(app))["session"]["revision"]
@@ -288,7 +309,7 @@ def test_diagnostics_consent_and_issued_identifiers_only(tmp_path):
             sample = {"id": "aa34bc890123", "accepted": 51, "paint": 80}
             path = "diagnostics/render"
             assert not (await call(a, path, sample))["ok"]
-            diag = a.state.playgo.diagnostics
+            diag = a.state.ifgo.diagnostics
             diag.emit("first", "hint", sample["id"], 0.04)
             assert not (await call(b, path, sample))["ok"]
             await call(a, path, {**sample, "id": "myfile.sgf"}, 422)

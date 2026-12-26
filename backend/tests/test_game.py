@@ -4,9 +4,9 @@ import time
 
 import pytest
 
-from playgo import settings
-from playgo.game import MODE_AI, GameConfig, GameSession
-from playgo.rules import BLACK, WHITE, IllegalMove
+from ifgo import settings
+from ifgo.game import MODE_AI, GameConfig, GameSession
+from ifgo.rules import BLACK, WHITE, IllegalMove
 
 
 def test_turn_order_and_illegal():

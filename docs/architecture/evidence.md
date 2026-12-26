@@ -27,8 +27,8 @@ Browser tabs
 | --- | --- | --- |
 | 后端 | Python ≥3.11，环境 3.12.9。FastAPI 0.143.2、Uvicorn 0.54.0、Pydantic 2.14.1 | [依赖](../../backend/pyproject.toml)和[锁文件](../../backend/uv.lock)。Pydantic 由框架间接安装，项目直接使用它。应补为直接依赖 |
 | 前端 | TypeScript 5.9.3 严格模式、Vite 5.4.21、本机 Node 20.12.2。无声明的运行时 npm 依赖 | [package.json](../../frontend/package.json)、[锁文件](../../frontend/package-lock.json)、[tsconfig](../../frontend/tsconfig.json)。主要界面依赖 DOM、Canvas 2D 和浏览器存储 |
-| 通信 | 33 个 `/api` 操作，9 GET、24 POST。另有 `/ws`，客户端声明 13 种事件。4 个 HTTP 端点能返回逐行 JSON | [后端](../../backend/src/playgo/main.py) L813、1023、1076、1190 与 [客户端](../../frontend/src/api.ts) L42–127。练习同一路由既有 JSON 又有流。导入传原始字节 |
-| 运行 | 单进程服务，最多一盘活动棋，一个常驻 KataGo。并行分析槽为 2，单槽 GPU 12 或 CPU 2 个搜索线程 | [入口](../../backend/src/playgo/__main__.py)、[引擎](../../backend/src/playgo/katago.py) L150–227。现有实例只读状态显示 v1.19.0 TensorRT + TF3，Human SL 已加载。本文没有在该实例上跑负载 |
+| 通信 | 33 个 `/api` 操作，9 GET、24 POST。另有 `/ws`，客户端声明 13 种事件。4 个 HTTP 端点能返回逐行 JSON | [后端](../../backend/src/ifgo/main.py) L813、1023、1076、1190 与 [客户端](../../frontend/src/api.ts) L42–127。练习同一路由既有 JSON 又有流。导入传原始字节 |
+| 运行 | 单进程服务，最多一盘活动棋，一个常驻 KataGo。并行分析槽为 2，单槽 GPU 12 或 CPU 2 个搜索线程 | [入口](../../backend/src/ifgo/__main__.py)、[引擎](../../backend/src/ifgo/katago.py) L150–227。现有实例只读状态显示 v1.19.0 TensorRT + TF3，Human SL 已加载。本文没有在该实例上跑负载 |
 | 数据 | 本机 SGF、JSON 恢复位、终局待写记录、试下列表、索引、整谱中间与完整结果 | [恢复专题](../engineering/game-state.md)、[棋谱专题](../engineering/record-compatibility.md)。`.record-index.json` 还含续看位置，重建索引不能找回全部用户状态 |
 | 工程 | 17 份正式规格、107 项需求、201 个场景，首项提案创建前无活动变更。前后端包版本均为 0.1.0 | [规格目录](../../openspec/specs/)、[配置](../../openspec/config.yaml)。UI 2.0 是设计命名。未发现仓库内 CI 工作流，未推断外部服务状态 |
 
@@ -38,14 +38,14 @@ Browser tabs
 
 | 编号 | 等级与证据 | 落点 | 要求的改进 |
 | --- | --- | --- | --- |
-| F1 | P0，后端与浏览器复现 | [main.py](../../backend/src/playgo/main.py) L1044–1073 缓存键只有路径和手数 | [已归档的快搜隔离变更](../../openspec/changes/archive/2026-12-25-isolate-review-quick-hints/proposal.md) |
+| F1 | P0，后端与浏览器复现 | [main.py](../../backend/src/ifgo/main.py) L1044–1073 缓存键只有路径和手数 | [已归档的快搜隔离变更](../../openspec/changes/archive/2026-12-25-isolate-review-quick-hints/proposal.md) |
 | F2 | P1，类型与真实响应不符 | [types.ts](../../frontend/src/types.ts) L269–277、[review.ts](../../frontend/src/screens/review.ts) L416–438、后端 L1230–1244、1454–1477 | 分开 HTTP 应答与 WS 事件，增加协议样本 |
-| F3 | P1，调用集中且状态分散 | [main.py](../../backend/src/playgo/main.py) L78–378、559–618、1288–1477、1602–1665 | 按会话、复盘、引擎三个生命周期拆分，保留一个服务 |
+| F3 | P1，调用集中且状态分散 | [main.py](../../backend/src/ifgo/main.py) L78–378、559–618、1288–1477、1602–1665 | 按会话、复盘、引擎三个生命周期拆分，保留一个服务 |
 | F4 | P1，真实循环依赖 | [main.ts](../../frontend/src/main.ts) L9–19、74–180，三个页面反向引用入口 | 提取纯函数和界面适配器，路由与页面只单向依赖 |
 | F5 | P1，发行流程可复用旧产物 | [start.bat](../../start.bat) L6–42、[package.bat](../../package.bat) L16–40、[dev.bat](../../dev.bat) | 发行时全新构建、校验清单和启动身份，保留上个可运行版本 |
-| F6 | P1，阻塞路径存在，影响幅度待测 | [main.py](../../backend/src/playgo/main.py) L110–118、150–190、941–963、1299–1348 | 分开测同步写盘、解析、排队和慢连接。保持换局的原子顺序 |
+| F6 | P1，阻塞路径存在，影响幅度待测 | [main.py](../../backend/src/ifgo/main.py) L110–118、150–190、941–963、1299–1348 | 分开测同步写盘、解析、排队和慢连接。保持换局的原子顺序 |
 | F7 | P2，已定位重复计算 | [review.ts](../../frontend/src/screens/review.ts) L594–601、659–692、741–777，[board.ts](../../frontend/src/board.ts) L187–193、220–226 | 推荐更新时也可能从头重放并多次绘制。先比对帧耗时和交叉点输出 |
-| F8 | P2，合成测量 | [library.py](../../backend/src/playgo/library.py) L217–265 | 存游标也会全量重排并请求重写索引。先分离游标，实测决定数据库迁移 |
+| F8 | P2，合成测量 | [library.py](../../backend/src/ifgo/library.py) L217–265 | 存游标也会全量重排并请求重写索引。先分离游标，实测决定数据库迁移 |
 
 <a id="quick-hint"></a>
 ## F1　可以改变实战评级的同名换谱
@@ -68,7 +68,7 @@ Browser tabs
 
 | 度量 | 当前值与复查方式 | 能说明什么 |
 | --- | --- | --- |
-| 后端源码 | `backend/src/playgo/*.py` 19 文件、5,860 个物理行。`main.py` 1,685 行，直接引用 15 个本地模块。按 UTF-8 `splitlines()`，含注释空行 | 同处处理 HTTP 类型、存盘、行棋副作用、广播、分析调度和退出。拆路由并不能替代划分状态所有权 |
+| 后端源码 | `backend/src/ifgo/*.py` 19 文件、5,860 个物理行。`main.py` 1,685 行，直接引用 15 个本地模块。按 UTF-8 `splitlines()`，含注释空行 | 同处处理 HTTP 类型、存盘、行棋副作用、广播、分析调度和退出。拆路由并不能替代划分状态所有权 |
 | 前端源码 | `frontend/src` 29 个 TS 共 7,310 行，含词典 1,098 行。6 个 CSS 共 875 行。菜单、对弈、复盘各 771、862、845 行，合计 49 个顶层 `let` | 状态寿命各异。引擎跨页、游标随谱、推演随预览，不能全塞入一个全局对象 |
 | 导入图 | TypeScript AST 忽略 CSS 和类型依赖，入口与 9 个模块在同一强连通分量内。`rg -n 'from ".*main"' frontend/src` 可查反向边 | 三屏、`session`、`practice`、`practice-lines`、`record-import`、`hint-panel`、`kit-picker` 直接反引入口。独立加载依赖 DOM 初始化 |
 | 修改历史 | `git rev-list --no-merges 7d13785` 后逐提交 `git diff-tree --root --no-commit-id --name-only -r`。24 个涉及上述源码目录的 py/ts/css 提交，16 个触及 `main.py`，15 个触及 `katago.py`，14 个触及 `play.ts` | 加强了优先处理热点的依据。历史提交曾合并多个功能，文件数不能推算开发工时 |
@@ -106,7 +106,7 @@ Browser tabs
 
 | 本轮已实际执行 | 结果 |
 | --- | --- |
-| 临时源码与独立目录，后端 pytest、Ruff、ty 检查 src | 442 例通过，静态检查通过。18 个测试模块直接导入 `playgo`，仅修改服务 URL 无法把它们指向另一个后端 |
+| 临时源码与独立目录，后端 pytest、Ruff、ty 检查 src | 442 例通过，静态检查通过。18 个测试模块直接导入 `ifgo`，仅修改服务 URL 无法把它们指向另一个后端 |
 | 临时前端副本，Node 测试、tsc、Vite 生产构建 | 24 例通过，类型检查及构建通过。15 个逻辑和偏好测试、8 个模拟推荐请求、1 个开发代理测试 |
 | 仓库 Playwright 1.64.0，随机端口、临时源码、临时棋谱、无头 Chromium | [浏览器回归](../../frontend/tests/recovery_browser.py)退出码 0，打印 20 条通过信息。入口调用 15 次场景函数，8 次传入临时目录。包含故障注入和无引擎降级 |
 | 单独快搜复现 | 旧行为在后端及浏览器复现，原有套件未能拦截。尚未实施修复 |

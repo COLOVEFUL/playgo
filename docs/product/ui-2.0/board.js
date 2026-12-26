@@ -24,7 +24,7 @@ function setupBar(){
   const toggle=(id,text,state)=>control(id,'<span class="switch"></span>'+text,state);
   const move=large()?demo:(sample.tasks[fromReview]?fromReview:44);
   const url='index.html?look='+lookKey(look)+'&move='+move+'&lang='+(en?'en':'zh')+'#study';
-  $('top').innerHTML=`<div class="brand"><span class="seal">弈</span><span class="word">PlayGo</span>
+  $('top').innerHTML=`<div class="brand"><img class="seal" src="../../../frontend/src/brand/ifgo.svg" alt="如弈"><span class="word">IfGo</span>
     <h1>${t('棋具设计','Board design')}</h1></div>
     <div class="toggles">${toggle('ai',t('AI 推荐','AI marks'),showAI)}${toggle('territory',t('形势','Territory'),showTerritory)}
     ${toggle('mono',t('灰度检查','Grayscale'),monochrome)}</div>

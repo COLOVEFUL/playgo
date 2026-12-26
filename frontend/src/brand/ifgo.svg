@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="如弈 · IfGo">
+  <path fill="#007578" d="M22 0h34a8 8 0 0 1 8 8v34a22 22 0 0 1-22 22H8a8 8 0 0 1-8-8V22A22 22 0 0 1 22 0Z"/>
+  <path fill="none" stroke="#85d9c7" stroke-width="2.2" d="M20 0v64M44 0v64M0 20h64M0 44h64"/>
+  <circle cx="44" cy="20" r="3.4" fill="#85d9c7"/>
+  <circle cx="20" cy="20" r="12" fill="#101f2a"/>
+  <circle cx="44" cy="44" r="12" fill="#fffcf2"/>
+</svg>

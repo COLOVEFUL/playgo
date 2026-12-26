@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.katago import Analysis
-from playgo.recovery import Checkpoint, RecoveryStore
-from playgo.rules import BLACK, WHITE, IllegalMove
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.katago import Analysis
+from ifgo.recovery import Checkpoint, RecoveryStore
+from ifgo.rules import BLACK, WHITE, IllegalMove
 
 
 def test_rebuild_opening_capture_ko_clocks_and_undo(tmp_path):
@@ -50,7 +50,7 @@ def test_atomic_save_failure_preserves_previous_snapshot(tmp_path, monkeypatch):
     store.write(game)
     original = store.path.read_bytes()
     game.play(BLACK, 0)
-    monkeypatch.setattr("playgo.recovery.os.fsync", fail_write)
+    monkeypatch.setattr("ifgo.recovery.os.fsync", fail_write)
     with pytest.raises(OSError, match="disk full"):
         store.write(game)
     assert store.path.read_bytes() == original
@@ -292,7 +292,7 @@ def test_save_failure_is_visible_and_atomic_across_actions(app_state, monkeypatc
         path = app_state.recovery.path
         last_good = path.read_bytes()
         with monkeypatch.context() as patch:
-            patch.setattr("playgo.recovery.os.fsync", fail_write)
+            patch.setattr("ifgo.recovery.os.fsync", fail_write)
             await main.play_move(main.MoveReq(point=0))
             assert (await main.get_state())["session"]["error"] == "recovery.save_failed"
             rev = app_state.revision
@@ -630,7 +630,7 @@ def test_no_human_action_or_failed_switch_interrupts_ai_first_turn(app_state, mo
             with pytest.raises(HTTPException, match="not_your_turn"):
                 await request
         with monkeypatch.context() as patch:
-            patch.setattr("playgo.recovery.os.fsync", fail_write)
+            patch.setattr("ifgo.recovery.os.fsync", fail_write)
             with pytest.raises(HTTPException, match="save_failed"):
                 await main.suspend_game(action)
         assert app_state.revision == rev

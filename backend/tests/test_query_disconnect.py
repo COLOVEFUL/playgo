@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock
 import pytest
 import uvicorn
 
-from playgo import main
-from playgo.game import GameConfig, GameSession
-from playgo.katago import Analysis
+from ifgo import main
+from ifgo.game import GameConfig, GameSession
+from ifgo.katago import Analysis
 
 
 @asynccontextmanager
@@ -100,7 +100,7 @@ def test_short_http_consumers_detach(tmp_path, path, *, abandon):
             is_current=lambda obj: obj is engine,
         )
         app = main.create_app(records=tmp_path, engine=manager)
-        local = app.state.playgo
+        local = app.state.ifgo
         local.sessions.game = GameSession(GameConfig(size=9))
         engine.model = tmp_path / "model"
         engine.analyze = manager.analyze

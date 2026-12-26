@@ -1,4 +1,4 @@
-"""新建一个不可覆盖的 PlayGo 版本目录。源文件有修改时仅生成候选包。"""
+"""新建一个不可覆盖的 IfGo 版本目录。源文件有修改时仅生成候选包。"""
 
 import argparse
 import json
@@ -39,6 +39,8 @@ FILES = (
     "README.zh-CN.md",
     "backend/pyproject.toml",
     "backend/uv.lock",
+    "frontend/src/brand/ifgo.svg",
+    "frontend/src/brand/ifgo-wordmark.svg",
     "docs/licenses/KATAGO-ENGINE-LICENSE.txt",
     "docs/licenses/KATAGO-NETWORK-LICENSE.txt",
     "docs/licenses/KATRAIN-LICENSE.txt",
@@ -69,7 +71,7 @@ def build(destination):
     identity = {**SOURCE, "build": head[:10] + "-" + uuid.uuid4().hex[:12]}
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
-    name = ("candidate-" if dirty else "PlayGo-") + identity["build"]
+    name = ("candidate-" if dirty else "IfGo-") + identity["build"]
     result = destination / name
     with tempfile.TemporaryDirectory(dir=destination, prefix=".build-") as tmp:
         work = Path(tmp)
@@ -83,9 +85,12 @@ def build(destination):
             != "d930bbe3d8eda74ce0d2cb60fd3c9298b9f2e5ff43efe4e80788f98df07e1d46"
         ):
             raise ValueError("CPU 程序版本不符 katago.exe")
-        for source in (ROOT / "backend/src/playgo").rglob("*.py"):
+        for source in (ROOT / "backend/src/ifgo").rglob("*.py"):
             copy(source.relative_to(ROOT), stage)
         front = work / "frontend"
+        for name in FILES:
+            if name.startswith("frontend/src/brand/"):
+                copy(name, work)
         for name in (
             "index.html",
             "package.json",
@@ -98,7 +103,7 @@ def build(destination):
             if source.suffix in {".css", ".ts", ".vue"}:
                 copy(source.relative_to(ROOT), work)
         inputs = inventory(front)
-        env = {**os.environ, "VITE_PLAYGO_BUILD": identity["build"]}
+        env = {**os.environ, "VITE_IFGO_BUILD": identity["build"]}
         for args in (["ci", "--no-audit", "--no-fund"], ["run", "build"]):
             subprocess.run([*command("npm"), *args], cwd=front, env=env, check=True)
         shutil.copyfile(front / "node_modules/vue/LICENSE", stage / "docs/licenses/VUE-LICENSE.txt")

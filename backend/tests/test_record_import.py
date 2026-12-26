@@ -5,10 +5,10 @@ import asyncio
 import pytest
 from fastapi import HTTPException, Request
 
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.rules import BLACK, WHITE
-from playgo.sgf import parse_sgf, validate_import
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.rules import BLACK, WHITE
+from ifgo.sgf import parse_sgf, validate_import
 
 
 def request_for(*chunks):
@@ -52,6 +52,20 @@ def test_import_preserves_comments_first_mainline_and_current_game(tmp_path, mon
         assert not app_state.reviews.active  # 打开复盘后才自动分析，导入不改对局或调度引擎
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source", ["CP[IfGo]IGHC[B]", "CP[PlayGo]PGHC[B]"])
+def test_import_never_sets_local_player_color(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(settings, "RECORDS_DIR", tmp_path)
+    monkeypatch.setattr(main, "state", main.AppState())
+    raw = f"(;SZ[9]{source};B[aa])".encode()
+
+    async def run():
+        reply = await main.import_record(request_for(raw), "trial.sgf")
+        assert (await main.record_detail(reply["file"]))["player_color"] is None
+        assert source in (tmp_path / reply["file"]).read_text("utf-8")
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "gb18030", "gbk"])
@@ -278,7 +292,7 @@ def test_convert_other_formats(tmp_path, monkeypatch, *, filename, raw, start, m
     assert result["file"].endswith(".sgf")
     stored = (tmp_path / result["file"]).read_bytes()
     assert b"CA[UTF-8]" in stored
-    assert b"CP[PlayGo]" not in stored
+    assert b"CP[IfGo]" not in stored
     game, _ = validate_import(stored)
     assert (game.black_name, game.white_name) == ("黑棋", "白棋")
     assert game.komi == 6.5

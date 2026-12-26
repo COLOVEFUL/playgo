@@ -55,7 +55,7 @@ function drawBowls() {
     paintBowl(white, kit, 2);
   }
 }
-window.addEventListener("playgo-kit", drawBowls, { signal: untilExit });
+window.addEventListener("ifgo-kit", drawBowls, { signal: untilExit });
 
 export interface PlayModel {
   hints: boolean;

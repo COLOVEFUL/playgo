@@ -666,7 +666,7 @@ export interface components {
              * App
              * @constant
              */
-            app: "PlayGo";
+            app: "IfGo";
             /** Build */
             build: string;
             /** Protocol */

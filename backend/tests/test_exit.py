@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.recovery import RecoveryStore
-from playgo.rules import BLACK, WHITE
-from playgo.trials import TrialStore
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.recovery import RecoveryStore
+from ifgo.rules import BLACK, WHITE
+from ifgo.trials import TrialStore
 
 
 @pytest.fixture
@@ -133,7 +133,7 @@ def test_save_failure_keeps_session_then_retry(local, trial, monkeypatch, tmp_pa
         revision = local.revision
         ai = local.sessions.ai_task = asyncio.create_task(asyncio.sleep(60))
         with monkeypatch.context() as patch:
-            patch.setattr("playgo.recovery.os.fsync", Mock(side_effect=OSError))
+            patch.setattr("ifgo.recovery.os.fsync", Mock(side_effect=OSError))
             status, reply = await post(revision)
         assert status == 503
         assert reply["detail"]["code"] == ("trial.save_failed" if trial else "recovery.save_failed")

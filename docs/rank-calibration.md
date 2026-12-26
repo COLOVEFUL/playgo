@@ -1,4 +1,4 @@
-# PlayGo 段级位评估
+# IfGo 段级位评估
 
 按段级位练习时优先使用人类棋风。它以 KataGo 的 `rank_20k` 到 `rank_9d` 为参照，遵循
 [官方 Human SL 采样方法](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md#human-sl-analysis-guide)。
@@ -13,7 +13,7 @@
 新版取主模型完整策略，过滤非法点与无效权重。停一手排首位时停着，其余局面按
 `p ** α / sum(p ** α)` 抽取落点，其中 `p` 是该点原始概率。相同局面下，指数越大，
 高概率着手相对低概率着手越容易被选到。指数随模型和等级变化，见
-[`strength.py`](../backend/src/playgo/strength.py)。人类棋风不使用这组指数。
+[`strength.py`](../backend/src/ifgo/strength.py)。人类棋风不使用这组指数。
 
 ## 19 路对照方法
 

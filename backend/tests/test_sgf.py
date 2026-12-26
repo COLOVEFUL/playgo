@@ -1,7 +1,7 @@
 """SGF 写读与棋谱保存测试。"""
 
-from playgo.rules import BLACK, WHITE
-from playgo.sgf import SgfGame, parse_sgf, result_string, save_record, to_sgf_coords
+from ifgo.rules import BLACK, WHITE
+from ifgo.sgf import SgfGame, parse_sgf, result_string, save_record, to_sgf_coords
 
 
 def test_result_string():
@@ -20,10 +20,21 @@ def test_save_record_neutral_filename(tmp_path):
     assert p.parent.name.startswith("20")  # YYYY-MM-DD
 
 
-def test_player_color_only_in_playgo_records():
+def test_player_color_only_in_ifgo_records():
     for color in (BLACK, WHITE, None):
         game = SgfGame(player_color=color)
-        assert parse_sgf(game.to_sgf()).player_color == color
+        text = game.to_sgf()
+        assert "CP[IfGo]" in text
+        assert "PGHC" not in text
+        assert ("IGHC[" in text) == (color is not None)
+        assert parse_sgf(text).player_color == color
+    assert parse_sgf(b"(;SZ[9]CP[PlayGo]PGHC[W])").player_color == WHITE
+    assert parse_sgf(b"(;SZ[9]CP[PlayGo]PGHC[B])").player_color == BLACK
+    assert parse_sgf(b"(;SZ[9]CP[IfGo]PGHC[W])").player_color is None
+    assert parse_sgf(b"(;SZ[9]CP[PlayGo]IGHC[W])").player_color is None
+    assert parse_sgf(b"(;SZ[9]CP[IfGo]IGHC[B]PGHC[W])").player_color is None
+    assert parse_sgf(b"(;SZ[9]CP[PlayGo]PGHC[W]IGHC[B])").player_color is None
+    assert parse_sgf(b"(;SZ[9]IGHC[W])").player_color is None
     assert parse_sgf(b"(;SZ[9]PGHC[W])").player_color is None
 
 

@@ -3,8 +3,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-from playgo.events import EventHub, Peer
-from playgo.main import AppState
+from ifgo.events import EventHub, Peer
+from ifgo.main import AppState
 
 
 def test_queue_and_slow_subscriber():

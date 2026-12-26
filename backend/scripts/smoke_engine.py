@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, "src")
 
-from playgo import settings
-from playgo.katago import (
+from ifgo import settings
+from ifgo.katago import (
     EngineManager,
     KataGoEngine,
     from_kata_coords,
@@ -21,7 +21,7 @@ from playgo.katago import (
     read_choice,
     to_kata_coords,
 )
-from playgo.rules import BLACK
+from ifgo.rules import BLACK
 
 # Windows GBK 控制台打不出 ✓/✅ 等字符时的兜底
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
@@ -153,7 +153,7 @@ async def main() -> None:
     # 先读取用户选择，测试切换时只在临时目录写入偏好。
     with (
         TemporaryDirectory() as tmp,
-        patch("playgo.katago._choice_path", return_value=Path(tmp) / "choice.json"),
+        patch("ifgo.katago._choice_path", return_value=Path(tmp) / "choice.json"),
     ):
         try:
             await test_active(mgr)

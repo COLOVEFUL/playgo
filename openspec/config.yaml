@@ -5,7 +5,7 @@ context: |
   Language: 简体中文
   All artifacts must be written in 简体中文.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
-  遵循 PlayGo 根目录 AGENTS.md 的约定。修改前按任务索引阅读所有涉及的规格，跨模块时合并查阅。
+  遵循 IfGo 根目录 AGENTS.md 的约定。修改前按任务索引阅读所有涉及的规格，跨模块时合并查阅。
   涉及界面文案时同时考虑简体中文和英文。
 
 rules:

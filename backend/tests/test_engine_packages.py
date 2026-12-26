@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from playgo import downloader, katago, main, settings
-from playgo.errors import DownloadError
-from playgo.katago import EngineError, EngineManager
+from ifgo import downloader, katago, main, settings
+from ifgo.errors import DownloadError
+from ifgo.katago import EngineError, EngineManager
 
 
 @pytest.fixture

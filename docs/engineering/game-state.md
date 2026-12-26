@@ -4,22 +4,22 @@
 
 ## 会话与路数
 
-[application.py](../../backend/src/playgo/application.py) 的 `AppState` 每个服务只驱动一盘活动棋局。普通返回菜单不会冻结它。正式局可先保存并暂停，再激活独立的试下会话。「返回原复盘」只恢复原谱游标，继续正式棋走单独的恢复入口。
+[application.py](../../backend/src/ifgo/application.py) 的 `AppState` 每个服务只驱动一盘活动棋局。普通返回菜单不会冻结它。正式局可先保存并暂停，再激活独立的试下会话。「返回原复盘」只恢复原谱游标，继续正式棋走单独的恢复入口。
 
 - `GET /api/state` 的 `board_sizes` 取自 `settings.BOARD_SIZES`。[menu.ts](../../frontend/src/screens/menu.ts) 给两种模式生成同一组选项，旧服务缺字段时只开放 19 路并提示重启。新局 `POST /api/game/new` 的 `size` 是严格整数，省略为 19，非法整数报 `game.bad_board_size`。先验证路数、模式、等级和模型，再取消原 AI。导入、回放与接管保留 2–19 路方盘。
 - 新局和接管的响应带实际 `size` 和 `clocks`。前端以请求前的对局对象判别等待期间是否已收到 WS 状态，避免后到的开局快照擦掉 AI 执黑的首手。每个新会话用 UUID，同秒接管仍可区分。AI 回复落地前复查会话身份、状态与回合。
 - [board.ts](../../frontend/src/board.ts) 以同一套间距绘制和命中交叉点，棋盘边距至少一格，`coordName` 传实际路数。9 路取三线四角与中心，13 路取四线四角与中心，19 路标九星。换尺寸先清推荐、实战点、变化与归属。回放和切语言先恢复尺寸再重放。
-- 最近标号的 1／2／5 手由 `hint-panel.ts` 和 `playgo.recent` 共享，默认一手。`GoBoard.setHistory(moves, end)` 从已走前缀倒数非停着，保留实际手数。先限定名额，再按当前盘面过滤被提走的子和重复点，同点只留最新。初始摆子不编号，点目优先画叉。
+- 最近标号的 1／2／5 手由 `hint-panel.ts` 和 `ifgo.recent` 共享，默认一手。`GoBoard.setHistory(moves, end)` 从已走前缀倒数非停着，保留实际手数。先限定名额，再按当前盘面过滤被提走的子和重复点，同点只留最新。初始摆子不编号，点目优先画叉。
 
 ## 退出程序
 
-[启动入口](../../backend/src/playgo/__main__.py) 持有本实例的 Uvicorn Server。顶栏确认时向 `POST /api/app/exit` 发送打开弹窗时的 `{revision}`，要求本机同源 JSON。保存失败、版本过期、终局待存或下载进行中时保留服务。未绑定退出回调的外部托管返回 `app.exit_unavailable`。
+[启动入口](../../backend/src/ifgo/__main__.py) 持有本实例的 Uvicorn Server。顶栏确认时向 `POST /api/app/exit` 发送打开弹窗时的 `{revision}`，要求本机同源 JSON。保存失败、版本过期、终局待存或下载进行中时保留服务。未绑定退出回调的外部托管返回 `app.exit_unavailable`。
 
 服务在首次等待前完成正式局或试下的写盘和会话隔离，再停止工作并[回收引擎](katago-runtime.md#退出与回收)。退出任务独立于请求连接。收到 `{exiting: true}` 或 WS 的 `exiting` 事件后页面停止交互与重连，普通断线仍自动恢复。关标签页不会发送退出请求。
 
 ## 合法性与回退
 
-[rules.py](../../backend/src/playgo/rules.py) 的 `Board` 从开局摆子及先手建立历史。落子先处理对方无气棋块，再检查己方存活和重复。当前重复键为 `(bytes(grid), opponent(color))`，含下一行棋方。停着不会加入该键。判断回归时按实际键核对，避免仅凭旧注释中的「位置」二字改成只比较棋盘。
+[rules.py](../../backend/src/ifgo/rules.py) 的 `Board` 从开局摆子及先手建立历史。落子先处理对方无气棋块，再检查己方存活和重复。当前重复键为 `(bytes(grid), opponent(color))`，含下一行棋方。停着不会加入该键。判断回归时按实际键核对，避免仅凭旧注释中的「位置」二字改成只比较棋盘。
 
 `Board.legal` 和 `legal_moves` 使用 `_try_play(commit=False)`。成功试探也要原地恢复棋盘，不能污染下一候选、提子数和历史。点 0 合法，`None` 才是停着。
 
@@ -35,7 +35,7 @@
 
 ## 时钟与点目
 
-[game.py](../../backend/src/playgo/game.py) 分别维护双方时钟，以单调时间累计。`clock_view` 包含当前回合未结算用时，不限时显示值为 −1。主循环约每 0.5 秒检查一次超时，正常走时约每秒发 `clocks`。主时溢出计入首个读秒周期。及时落子后下回合重置满额，同回合可经多次检查连扣周期。菜单、只读变化图都不停表。
+[game.py](../../backend/src/ifgo/game.py) 分别维护双方时钟，以单调时间累计。`clock_view` 包含当前回合未结算用时，不限时显示值为 −1。主循环约每 0.5 秒检查一次超时，正常走时约每秒发 `clocks`。主时溢出计入首个读秒周期。及时落子后下回合重置满额，同回合可经多次检查连扣周期。菜单、只读变化图都不停表。
 
 | 触发 | 状态和注意点 |
 | --- | --- |
@@ -51,13 +51,13 @@
 1. [review.ts](../../frontend/src/screens/review.ts) 检查详情是否含 `takeover_with_move: true`。没有该字段的旧服务可能忽略首手，只保留按钮。点击空点前沿用棋盘悬停和占用判断，`takeoverPending` 防重复提交。
 2. `POST /api/review/takeover` 传 `{file, record_version, moves, point, revision, decision}`，按钮省略 `point`。详情的 `record_version` 由解析的同一份字节计算 SHA-256。缺少版本、文件变化或手数越界返回 409 `record.stale`。在临时会话用 `seed_moves` 重放原始开局与前缀，校验可选首手，检查冲突并保存正式局，成功才取消旧 AI 和交接。
 3. 前端使用响应快照直接进入试下，不能再发第二次落子。配置保留 `(file, moves)`，会话另存接管时的原谱版本。快照 `review_source` 为 `{file, moves, version}` 或 null。原谱未变时返回试下第一手之前，悔棋也不变。对局页和终局弹层均支持返回。试下双方由玩家执子，不计时，`finalize_game` 跳过存谱。
-4. `open-review` 接受文件名或带手数的对象。续看入口传入版本，`playgo.review` 在同一标签页的 sessionStorage 保存文件、版本、黑白姓名、尺寸、当前和总手数，禁用存储则退回内存。新标签页无游标时从试下快照取来源。版本缺失或不匹配从第 0 手打开，文件已删除则隐藏失效入口并保留试下。切语言由 `reapplyReview` 恢复。
+4. `open-review` 接受文件名或带手数的对象。续看入口传入版本，`ifgo.review` 在同一标签页的 sessionStorage 保存文件、版本、黑白姓名、尺寸、当前和总手数，禁用存储则退回内存。新标签页无游标时从试下快照取来源。版本缺失或不匹配从第 0 手打开，文件已删除则隐藏失效入口并保留试下。切语言由 `reapplyReview` 恢复。
 5. `showScreen("menu", focus?)` 回顶部并执行 `refreshMenu`。先用内存显示独立入口，再取服务状态。请求序号、活跃页面和等待前的对局对象防旧响应回写。`state` 与 `review-loaded` 只刷新入口，姓名用 `textContent`。未终局才显示对局入口。
 6. `applyState` 可在后台更新数据。只有 `screen-play.active` 才显示对局角标、点目侧栏和终局弹窗，`deactivatePlay` 隐藏角标。复盘加载用请求序号，推荐另校验文件和手数。对局推荐、形势按 ID 与完整着法隔离，详见 [缓存边界](ai-analysis.md#缓存边界)。
 
 ## 最近两盘试下
 
-[trials.py](../../backend/src/playgo/trials.py) 只写 `records/.trials.json`，所有棋谱共用一个有序列表。按对局 UUID 去重，当前在前，自动保存着手、停着、悔棋、点目和终局变化。打开第 3 盘只保留新盘和刚才的当前盘。切回上一次会交换顺序，不增加副本。正式棋的保存位和待存终局不参与轮换。
+[trials.py](../../backend/src/ifgo/trials.py) 只写 `records/.trials.json`，所有棋谱共用一个有序列表。按对局 UUID 去重，当前在前，自动保存着手、停着、悔棋、点目和终局变化。打开第 3 盘只保留新盘和刚才的当前盘。切回上一次会交换顺序，不增加副本。正式棋的保存位和待存终局不参与轮换。
 
 试下使用原始摆子、先手、完整实际着手和接管来源重放。保留原谱手数，即使悔棋退入原谱前缀也不改变返回点。重启时仅校验和展示摘要，恢复后重新创建独立会话，未完成的点目重新判定，已有的改判和结果保持。恢复不读取原谱，返回复盘时另行校验版本。
 
@@ -65,7 +65,7 @@
 
 ## 恢复与并发
 
-[恢复规格](../../openspec/specs/game-recovery/spec.md) 定义单份正式局保存、暂停和重启语义。实现见 [recovery.py](../../backend/src/playgo/recovery.py)、[main.py](../../backend/src/playgo/main.py) 与 [session.ts](../../frontend/src/session.ts)。
+[恢复规格](../../openspec/specs/game-recovery/spec.md) 定义单份正式局保存、暂停和重启语义。实现见 [recovery.py](../../backend/src/ifgo/recovery.py)、[main.py](../../backend/src/ifgo/main.py) 与 [session.ts](../../frontend/src/session.ts)。
 
 `GET /api/state` 与 WS 的 `state` 提供 `game` 和 `session`。活动对局为空时 `game=null`，不能据此认为没有暂存。会话信息包含 `revision`、`paused` 摘要、`recovered`、`finishing` 和 `error`。新局、接管、恢复成功时返回带 `session` 的棋局快照。WS 的 `clocks` 带版本，界面丢弃过期事件。
 
@@ -91,11 +91,13 @@
 
 ## 回归检查
 
-首页预设按模式存入 `playgo.start.ai` 或 `playgo.start.pvp`，开局成功后才写入。开局窗聚焦顶部预设或标题，取消替换保护时回到外层可见的取消按钮。棋具偏好独立存于 `playgo.kit`，应用时只重绘。桌面复盘左侧显示下一手，右侧固定本手、曲线和选题。窄窗在盘下或盘旁切换标签，棋盘由实际容器定宽和撑高。练习按原谱画布的实际位置对齐，使用独立局面。键盘走查覆盖弹窗返回、会话二次确认和 Ctrl+Z 的页面边界。
+[浏览器升级入口](../../frontend/src/migrate-preferences.ts) 在握手成功后、棋桌模块加载前运行。同一来源的语言、棋具、缩放、最近落子、应手数和两套开局预设只接续一次。复盘位置按标签页独立处理。两种存储各自使用 `ifgo.migrated`，不覆盖新选择，也不删除原来的设置。
 
-棋盘显示大小由 [board-scale.ts](../../frontend/src/board-scale.ts) 管理。`playgo.boardScale` 只保存相对档位（−8 至 +2），还原时移除。0 沿用自适应，负值按可用边长缩小至六成或 240 CSS 像素的较大值，正值收紧布局间距。容器尺寸变化后由 `GoBoard` 的 `ResizeObserver` 重建画布，落点与绘制共用坐标。重下跟随原谱，双盘分别按所在栏计算。调整不发对局或分析请求。
+首页预设按模式存入 `ifgo.start.ai` 或 `ifgo.start.pvp`，开局成功后才写入。开局窗聚焦顶部预设或标题，取消替换保护时回到外层可见的取消按钮。棋具偏好独立存于 `ifgo.kit`，应用时只重绘。桌面复盘左侧显示下一手，右侧固定本手、曲线和选题。窄窗在盘下或盘旁切换标签，棋盘由实际容器定宽和撑高。练习按原谱画布的实际位置对齐，使用独立局面。键盘走查覆盖弹窗返回、会话二次确认和 Ctrl+Z 的页面边界。
 
-正式终局的 `saved_file` 只取匹配该局 ID 的成功路径。SGF 私有属性 `PGHC` 表示本机人类执色，导入目录忽略该标记。练习从相邻整谱位置选题，缺原谱版本、预算或完整一选不出题，模型和后端标识均须为非空字符串。`POST /api/review/practice` 在临时 Board 重放并校验着手，推演用 NDJSON。请求带 `basis`，含一选坐标 point 和 before、best、after 三组未舍入的黑方胜率与目差。两条线及评分均按该题面匹配在途或完整分析，缺失或失配返回 409 `practice.unavailable`，避免同参数重算静默换题。练习不走接管接口。
+棋盘显示大小由 [board-scale.ts](../../frontend/src/board-scale.ts) 管理。`ifgo.boardScale` 只保存相对档位（−8 至 +2），还原时移除。0 沿用自适应，负值按可用边长缩小至六成或 240 CSS 像素的较大值，正值收紧布局间距。容器尺寸变化后由 `GoBoard` 的 `ResizeObserver` 重建画布，落点与绘制共用坐标。重下跟随原谱，双盘分别按所在栏计算。调整不发对局或分析请求。
+
+正式终局的 `saved_file` 只取匹配该局 ID 的成功路径。新 SGF 的 `IGHC`、旧谱的 `PGHC` 分别配合本机标识记录人类执色，导入目录忽略该标记。练习从相邻整谱位置选题，缺原谱版本、预算或完整一选不出题，模型和后端标识均须为非空字符串。`POST /api/review/practice` 在临时 Board 重放并校验着手，推演用 NDJSON。请求带 `basis`，含一选坐标 point 和 before、best、after 三组未舍入的黑方胜率与目差。两条线及评分均按该题面匹配在途或完整分析，缺失或失配返回 409 `practice.unavailable`，避免同参数重算静默换题。练习不走接管接口。
 
 在 `backend/` 执行 `uv sync`，在 `frontend/` 执行 `uv run --no-project --with playwright==1.64.0 python -m playwright install chromium` 安装浏览器，再运行 `npm run test:recovery`。脚本将当前前端构建到临时目录，使用临时后端源码副本、随机本机端口和独立棋谱库。覆盖两个标签页、确认焦点、旧服务、消息乱序、写入失败与重试，不要求下载 KataGo。
 

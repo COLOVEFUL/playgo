@@ -71,7 +71,7 @@ export class GoBoard {
     this.cb = cb;
     this.board = new Int8Array(this.sizeN * this.sizeN);
     this.bindInput();
-    window.addEventListener("playgo-kit", this.kitChanged);
+    window.addEventListener("ifgo-kit", this.kitChanged);
     this.observer = new ResizeObserver(() => this.layout());
     this.observer.observe(canvas.parentElement ?? canvas);
     this.layout();
@@ -79,7 +79,7 @@ export class GoBoard {
 
   dispose(): void {
     this.inputs.abort();
-    window.removeEventListener("playgo-kit", this.kitChanged);
+    window.removeEventListener("ifgo-kit", this.kitChanged);
     this.background = null;
     this.observer.disconnect();
     cancelAnimationFrame(this.raf);

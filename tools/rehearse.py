@@ -71,7 +71,7 @@ def service(folder, port, env):
         req = Request(
             url + "/api/" + path,
             data=body,
-            headers={"Origin": url, "Content-Type": "application/json", "X-PlayGo-Build": version},
+            headers={"Origin": url, "Content-Type": "application/json", "X-IfGo-Build": version},
         )
         with HTTP.open(req, timeout=15) as response:
             return json.load(response)
@@ -118,13 +118,13 @@ def exercise(root, cold):
     home = root / "独立 用户"
     first = build(root / "旧 版本")
     second = build(root / "新 版本")
-    env = {**os.environ, "PLAYGO_HOME": str(home), "PYTHONUTF8": "1"}
+    env = {**os.environ, "IFGO_HOME": str(home), "PYTHONUTF8": "1"}
     if cold:
         env["UV_CACHE_DIR"] = str(root / "空缓存")
     for package in (first, second):
         execute(package, port, env, "--prepare")
     # 两个包所在目录不同，使用同一绝对根及等价的相对写法。
-    relative = {**env, "PLAYGO_HOME": os.path.relpath(home, first)}
+    relative = {**env, "IFGO_HOME": os.path.relpath(home, first)}
     print("准备完成，后续按离线模式运行", flush=True)
     with service(first, port, relative) as call:
         execute(first, port, relative, "--offline", "--backup", success=False)
@@ -221,12 +221,12 @@ if __name__ == "__main__":
     )
     options = parser.parse_args()
     print("Windows 管理员权限", bool(ctypes.windll.shell32.IsUserAnAdmin()))
-    with tempfile.TemporaryDirectory(prefix="弈 PlayGo ") as tmp:
+    with tempfile.TemporaryDirectory(prefix="如弈 IfGo ") as tmp:
         try:
             exercise(Path(tmp), options.cold)
         except Exception:
             if options.keep_on_failure:
-                diagnostics = Path(tempfile.mkdtemp(prefix="playgo-failure-")) / "run"
+                diagnostics = Path(tempfile.mkdtemp(prefix="ifgo-failure-")) / "run"
                 shutil.copytree(
                     tmp,
                     diagnostics,

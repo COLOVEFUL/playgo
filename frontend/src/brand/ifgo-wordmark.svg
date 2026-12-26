@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 64" width="156" height="64" role="img" aria-label="IfGo">
+  <style>
+    .ink { fill:#122c36 }
+    .jade { fill:#006c72 }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill:#e9f5f1 }
+      .jade { fill:#65cebd }
+    }
+  </style>
+  <g class="ink">
+    <path d="M3 21h12v31a7 7 0 0 1-7 7H3zM27 59V31h-8V21h8v-1C27 8 34 2 46 2h8v11h-7q-8 0-8 8h13l-4 10h-9v21a7 7 0 0 1-7 7z"/>
+  </g>
+  <circle cx="9" cy="10" r="7.5" fill="#101f2a"/>
+  <path class="jade" d="M104 14 95 22C91 17 87 15 81 15a17 17 0 0 0 0 34c6 0 10-2 13-5v-6H80V28h26v21c-6 7-15 11.5-25 11.5a28.5 28.5 0 0 1 0-57C91 3.5 99 7 104 14Z"/>
+  <circle class="jade" cx="132.5" cy="39.5" r="21"/>
+  <circle cx="132.5" cy="39.5" r="10" fill="#fffcf2"/>
+</svg>

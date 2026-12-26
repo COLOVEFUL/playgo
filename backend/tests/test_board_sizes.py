@@ -8,9 +8,9 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from playgo import main, settings
-from playgo.katago import Analysis, EngineError, KataGoEngine, from_kata_coords, to_kata_coords
-from playgo.rules import BLACK, WHITE
+from ifgo import main, settings
+from ifgo.katago import Analysis, EngineError, KataGoEngine, from_kata_coords, to_kata_coords
+from ifgo.rules import BLACK, WHITE
 
 
 @pytest.fixture

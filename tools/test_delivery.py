@@ -3,12 +3,25 @@
 import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import launch
 from rehearse import execute
 
 
 class PrepareTests(unittest.TestCase):
+    def test_source_upgrade_detects_stale_page(self):
+        with TemporaryDirectory() as tmp, patch.object(launch, "ROOT", Path(tmp)):
+            index = Path(tmp) / "frontend/dist/index.html"
+            index.parent.mkdir(parents=True)
+            self.assertFalse(launch.source_page_ready())
+            index.write_text("<title>PlayGo</title>", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "构建前端"):
+                launch.prepare(launch.SOURCE, offline=True, force=False)
+            index.write_text('<meta name="application-name" content="IfGo" />', encoding="utf-8")
+            self.assertTrue(launch.source_page_ready())
+
     def test_preparation_waits_for_the_installer(self):
         # 用受控调用表示下载耗时，防止测试本身也要依赖慢网。
         def slow_installer(args, *, timeout, **_):

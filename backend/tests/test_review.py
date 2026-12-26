@@ -12,15 +12,15 @@ from urllib.parse import urlencode
 import pytest
 from fastapi import HTTPException, Response
 
-from playgo import contracts as wire
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.katago import Analysis, EngineError
-from playgo.practice import PracticeBasis, PracticeReq
-from playgo.review.jobs import ReviewReq
-from playgo.review_cache import _line, _parse
-from playgo.rules import BLACK, WHITE
-from playgo.sgf import SgfGame
+from ifgo import contracts as wire
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.katago import Analysis, EngineError
+from ifgo.practice import PracticeBasis, PracticeReq
+from ifgo.review.jobs import ReviewReq
+from ifgo.review_cache import _line, _parse
+from ifgo.rules import BLACK, WHITE
+from ifgo.sgf import SgfGame
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def test_takeover_any_position_and_return_source(review_env, moves):
     game.resign(game.to_play)
     with pytest.MonkeyPatch.context() as patch:
         save = Mock()
-        patch.setattr("playgo.sessions.save_record", save)
+        patch.setattr("ifgo.sessions.save_record", save)
         asyncio.run(main.finalize_game())
         save.assert_not_called()
 
@@ -987,7 +987,7 @@ def test_review_interruption_keeps_previous_saved_curve(review_env, tmp_path, fa
 
 
 def test_transport_samples_and_job_lifetime(review_env, tmp_path):
-    from playgo.variations import variation_stream  # noqa: PLC0415
+    from ifgo.variations import variation_stream  # noqa: PLC0415
 
     async def run():
         engine, calls = setup_review_engine(review_env)

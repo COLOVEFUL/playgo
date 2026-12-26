@@ -1,7 +1,7 @@
 # Third-Party Notices
 
-PlayGo 自身代码以 MIT 许可发布（见仓库根 LICENSE）。以下为 PlayGo 依赖或分发的
-第三方组件及其许可证。PlayGo's own code is MIT-licensed (see LICENSE).
+IfGo 自身代码以 MIT 许可发布（见仓库根 LICENSE）。以下为 IfGo 依赖或分发的
+第三方组件及其许可证。IfGo's own code is MIT-licensed (see LICENSE).
 
 ## 分发的组件（打包进发行版 / 按需下载）
 

@@ -11,7 +11,7 @@
 
 ## 请求与预算
 
-对局分析接口见 [api/analysis.py](../../backend/src/playgo/api/analysis.py)，预算集中在 [settings.py](../../backend/src/playgo/settings.py)。以下 N 为已落子手数，含停一手。
+对局分析接口见 [api/analysis.py](../../backend/src/ifgo/api/analysis.py)，预算集中在 [settings.py](../../backend/src/ifgo/settings.py)。以下 N 为已落子手数，含停一手。
 
 | 请求 | 局面与返回 |
 | --- | --- |
@@ -32,7 +32,7 @@
 
 ## 搜索生命周期
 
-[HintService](../../backend/src/playgo/hints.py) 对同一搜索直接调用 [KataGoEngine.analyze](../../backend/src/playgo/katago.py)。`reportDuringSearchEvery=0.25` 在同一棵树上连续报告，`timeout=None` 取消 Python 总时限，`maxTime=1e20` 避免配置文件截断搜索。此路径不走重启自愈。设计参考本机 Just Go 日志中的连续 `kata-analyze`，实现使用 [KataGo Analysis Engine 协议](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md)，未复制 Just Go 代码。
+[HintService](../../backend/src/ifgo/hints.py) 对同一搜索直接调用 [KataGoEngine.analyze](../../backend/src/ifgo/katago.py)。`reportDuringSearchEvery=0.25` 在同一棵树上连续报告，`timeout=None` 取消 Python 总时限，`maxTime=1e20` 避免配置文件截断搜索。此路径不走重启自愈。设计参考本机 Just Go 日志中的连续 `kata-analyze`，实现使用 [KataGo Analysis Engine 协议](https://github.com/lightvector/KataGo/blob/v1.19.0/docs/Analysis_Engine.md)，未复制 Just Go 代码。
 
 | 层级 | 首批等待 | 首批以后 | 关键条件 |
 | --- | --- | --- | --- |
@@ -51,14 +51,14 @@
 | --- | --- |
 | 推荐流 | 引擎实例、来源（对局 UUID 或棋谱规范路径与内容版本）、完整着法、行棋方、尺寸、贴目、开局摆子与预算。最多 64 项 LRU，正常收尾才复用。取消、无进展和异常不写入 |
 | 单次对局快搜与形势 | `_hint_cache` 与 `_terr_cache` 分开，按完整着法区分。等待前捕获会话、手数与轮次，完成后核对会话和着法，旧回复不写入新对局缓存 |
-| 单次复盘快搜 | [ReviewQuickCache](../../backend/src/playgo/review_quick.py) 按实际引擎实例分区，键为规范路径、内容摘要、N 与预算，最多 64 项 LRU。命中也要重新核对源文件。最后一次等待后再确认实例、退出状态和预算，成功才更新缓存 |
+| 单次复盘快搜 | [ReviewQuickCache](../../backend/src/ifgo/review_quick.py) 按实际引擎实例分区，键为规范路径、内容摘要、N 与预算，最多 64 项 LRU。命中也要重新核对源文件。最后一次等待后再确认实例、退出状态和预算，成功才更新缓存 |
 | 上一手估计 | 前端只留最近 32 个已接纳的局面。对局 ID 或棋谱版本、先手和摆子，再加尺寸、贴目、完整颜色与落点前缀。普通同源重连保留较深报告，切换模型、后端或显式重启时清空。切换语言时用正在显示的同一份报告重绘。 |
 
 ## 视角与时点
 
 官方配置自 v1.13 起使用 `reportAnalysisWinratesAs=BLACK`，启动参数显式固定它。`_normalize` 只映射 `rootInfo`、`moveInfos` 和归属。即使轮白，`winrate`、`scoreLead` 与 `ownership` 仍以黑方为准。`currentPlayer` 只核对轮次。重复翻转曾导致复盘曲线在 50% 附近锯齿振荡、白回合死活反转。冒烟测试选棋子本点验证归属，角部 2-2 点可能因预期点三三入侵被判给对方。
 
-- [move-grade.ts](../../frontend/src/move-grade.ts) 的 `topPick` 与 `assessMove` 负责一选、评级和损失。首选停着用 null 区别于点 0。只有比较其他着手时才计算两项损失。先按落子方算，消除浮点边界误差，再按规格分档。损目导致更差评级时显示损目。等级仅供 PlayGo 参考。
+- [move-grade.ts](../../frontend/src/move-grade.ts) 的 `topPick` 与 `assessMove` 负责一选、评级和损失。首选停着用 null 区别于点 0。只有比较其他着手时才计算两项损失。先按落子方算，消除浮点边界误差，再按规格分档。损目导致更差评级时显示损目。等级仅供 IfGo 参考。
 - [hint-style.ts](../../frontend/src/hint-style.ts) 的 `sideWinrate` 和 `winrateChange` 处理展示。候选与实战下一手以 N 后根胜率为起点，上一手以 N−1 后为起点，先做差再保留一位小数。停着数值只取自身 `moveInfos`。相对一选的损失另用于评级和色阶。
 - 整谱进度与缓存中的 `best` 成对保留 `point/winrate_black/score_lead_black`。`best:null` 表示没有一选，`best.point:null` 表示首选停着。缓存需有 `perspective:"black"` 且开局相符才可展示。复用时检查 `pick_version:2`，缺失的一选字段随旧缓存重算，合格旧曲线可暂显。
 
@@ -88,9 +88,9 @@ N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)
 ## 只读推演
 
 - 推荐候选 `pv` 来自 `moveInfos.pv`，`pvVisits` 是访问次数。流式请求使用 `analysisPVLen=20`。按实际尺寸换算坐标，普通候选首项为该点，停着为 null。异常尾部截断，不能跳过一手导致黑白错位。
-- `POST /api/hint/variation` 传 `game_id` 或 `file` 二选一，以及 `moves=N`、`pv`、`limit`。上限是首手之后的 10 或 20 手，默认 10，偏好键 `playgo.replies`。实战另传 `played:true`，只有该模式允许首手为 null。校验原谱下一手并取真实颜色，后续由客户端提交的候选主线或 AI 续算提供。
+- `POST /api/hint/variation` 传 `game_id` 或 `file` 二选一，以及 `moves=N`、`pv`、`limit`。上限是首手之后的 10 或 20 手，默认 10，偏好键 `ifgo.replies`。实战另传 `played:true`，只有该模式允许首手为 null。校验原谱下一手并取真实颜色，后续由客户端提交的候选主线或 AI 续算提供。
 - 入流前检查对局 ID、状态、手数或棋谱范围，过期报 `variation.stale`。对局流开始后再核对会话和完整着法。对局预览携带 `position_id`，原谱预览与实战推演携带 `record_version`。
-- [variations.py](../../backend/src/playgo/variations.py) 用独立棋盘重放开局和历史，以原劫历史校验。已有主线足够时零查询，否则同一引擎从末端续算，GPU 200／CPU 80 visits，每次查询超时 15 秒。每行 `{moves:[{color,point,captured}],done}` 给出含首手的完整前缀，流内错误为 `{error:{code,args}}`。
+- [variations.py](../../backend/src/ifgo/variations.py) 用独立棋盘重放开局和历史，以原劫历史校验。已有主线足够时零查询，否则同一引擎从末端续算，GPU 200／CPU 80 visits，每次查询超时 15 秒。每行 `{moves:[{color,point,captured}],done}` 给出含首手的完整前缀，流内错误为 `{error:{code,args}}`。
 - [board.ts](../../frontend/src/board.ts) 用副本绘制。首手是字母或「实」／P，实战首手沿用普通末手圈。后续从 1 编号，停着计步，提子清标号。选中行、Esc、切换路线或页面等操作由 `HintPanel` 管理，切换语言时关闭旧面板。预览拦截 Ctrl+Z，箭头和滑块只改变预览。
 
 ## 归属与点目
@@ -109,7 +109,7 @@ N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)
 
 ### 复盘快搜验收入口
 
-在独立工作副本中，从 `backend/` 运行 `uv sync --group dev`、`uv run pytest tests/test_review.py -k "quick_hint or review_hint"` 和 `uv run python scripts/bench_review_quick.py`。计时脚本复制源码到临时目录，模拟引擎并使用随机回环端口。默认取本工作树，`--source <另一份可信的 backend/src/playgo 目录>` 可比较同一路由在不同版本下的表现。每组预热一次后命中 30 次，输出快搜和并发状态查询的独立计时及搜索次数。
+在独立工作副本中，从 `backend/` 运行 `uv sync --group dev`、`uv run pytest tests/test_review.py -k "quick_hint or review_hint"` 和 `uv run python scripts/bench_review_quick.py`。计时脚本复制源码到临时目录，模拟引擎并使用随机回环端口。默认取本工作树，`--source <另一份可信的 backend/src/ifgo 目录>` 可比较同一路由在不同版本下的表现。每组预热一次后命中 30 次，输出快搜和并发状态查询的独立计时及搜索次数。
 
 在 `frontend/` 准备依赖和 Chromium 后运行 `npm test` 与 `npm run test:recovery`。浏览器场景在脚本自建的临时服务、棋谱目录和独立标签页中运行。合成用例只需两份 9 路谱 `(;SZ[9]KM[6.5];B[dd])` 与 `(;SZ[9]KM[6.5];B[ee])`，模拟快搜按首手返回 0.71 或 0.42。固定推荐首报的候选为 0 点，整谱暂停。无需下载模型或读取个人棋谱。
 
@@ -133,7 +133,7 @@ N−1 与 N+1 共同使用 [review-quick.ts](../../frontend/src/review-quick.ts)
 
 WS 整谱帧以 `job` 携带文件、版本、任务标识、序号和 N+1 进度。前端 `features/review/state.ts` 只追加连续局面，陌生任务、缺号与重连触发快照。结束时按加载序号、文件与版本重新确认来源，只替换分析投影。并行返回的旧详情不能打断新任务的快照核对。版本变化不合并。控制请求失败时，已接纳的作业和进度仍然有效。迟到响应不改变其他页面已确认的任务状态，可用只读快照核对。`/api/review/practice` 答题返回 JSON，推演返回 NDJSON。推荐到 `thinking=false`，推演到 `done=true` 或错误帧结束。取消不制造终态，缺少末帧不当作完整结果。
 
-`contracts.py` 的 HTTP、事件与逐行模型生成根目录 `contracts/` 和 `frontend/src/generated/` 的类型、运行时检查和协议版本。协议 3 的开局与交接返回完整棋局和会话版本。发布时同步 `settings.PROTOCOL` 和 `tools/launch.py`。在 frontend 运行 `npm run contracts` 更新，`npm run contracts:check` 检查漂移。`contracts/examples.json` 是对固定 3 路谱执行控制、快搜、整谱广播与变化图的去标识样本，两端测试共用。新增协议优先声明模型，展示态与传输态分开。
+`contracts.py` 的 HTTP、事件与逐行模型生成根目录 `contracts/` 和 `frontend/src/generated/` 的类型、运行时检查和协议版本。协议 4 的开局与交接返回完整棋局和会话版本。发布时同步 `settings.PROTOCOL` 和 `tools/launch.py`。在 frontend 运行 `npm run contracts` 更新，`npm run contracts:check` 检查漂移。`contracts/examples.json` 是对固定 3 路谱执行控制、快搜、整谱广播与变化图的去标识样本，两端测试共用。新增协议优先声明模型，展示态与传输态分开。
 
 复盘推荐以本次打开的棋谱和手数标记在途订阅。切换语言只重绘游标，不发送写请求。等待首报时原位导航和「只看当前手」复用同一推荐流，换谱、换手、重启引擎、离页和关闭推荐会释放旧订阅。`review_subscription` 用真实浏览器挂起首报，检查请求数与取消信号。
 

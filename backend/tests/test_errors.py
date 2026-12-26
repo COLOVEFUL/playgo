@@ -1,11 +1,11 @@
 """统一错误结构测试：稳定 code + params。"""
 
-from playgo.errors import DownloadError, PlayGoError, err_detail, payload_of
-from playgo.rules import IllegalMove
+from ifgo.errors import DownloadError, IfGoError, err_detail, payload_of
+from ifgo.rules import IllegalMove
 
 
-def test_playgo_error_default_code():
-    e = PlayGoError("日志用中文")
+def test_ifgo_error_default_code():
+    e = IfGoError("日志用中文")
     assert e.code == "error.unknown"
     assert e.params == {}
     assert str(e) == "日志用中文"
@@ -40,6 +40,6 @@ def test_payload_of_fallback():
 
 
 def test_params_not_conflicting_with_exception_args():
-    e = PlayGoError("m", params={"x": 1})
+    e = IfGoError("m", params={"x": 1})
     assert e.params == {"x": 1}
     assert e.args == ("m",)  # BaseException.args 不受影响

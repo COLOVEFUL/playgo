@@ -6,8 +6,8 @@ import json
 import os
 import threading
 
-from playgo import library
-from playgo.library import RecordIndex
+from ifgo import library
+from ifgo.library import RecordIndex
 
 
 def test_paged_index_change_cursor_and_persistence(tmp_path, monkeypatch):

@@ -47,7 +47,7 @@ def select_node():
         or platform.machine().lower() not in ("amd64", "x86_64")
     ):
         raise SystemExit(f"需要 Node {target}")
-    folder = Path(os.environ["LOCALAPPDATA"]) / "PlayGo/tools" / target
+    folder = Path(os.environ["LOCALAPPDATA"]) / "IfGo/tools" / target
     binary = folder / "node.exe"
     if not binary.exists():
         folder.mkdir(parents=True, exist_ok=True)
@@ -89,7 +89,7 @@ def versions():
         **{
             p["name"]: p["version"]
             for p in lock["package"]
-            if p["name"] in ("fastapi", "pydantic", "uvicorn", "playgo-backend")
+            if p["name"] in ("fastapi", "pydantic", "uvicorn", "ifgo-backend")
         },
         **{
             p: packages["node_modules/" + p]["version"]

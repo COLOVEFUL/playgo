@@ -33,7 +33,7 @@
 | 运行实例 | 启动握手识别应用、协议和构建。不能仅凭网页标题或端口号判定实例。开发入口不按端口杀进程树 | 其他程序占用、重复双击、两个隔离实例、正在下载、保存失败和退出中重连均有明确结果 |
 | 日志和诊断 | 本机默认，限制大小并轮转。异常只记录操作、错误码、耗时、引擎类型及短期关联 ID | 不记录完整谱、姓名、绝对路径、原始查询行或个人题目。导出前可预览和脱敏，无默认上报 |
 
-当前退出校验见 [main.py](../../backend/src/playgo/main.py) L470–504。`/ws` 在 L1558 起直接接受连接。建议参照 [OWASP WebSocket 来源校验](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html#origin-header-validation) 做统一防护。回环绑定仍需同源约束。来源校验用于浏览器隔离，不能替代操作系统账户权限。若将来开放局域网，需重新设计认证、传输、授权与多用户数据隔离，不能只改监听地址。
+当前退出校验见 [main.py](../../backend/src/ifgo/main.py) L470–504。`/ws` 在 L1558 起直接接受连接。建议参照 [OWASP WebSocket 来源校验](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html#origin-header-validation) 做统一防护。回环绑定仍需同源约束。来源校验用于浏览器隔离，不能替代操作系统账户权限。若将来开放局域网，需重新设计认证、传输、授权与多用户数据隔离，不能只改监听地址。
 
 ## 3. 性能与可观察性
 

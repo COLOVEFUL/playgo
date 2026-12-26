@@ -5,7 +5,7 @@ The following license applies to the official KataGo neural network files and
 checkpoints available on katagotraining.org, including all networks on the
 https://katagotraining.org/networks/ page in the "kata1" run (with a few
 exceptions described on that page). This includes the "kata1-b18c384nbt"
-network used by PlayGo.
+network used by IfGo.
 
 ------------------------------------------------------------------------
 

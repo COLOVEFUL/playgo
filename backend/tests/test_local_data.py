@@ -11,8 +11,57 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from playgo import backup, local_access, main
-from playgo.local_access import exclusive
+from ifgo import backup, local_access, main
+from ifgo.data_home import data_home
+from ifgo.local_access import exclusive
+
+
+def test_data_home_upgrade_and_precedence(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("IFGO_HOME", raising=False)
+    monkeypatch.delenv("PLAYGO_HOME", raising=False)
+    old, new = tmp_path / "PlayGo", tmp_path / "IfGo"
+    (old / "tools").mkdir(parents=True)
+    assert data_home() == new
+    (old / "records").mkdir()
+    game = old / "records/.unfinished.json"
+    game.write_bytes(b"old")
+    (new / "tools").mkdir(parents=True)
+    assert data_home() == old
+    (new / "engines").mkdir()
+    (new / "engines/choice.json").write_bytes(b"{}")
+    assert data_home() == new
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PLAYGO_HOME", "legacy")
+    assert data_home() == tmp_path / "legacy"
+    monkeypatch.setenv("IFGO_HOME", "custom")
+    assert data_home() == tmp_path / "custom"
+    assert game.read_bytes() == b"old"
+    assert not (new / "records").exists()
+
+
+@pytest.mark.parametrize("relative", ["records/old/a.sgf", "engines/downloaded/cpu/model.bin.gz"])
+def test_empty_prepared_home_does_not_hide_data(tmp_path, monkeypatch, relative):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("IFGO_HOME", raising=False)
+    monkeypatch.delenv("PLAYGO_HOME", raising=False)
+    old, new = tmp_path / "PlayGo", tmp_path / "IfGo"
+    old.mkdir()
+    (old / ".prepared-build").write_bytes(b"v1")
+    assert data_home() == new
+    target = old / relative
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"data")
+    new.mkdir()
+    (new / ".prepared-build").write_bytes(b"v2")
+    assert data_home() == old
+    (new / "records").mkdir()
+    (new / "records/.playgo.lock").touch()
+    (new / "records/.record-index.json").write_bytes(b"{}")
+    (new / "engines/downloaded").mkdir(parents=True)
+    assert data_home() == old
+    (new / "records/.trials.json").write_bytes(b"{}")
+    assert data_home() == new
 
 
 def test_data_lock_release_and_space(tmp_path, monkeypatch):
@@ -31,7 +80,7 @@ def test_data_lock_release_and_space(tmp_path, monkeypatch):
 
 
 def test_process_crash_releases_lock(tmp_path):
-    script = """from playgo.local_access import exclusive
+    script = """from ifgo.local_access import exclusive
 import os,sys
 from pathlib import Path
 with exclusive(Path(sys.argv[1])):
@@ -118,6 +167,6 @@ def test_bad_origin_has_no_effect(ws, host, origin):
         start = send.await_args_list[0].args[0]
         assert start["code"] == 1008 if ws else start["status"] == 403
         receive.assert_not_awaited()
-        assert app.state.playgo.game is None
+        assert app.state.ifgo.game is None
 
     asyncio.run(run())

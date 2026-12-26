@@ -1,4 +1,4 @@
-"""在临时目录运行 PlayGo 真实前后端，验证未完局保护。用 npm run test:recovery 启动。"""
+"""在临时目录运行 IfGo 真实前后端，验证未完局保护。用 npm run test:recovery 启动。"""
 
 # ruff: noqa: INP001
 
@@ -27,11 +27,11 @@ FRONTEND = Path(__file__).resolve().parents[1]
 @contextmanager
 def isolated_server(root):
     # 设置模块按源码位置定位棋谱、日志、引擎和前端，复制源码即可让所有写入离开工作区。
-    package = root / "backend/src/playgo"
+    package = root / "backend/src/ifgo"
     package.mkdir(parents=True)
-    shutil.copytree((FRONTEND.parent / "backend/src/playgo"), package, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree((FRONTEND.parent / "backend/src/ifgo"), package, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     sys.path.insert(0, str(package.parent))
-    from playgo import settings  # noqa: PLC0415
+    from ifgo import settings  # noqa: PLC0415
 
     assert settings.PROJECT_DIR.resolve() == root
     subprocess.run(  # noqa: S603
@@ -39,7 +39,7 @@ def isolated_server(root):
         cwd=FRONTEND,
         check=True,
     )
-    from playgo.__main__ import create_server  # noqa: PLC0415
+    from ifgo.__main__ import create_server  # noqa: PLC0415
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -65,6 +65,74 @@ def menu(page, url):
     page.goto(url, wait_until="networkidle")
     expect(page.locator("#btn-recheck")).to_be_visible()
     expect(page.locator('.navigation [aria-current="page"]')).to_have_id("nav-desk")
+
+
+def brand_and_upgrade(browser, url):
+    ctx = browser.new_context(locale="zh-CN", viewport={"width": 1366, "height": 768})
+    page = ctx.new_page()
+    page.add_init_script("""
+      localStorage.setItem("playgo.lang", "en");
+      localStorage.setItem("playgo.recent", "5");
+      localStorage.setItem("playgo.replies", "20");
+      localStorage.setItem("playgo.boardScale", "-2");
+      localStorage.setItem("playgo.kit", JSON.stringify({surface:"paper",piece:"glass",signal:"old"}));
+      localStorage.setItem("playgo.start.pvp", '{"size":9}');
+      localStorage.setItem("playgo.start.ai", '{"size":13}');
+      localStorage.setItem("playgo.other", "skip");
+      localStorage.setItem("ifgo.recent", "2");
+      sessionStorage.setItem("playgo.review", JSON.stringify({
+        file:"a.sgf",black:"B",white:"W",moves:1,total:2,version:"abc"
+      }));
+    """)
+    menu(page, url)
+    expect(page).to_have_title("如弈 · IfGo")
+    expect(page.locator("#nav-home")).to_have_accessible_name("IfGo · Home")
+    assert page.evaluate("""() => [...document.querySelectorAll("#nav-home img")].every(
+      e => e.complete && e.naturalWidth > 0)""")
+    icon = page.locator('link[rel="icon"]').get_attribute("href")
+    assert icon.startswith("/assets/ifgo-")
+    assert "image/svg+xml" in ctx.request.get(url + icon).headers["content-type"]
+    assert page.evaluate("""() => {
+      const local = k => localStorage.getItem("ifgo." + k);
+      return local("lang")==="en" && local("recent")==="2" && local("replies")==="20"
+        && local("boardScale")==="-2" && JSON.parse(local("kit")).signal==="pine"
+        && JSON.parse(local("start.ai")).size===13 && JSON.parse(local("start.pvp")).size===9
+        && local("other")===null && JSON.parse(sessionStorage.getItem("ifgo.review")).moves===1;
+    }""")
+    for language, label in (("en", "IfGo · Home"), ("zh", "如弈 · IfGo · 回到棋桌")):
+        if language == "zh":
+            page.set_viewport_size({"width": 1366, "height": 768})
+            page.click("#nav-lang")
+            expect(page.locator("#nav-home .brand-zh")).to_be_visible()
+        for width in (1366, 390, 351, 350, 320):
+            page.set_viewport_size({"width": width, "height": 844})
+            expect(page.locator("#nav-home")).to_have_accessible_name(label)
+            expect(page.locator("#nav-home .badge")).to_be_in_viewport(ratio=1)
+            expect(page.locator("#nav-exit")).to_be_in_viewport(ratio=1)
+            assert page.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.click("#nav-records")
+        expect(page.locator("#lib-home")).to_be_visible()
+        expect(page.locator("#nav-home .badge")).to_be_in_viewport(ratio=1)
+        assert page.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
+        page.click("#nav-home")
+        expect(page.locator("#nav-desk")).to_have_attribute("aria-current", "page")
+    page.evaluate("""() => {
+      localStorage.removeItem("ifgo.boardScale");
+      sessionStorage.removeItem("ifgo.review");
+    }""")
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#nav-home")).to_have_accessible_name("如弈 · IfGo · 回到棋桌")
+    assert page.evaluate("localStorage.getItem('ifgo.boardScale')") is None
+    assert page.evaluate("sessionStorage.getItem('ifgo.review')") is None
+    restricted = ctx.new_page()
+    restricted.add_init_script("""
+      for (const k of ["localStorage", "sessionStorage"])
+        Object.defineProperty(window, k, { get() { throw new Error("disabled") } });
+    """)
+    menu(restricted, url)
+    ctx.close()
+    print("通过：如弈标志、双语导航、旧偏好和游标接续、还原及存储禁用")
 
 
 def recent_polling(ctx, url):
@@ -105,9 +173,9 @@ def kit_and_library(ctx, url):
     page = ctx.new_page()
     menu(page, url)
     legacy = {"surface": "maple", "piece": "print", "signal": "old"}
-    page.evaluate("kit => localStorage.setItem('playgo.kit', JSON.stringify(kit))", legacy)
+    page.evaluate("kit => localStorage.setItem('ifgo.kit', JSON.stringify(kit))", legacy)
     page.reload(wait_until="networkidle")
-    assert page.evaluate("JSON.parse(localStorage.getItem('playgo.kit'))") == {
+    assert page.evaluate("JSON.parse(localStorage.getItem('ifgo.kit'))") == {
         **legacy, "signal": "pine",
     }
     page.click("#nav-kit")
@@ -201,7 +269,7 @@ def board_size(ctx, url):
     slider.press("Escape")
     expect(toggle).to_be_focused()
     expect(slider).to_be_hidden()
-    expect(page.locator("#nav-exit")).to_have_accessible_name("Exit PlayGo")
+    expect(page.locator("#nav-exit")).to_have_accessible_name("Exit IfGo")
     page.click("#nav-exit")
     expect(page.locator("#exit-cancel")).to_be_focused()
     page.keyboard.press("Escape")
@@ -222,7 +290,7 @@ def board_size(ctx, url):
     assert board_box(page, board)["width"] > auto["width"]
     reset.click()
     assert board_box(page, board) == auto
-    assert page.evaluate("localStorage.getItem('playgo.boardScale')") is None
+    assert page.evaluate("localStorage.getItem('ifgo.boardScale')") is None
     final = ctx.request.get(url + "/api/state").json()
     assert final["session"]["revision"] == initial["session"]["revision"]
     for field in ("id", "size", "moves", "to_play", "status"):
@@ -740,8 +808,8 @@ def check_old_review(page, row, version):
 
 def quick_hint_versions(ctx, url, folder):
     """同一临时服务打开两版棋谱。快搜经过真实 HTTP，固定主推荐与独立补算的数值。"""
-    from playgo import main, settings  # noqa: PLC0415
-    from playgo.katago import Analysis, KataGoEngine  # noqa: PLC0415
+    from ifgo import main, settings  # noqa: PLC0415
+    from ifgo.katago import Analysis, KataGoEngine  # noqa: PLC0415
 
     assert folder == settings.RECORDS_DIR
     path = folder / "quick.sgf"
@@ -972,8 +1040,8 @@ def review_reject_bad_cache(ctx,url,folder):
 
 def review_windows_cache(ctx, url, folder):
     """同一库内路径的 Windows 旧缓存，经真实自动检查和终态重载仍可选题。"""
-    from playgo import main, settings
-    from playgo.katago import KataGoEngine
+    from ifgo import main, settings
+    from ifgo.katago import KataGoEngine
 
     record = folder / "imported/windows.sgf"
     record.parent.mkdir(exist_ok=True)
@@ -1669,7 +1737,7 @@ def paired_review(page):
 
 def practice_review(ctx, url, folder):
     record = folder / "exercise.sgf"
-    record.write_bytes(b"(;SZ[9]KM[7.5]CP[PlayGo]PGHC[W];B[dd];W[ee])")
+    record.write_bytes(b"(;SZ[9]KM[7.5]CP[IfGo]IGHC[W];B[dd];W[ee])")
     cache = practice_cache(
         record, 2, {2: {"point": 0, "winrate_black": 0.3, "score_lead_black": -8}}
     )
@@ -1773,9 +1841,9 @@ def resume_replaced_record(page, record):
     page.click("#rv-next")
     page.click("#rv-back")
     page.evaluate("""() => {
-        const cursor = JSON.parse(sessionStorage.getItem('playgo.review'));
+        const cursor = JSON.parse(sessionStorage.getItem('ifgo.review'));
         delete cursor.version;
-        sessionStorage.setItem('playgo.review', JSON.stringify(cursor));
+        sessionStorage.setItem('ifgo.review', JSON.stringify(cursor));
     }""")
     page.reload(wait_until="networkidle")
     page.click("#card-resume-review")
@@ -1850,7 +1918,7 @@ def trial_source(ctx, url, folder):
     def resume():
         tab = ctx.new_page()
         menu(tab, url)
-        assert tab.evaluate("sessionStorage.getItem('playgo.review')") is None
+        assert tab.evaluate("sessionStorage.getItem('ifgo.review')") is None
         tab.click("#card-resume-review")
         return tab
 
@@ -2072,10 +2140,10 @@ def retired_actions(ctx,url):
     page.click("#rv-back")
     assert page.evaluate("""() => {
         sent=[];
-        const cursor=sessionStorage.getItem("playgo.review");
+        const cursor=sessionStorage.getItem("ifgo.review");
         for (const id of ["btn-pass","btn-undo","btn-score","btn-suspend","rv-next"])
             document.getElementById(id).click();
-        return cursor===sessionStorage.getItem("playgo.review");
+        return cursor===sessionStorage.getItem("ifgo.review");
     }""")
     expect(page.locator("#card-resume")).to_be_visible()
     assert page.evaluate("sent") == []
@@ -2263,13 +2331,14 @@ def exit_program(ctx, url, folder):
     assert url + "/api/app/exit" not in requests
     second.click("#nav-lang")
     second.set_viewport_size({"width": 320, "height": 640})
-    expect(second.locator("#nav-exit")).to_have_accessible_name("Exit PlayGo")
+    expect(second.locator("#nav-exit")).to_have_accessible_name("Exit IfGo")
     for language, name in (("en","Home"), ("zh","棋桌")):
         if language == "zh":
             second.click("#nav-lang")
         current = second.locator('.navigation [aria-current="page"]:visible')
         expect(current).to_have_count(1)
         expect(current).to_have_accessible_name(name)
+        expect(second.locator("#nav-home .badge")).to_be_in_viewport(ratio=1)
         assert second.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
     second.click("#nav-lang")
     expect(second.locator("#nav-kit")).to_have_accessible_name(re.compile("[a-zA-Z]"))
@@ -2339,7 +2408,7 @@ def exit_program(ctx, url, folder):
         }""")
     requests.clear()
     first.locator("#exit-confirm").evaluate("b => { b.click(); b.click(); }")
-    expect(first.locator("#exit-screen")).to_contain_text("PlayGo 已退出")
+    expect(first.locator("#exit-screen")).to_contain_text("IfGo 已退出")
     expect(second.locator("#exit-screen")).to_contain_text("KataGo has stopped")
     assert second.evaluate("window.takeoverStopped && window.importStopped")
     assert requests.count(url + "/api/app/exit") == 1
@@ -2362,7 +2431,7 @@ def exit_program(ctx, url, folder):
         expect(page.locator("dialog")).to_have_count(0)
         page.keyboard.press("ArrowRight")
         page.evaluate("""() => {
-            for (const name of ['playgo-kit', 'review-loaded', 'playgo-reconnected', 'playgo-instance'])
+            for (const name of ['ifgo-kit', 'review-loaded', 'ifgo-reconnected', 'ifgo-instance'])
                 window.dispatchEvent(new Event(name));
             window.dispatchEvent(new CustomEvent('open-review', {detail: 'old.sgf'}));
         }""")
@@ -2494,7 +2563,7 @@ def delayed_detail(ctx, url, folder):
     page.click("#rv-next")
     page.click("#rv-next")
     expect(page.locator("#rv-label")).to_have_text("2 / 3")
-    saved = page.evaluate("sessionStorage.getItem('playgo.review')")
+    saved = page.evaluate("sessionStorage.getItem('ifgo.review')")
     for attempt in ("late", "error", "return"):
         page.click("#nav-records")
         page.evaluate(
@@ -2512,7 +2581,7 @@ def delayed_detail(ctx, url, folder):
         expect(page.locator("#rv-label")).to_have_text("2 / 3")
         expect(page.locator("#rv-slider")).to_have_value("2")
         expect(page.locator("#rv-curve-position")).to_have_text("2 / 3")
-        assert page.evaluate("sessionStorage.getItem('playgo.review')") == saved
+        assert page.evaluate("sessionStorage.getItem('ifgo.review')") == saved
         page.click("#nav-desk")
         expect(page.locator("#card-resume-review")).to_contain_text("Alpha")
         assert page.evaluate("aborted")
@@ -2523,7 +2592,7 @@ def delayed_detail(ctx, url, folder):
         page.evaluate("""()=>{window.errors=0;window.releaseDetail();
           return new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))}""")
         assert page.evaluate("errors") == 0
-        assert page.evaluate("sessionStorage.getItem('playgo.review')") == saved
+        assert page.evaluate("sessionStorage.getItem('ifgo.review')") == saved
         assert not page.evaluate("writes.filter(([_,file])=>file==='Beta.sgf')")
     page.click("#nav-records")
     page.click('[data-f="Beta.sgf"]')
@@ -2710,7 +2779,7 @@ def local_diagnostics(ctx, url):
     expect(p.locator("#diagnostics [role=status]")).to_contain_text("记录中")
     with p.expect_download() as d:
         p.click("#diag-export")
-    assert d.value.suggested_filename == "playgo-diagnostics.jsonl"
+    assert d.value.suggested_filename == "ifgo-diagnostics.jsonl"
     assert d.value.path().read_text("utf-8") == p.locator("#diagnostics pre").text_content()
     late = []
     p.on("download", lambda d: late.append(d.suggested_filename))
@@ -2732,7 +2801,7 @@ def local_diagnostics(ctx, url):
 
 def main():
     with (
-        TemporaryDirectory(prefix="playgo-ui-") as tmp,
+        TemporaryDirectory(prefix="ifgo-ui-") as tmp,
         isolated_server(Path(tmp).resolve()) as server,
     ):
         url, folder = server
@@ -2744,6 +2813,7 @@ def main():
                 ctx.on(
                     "page", lambda page: page.on("pageerror", lambda err: errors.append(str(err)))
                 )
+                brand_and_upgrade(browser, url)
                 library_focus_and_safe_text(ctx, url)
                 local_diagnostics(ctx, url)
                 kit_and_library(ctx, url)

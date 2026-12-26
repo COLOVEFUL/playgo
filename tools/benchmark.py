@@ -168,7 +168,7 @@ def verify_trace(page, call):
 
 
 def measure(root, folder, env, port, opts, pw, save):
-    records = Path(env["PLAYGO_HOME"]) / "records"
+    records = Path(env["IFGO_HOME"]) / "records"
     records.mkdir(parents=True, exist_ok=True)
     base = record(200)
     for key in ["sample", "background"]:
@@ -176,7 +176,7 @@ def measure(root, folder, env, port, opts, pw, save):
     stamp = verify(folder)
     headers = {
         "Content-Type": "application/json",
-        "X-PlayGo-Build": stamp["build"] + "/" + str(stamp["protocol"]),
+        "X-IfGo-Build": stamp["build"] + "/" + str(stamp["protocol"]),
     }
     url = f"http://127.0.0.1:{port}"
     with service(folder, port, env) as call:
@@ -290,7 +290,7 @@ def run():
         print(name, value.get("p95", value), flush=True)
         dump()
 
-    with tempfile.TemporaryDirectory(prefix="playgo-bench-") as work, sync_playwright() as pw:
+    with tempfile.TemporaryDirectory(prefix="ifgo-bench-") as work, sync_playwright() as pw:
         root = Path(work)
         folder = build(root / "app")
         results["build"] = verify(folder)
@@ -298,7 +298,7 @@ def run():
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
-            env = {**os.environ, "PLAYGO_HOME": str(root / f"data{i}"), "PYTHONUTF8": "1"}
+            env = {**os.environ, "IFGO_HOME": str(root / f"data{i}"), "PYTHONUTF8": "1"}
             execute(folder, port, env, "--prepare")
             results["rounds"].append({})
             try:

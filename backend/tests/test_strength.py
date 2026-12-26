@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from playgo import settings, strength
+from ifgo import settings, strength
 
 
 @pytest.mark.parametrize(

@@ -12,10 +12,10 @@ header,.logo,.navigation,.icon-btn { display:flex; align-items:center }
 header {
   flex:0 0 60px; gap:12px; padding:0 var(--pad); background:var(--panel); border-bottom:1px solid var(--panel-edge);
 }
-.logo { gap:10px }
-.logo .badge { display:grid; place-items:center; width:34px; height:34px; border-radius:12px 5px 12px 5px; background:var(--jade); color:white; font:700 24px/1 var(--kai) }
-.logo .name { font:700 24px/1 Georgia,serif; letter-spacing:-1.4px }
-.logo .sub { display:none }
+.logo { gap:9px; flex:none; color:var(--ink); white-space:nowrap }
+.logo .badge { width:36px; height:36px }
+.logo .brand-zh { font:700 23px/1 var(--kai); letter-spacing:1px }
+.logo .wordmark { width:auto; height:25px }
 .navigation { align-self:stretch; gap:clamp(12px,2.2vw,36px); padding-inline:clamp(9px,2.2vw,40px) }
 .navigation button { height:100%; border-radius:0; padding:3px 2px 0; font-weight:600; color:var(--ink-dim); font-size:15px; border-bottom:3px solid transparent }
 .navigation button[aria-current] { color:var(--jade); border-bottom-color:currentColor }
@@ -30,16 +30,19 @@ header .spacer { flex:1 }
   #nav-exit { padding-inline:5px }
   #nav-exit span { display:none }
 }
+@media(max-width:1100px) {
+  .logo .brand-zh { display:none }
+}
 @media(max-width:800px) {
   header { gap:6px; padding:0 12px; flex-basis:52px }
   .mode-chip { display:none }
   .navigation { padding:0 4px }
   .navigation button { font-size:14px }
-  .logo .name { font-size:18px }
+  .logo .wordmark { height:21px }
 }
 @media(max-width:585px) {
-  .logo .name { display:none }
-  .logo .badge { width:30px; height:30px; font-size:21px }
+  .logo .wordmark { display:none }
+  .logo .badge { width:30px; height:30px }
   .navigation { gap:clamp(6px,2.3vw,14px) }
   .navigation button { font-size:13px; padding-inline:0; white-space:nowrap }
   #nav-kit.icon-btn { padding:3px }
@@ -50,8 +53,7 @@ header .spacer { flex:1 }
   .navigation button { font-size:12px }
 }
 @media(max-width:350px) {
-  /* 极窄棋桌只保留有文字的首页入口，对局和复盘仍可从徽标返回。 */
-  #app:has(#screen-menu.active) #nav-home { display:none }
+  .logo .badge { width:26px; height:26px }
   header { gap:3px; padding-inline:5px }
   .navigation { gap:5px }
 }

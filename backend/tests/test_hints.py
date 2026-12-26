@@ -10,12 +10,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
-from playgo import contracts as wire
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.hints import HintService
-from playgo.katago import Analysis, EngineError, EngineManager, KataGoEngine
-from playgo.rules import BLACK, WHITE
+from ifgo import contracts as wire
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.hints import HintService
+from ifgo.katago import Analysis, EngineError, EngineManager, KataGoEngine
+from ifgo.rules import BLACK, WHITE
 
 
 def analysis(visits, point=40, *, size=9):
@@ -658,7 +658,7 @@ def test_cancelled_start_waiter_does_not_orphan_engine(monkeypatch):
             engine.ready = True
 
         monkeypatch.setattr(KataGoEngine, "start", start)
-        monkeypatch.setattr("playgo.katago.package_installed", lambda _pkg: True)
+        monkeypatch.setattr("ifgo.katago.package_installed", lambda _pkg: True)
         mgr = EngineManager()
         first = asyncio.create_task(mgr.ensure_started())
         await started.wait()

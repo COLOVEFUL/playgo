@@ -8,9 +8,9 @@ import asyncio
 import random
 from statistics import mean
 
-from playgo import settings
-from playgo.katago import EngineManager, KataGoEngine
-from playgo.rules import BLACK, WHITE, Board, opponent
+from ifgo import settings
+from ifgo.katago import EngineManager, KataGoEngine
+from ifgo.rules import BLACK, WHITE, Board, opponent
 
 
 async def compare(

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from playgo.analysis_queue import (
+from ifgo.analysis_queue import (
     EngineError,
     QueueClosed,
     Scheduler,
@@ -15,8 +15,8 @@ from playgo.analysis_queue import (
     on_engine,
     short_analysis,
 )
-from playgo.diagnostics import Diagnostics
-from playgo.katago import EngineManager
+from ifgo.diagnostics import Diagnostics
+from ifgo.katago import EngineManager
 
 
 def test_priorities_capacity_cancellation_and_shutdown():

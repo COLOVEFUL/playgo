@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
-from playgo import main, settings
-from playgo.game import GameConfig, GameSession
-from playgo.rules import BLACK, WHITE, IllegalMove
-from playgo.trials import TrialStore
+from ifgo import main, settings
+from ifgo.game import GameConfig, GameSession
+from ifgo.rules import BLACK, WHITE, IllegalMove
+from ifgo.trials import TrialStore
 
 
 def trial(*, size=9, first=BLACK, stones=()):
@@ -145,7 +145,7 @@ def test_failed_rotation_does_not_evict(tmp_path, monkeypatch):
     def fail(_fd):
         raise PermissionError
 
-    monkeypatch.setattr("playgo.recovery.os.fsync", fail)
+    monkeypatch.setattr("ifgo.recovery.os.fsync", fail)
     with pytest.raises(PermissionError):
         store.save(c, b)
     assert [t.id for t in store.games] == [b.id, a.id]
@@ -303,7 +303,7 @@ def test_trial_update_retry_and_failed_handoff(app, monkeypatch):
         raw = app.trials.path.read_bytes()
         old_request = takeover_req(app)
         with monkeypatch.context() as patch:
-            patch.setattr("playgo.trials.replace_snapshot", fail_save)
+            patch.setattr("ifgo.trials.replace_snapshot", fail_save)
             await main.pass_move(main.GameAction())
             assert app.session_info()["trial_error"] == "trial.save_failed"
             with pytest.raises(HTTPException, match=r"trial\.save_failed"):
@@ -337,7 +337,7 @@ def test_failed_trial_does_not_pause_formal_or_cancel_ai(app, monkeypatch):
         original = app.game
         revision = app.revision
         app.sessions.stop_ai = Mock()
-        monkeypatch.setattr("playgo.trials.replace_snapshot", fail_save)
+        monkeypatch.setattr("ifgo.trials.replace_snapshot", fail_save)
         with pytest.raises(HTTPException, match=r"trial\.save_failed"):
             await main.guarded_takeover(takeover_req(app, decision="suspend"))
         app.sessions.stop_ai.assert_not_called()

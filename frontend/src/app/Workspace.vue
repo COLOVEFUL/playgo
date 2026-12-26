@@ -47,9 +47,10 @@ const nav = useViewActions({
 
 <template>
   <header>
-    <button class="logo" id="nav-home" :aria-label="'PlayGo · ' + t('nav.desk')" @click="nav.home">
-      <span class="badge">弈</span><span class="name">PlayGo</span
-      ><span class="sub">{{ t("app.tagline") }}</span>
+    <button class="logo" id="nav-home" :aria-label="t('app.home')" :title="t('app.tagline')" @click="nav.home">
+      <img class="badge" src="../brand/ifgo.svg" alt="" />
+      <span v-if="lang() === 'zh'" class="brand-zh">如弈</span>
+      <img class="wordmark" src="../brand/ifgo-wordmark.svg" alt="IfGo" />
     </button>
     <nav class="navigation">
       <button id="nav-desk" @click="nav.home" :aria-current="active === 'desk' ? 'page' : undefined">

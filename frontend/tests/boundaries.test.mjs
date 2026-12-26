@@ -51,7 +51,7 @@ test("运行时导入图不允许新的循环和入口反引", () => {
   const files = [...sources.keys()].sort();
   const graph = Object.fromEntries(files.map(f => [f, imports(f+".ts", sources.get(f))
     .map(dep => files.includes(dep + "/index") && !files.includes(dep) ? dep + "/index" : dep)]));
-  if (process.env.PLAYGO_GRAPH) writeFileSync(process.env.PLAYGO_GRAPH, JSON.stringify(graph,null,2));
+  if (process.env.IFGO_GRAPH) writeFileSync(process.env.IFGO_GRAPH, JSON.stringify(graph,null,2));
   const baseline = JSON.parse(readFileSync("tests/fixtures/cycles.json", "utf8"));
   const violations = [...new Set([...cycles(graph), ...Object.keys(graph)
     .filter(k => graph[k].includes("main") || (k !== "main" && graph[k].includes("app/start"))).map(k => k+" -> main")])].sort();

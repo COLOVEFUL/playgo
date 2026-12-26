@@ -1,7 +1,7 @@
 /** 以自适应为基准记住相对档位。像素边长由每个棋盘的实际空间决定。 */
 import { ref } from "vue";
 
-const key = "playgo.boardScale";
+const key = "ifgo.boardScale";
 export const min = -8,
   max = 2;
 

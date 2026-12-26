@@ -47,7 +47,7 @@ function savedPreset(mode: string): Preset | undefined {
   const saved = previousSettings.get(mode);
   if (saved) return saved;
   try {
-    const preset = JSON.parse(localStorage.getItem("playgo.start." + mode) ?? "null");
+    const preset = JSON.parse(localStorage.getItem("ifgo.start." + mode) ?? "null");
     if (
       preset &&
       [9, 13, 19].includes(preset.size) &&
@@ -193,7 +193,7 @@ export function refreshResume(): void {
   );
 }
 
-window.addEventListener("playgo-kit", refreshResume, { signal: untilExit });
+window.addEventListener("ifgo-kit", refreshResume, { signal: untilExit });
 
 function showLibraryView(library: boolean) {
   if (untilExit.aborted) return;
@@ -325,7 +325,7 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
         const preset = { ...draft, black: game.names.black, white: game.names.white };
         previousSettings.set(mode, preset);
         try {
-          localStorage.setItem("playgo.start." + mode, JSON.stringify(preset));
+          localStorage.setItem("ifgo.start." + mode, JSON.stringify(preset));
         } catch {
           /* 仅内存 */
         }

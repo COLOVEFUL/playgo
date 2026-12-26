@@ -1,13 +1,13 @@
 # 本机性能复测
 
-这份实测针对 M15 候选包。Windows 11 10.0.26300，i9-13900K（24 核、32 逻辑处理器），Chromium 156.0.8078.4，1366 × 768，无头，两页同一浏览器。KataGo v1.19.0 Eigen，`g170e-b10c128.bin.gz`，协议 3。隔离打包构建 `11703cb931-da7f13a6a6d6`，编号前缀来自当时基线，测试包含工作树的候选改动。后续有队列饱和及换实例防护加固。使用同一构建、不同临时数据根和新进程做两轮。普通桌面负载，部分时间还同时运行项目的隔离回归。数据只对本机此次采样负责。
+这份实测针对 M15 候选包。Windows 11 10.0.26300，i9-13900K（24 核、32 逻辑处理器），Chromium 156.0.8078.4，1366 × 768，无头，两页同一浏览器。KataGo v1.19.0 Eigen，`g170e-b10c128.bin.gz`，协议 4。隔离打包构建 `11703cb931-da7f13a6a6d6`，编号前缀来自当时基线，测试包含工作树的候选改动。后续有队列饱和及换实例防护加固。使用同一构建、不同临时数据根和新进程做两轮。普通桌面负载，部分时间还同时运行项目的隔离回归。数据只对本机此次采样负责。
 
 ## 如何复测
 
 使用项目固定 Node、已有 CPU 轻量包和开发依赖，在仓库根执行。结果路径须尚未使用。省略最后的 `--stress` 可跳过五万谱。脚本会构建临时发行包，使用随机端口和新数据根，预备运行环境后离线启动，结束时退出并清理。若任一批中途失败，记录失败并中止，不把不完整样本计为达标。
 
 ```powershell
-uv run --project backend --no-sync --with playwright==1.64.0 python -B tools/benchmark.py --output "$env:TEMP\playgo-measure.json" --stress
+uv run --project backend --no-sync --with playwright==1.64.0 python -B tools/benchmark.py --output "$env:TEMP\ifgo-measure.json" --stress
 ```
 
 小规模复核使用 `--samples 3 --rounds 1`，另会真实打开对局推荐，要求同一编号包含 `enqueue/queue/first/accepted/paint`，并检查关闭后停止采集。小样本不作 P95 结论。一次独立小样本观察到首报 250 ms，浏览器从订阅到接纳 264.3 ms，下一帧回调 266.4 ms。两类起点不同，差值不能作为网络耗时。

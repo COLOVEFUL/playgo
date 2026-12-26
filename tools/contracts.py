@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 from pydantic import TypeAdapter
-from playgo import contracts as wire
-from playgo.main import app
+from ifgo import contracts as wire
+from ifgo.main import app
 
 ROOT = Path(__file__).resolve().parents[1] / "contracts"
 

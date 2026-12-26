@@ -1,12 +1,14 @@
-# 弈 · PlayGo
+# 如弈 · IfGo
 
-本地围棋程序。后端在 `backend/src/playgo/`（Python、FastAPI），前端在 `frontend/src/`（Vue 3、TypeScript、Canvas，中英双语）。对弈、推荐、形势判断和复盘共用一个 KataGo analysis 子进程。
+本地围棋程序。后端在 `backend/src/ifgo/`（Python、FastAPI），前端在 `frontend/src/`（Vue 3、TypeScript、Canvas，中英双语）。对弈、推荐、形势判断和复盘共用一个 KataGo analysis 子进程。
+
+产品名「如弈 · IfGo」，仓库 [COLOVEFUL/IfGo](https://github.com/COLOVEFUL/IfGo)。本机协议 4，页面写入带 `X-IfGo-Build`。旧标识仅用于升级兼容与历史证据，勿误改跨版本目录锁。
 
 ## 操作边界与数据保护
 
 - **重启前先检查并保护未完棋局。** 每个服务最多一盘活动棋，返回菜单不会停表或暂停 AI。`dev.bat` 先校验 Node，再请求同协议源码服务保存退出并重建前端。端口冲突或存盘失败时停止调试启动。
 - 测试开局、接管、终局、恢复或大棋谱库时，**用独立实例和临时棋谱目录**。确认前端连到测试端口，避免写入用户的 `records/`。
-- `start.bat` 只复用同一构建、协议的服务。发行包数据在 `%LOCALAPPDATA%\PlayGo`，开发环境仍用仓库目录。后端改动需重启，静态页面改动需重新构建。用 `python -m playgo` 绑定本机退出操作。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
+- `start.bat` 只复用同一构建、协议的服务。发行包数据在 `%LOCALAPPDATA%\IfGo`，开发环境仍用仓库目录。后端改动需重启，静态页面改动需重新构建。用 `python -m ifgo` 绑定本机退出操作。Windows 上 uvicorn 用单进程，禁用 `--reload` 和 `--workers`，以支持异步子进程。
 - `local_access.py` 对服务整个生命周期持有棋谱根排他锁，写操作和 WS 要求本机同源。备份前退出，`start.bat --backup` 和 `--restore` 仅恢复至新目录，详见[交付指南](docs/engineering/delivery.md)。续看进度在 `.record-views.json`，不按索引清理。
 - 引擎程序、模型、`choice.json` 和 `KataGoData/` 不入库。`package.bat` 在 `dist-app/` 新建独立版本，按白名单打包 CPU 轻量引擎、模型及许可。
 
@@ -62,7 +64,7 @@
 | 根目录 | 本地 Windows CPU 双版本演练，需已下载 CPU 资源 | `python tools/rehearse.py --cold` |
 | `frontend/` | 更新或核对 [跨端协议](docs/engineering/ai-analysis.md) | `npm run contracts` 或 `npm run contracts:check` |
 | `backend/` | 安装依赖及开发工具 | `uv sync --group dev` |
-| `backend/` | 启动服务（端口空闲时） | `uv run python -m playgo --port 8900` |
+| `backend/` | 启动服务（端口空闲时） | `uv run python -m ifgo --port 8900` |
 | `backend/` | 全量测试或只测超级劫 | `uv run pytest` 或 `uv run pytest tests/test_rules.py -k superko` |
 | `backend/` | 静态检查 | `uv run ruff check .` |
 | `backend/` | 引擎冒烟测试（需已安装引擎） | `uv run python scripts/smoke_engine.py` |

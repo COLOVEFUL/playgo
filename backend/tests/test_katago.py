@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from playgo import settings
-from playgo.katago import Analysis, EngineError, KataGoEngine, from_kata_coords, to_kata_coords
-from playgo.rules import WHITE
+from ifgo import settings
+from ifgo.katago import Analysis, EngineError, KataGoEngine, from_kata_coords, to_kata_coords
+from ifgo.rules import WHITE
 
 
 def test_coord_roundtrip():

@@ -38,7 +38,7 @@ flowchart TB
 ## 目录与职责
 
 ```text
-backend/src/playgo/
+backend/src/ifgo/
   __main__.py                 # Windows 服务入口
   main.py                     # create_app + 生命周期装配
   api/                        # HTTP、WS、逐行流、错误映射
@@ -65,7 +65,7 @@ backend/src/playgo/
 
 | 现有实现 | 新责任归属 | 允许的调用与验收 |
 | --- | --- | --- |
-| [rules.py](../../backend/src/playgo/rules.py)、[game.py](../../backend/src/playgo/game.py) | `game` 只计算合法性、轮转、余时和结果。默认值在装配时注入，`to_sgf` 转换移出领域层 | 同一组开局、着法与单调时间可重放相同结果，无需初始化存储目录 |
+| [rules.py](../../backend/src/ifgo/rules.py)、[game.py](../../backend/src/ifgo/game.py) | `game` 只计算合法性、轮转、余时和结果。默认值在装配时注入，`to_sgf` 转换移出领域层 | 同一组开局、着法与单调时间可重放相同结果，无需初始化存储目录 |
 | `AppState.game`、`_guard_switch`、`_switch`、`activate`、`_ticker` | `sessions.coordinator` 独占活动局和 revision。时钟、AI 与页面都提交命令 | 只返回值对象与待分发事件，路由不得直接调用 `game.play` 或修改 `state.game` |
 | `RecoveryStore`、`TrialStore`、`finalize_game` | `sessions.finish` 决定提交顺序，存储适配器执行写入。棋谱模块提供序列化及不覆盖发布 | 注入拒绝写盘、写完未清理和重启，终局对应一份 SGF |
 | `_load_record`、`_record_key`、`RecordIndex` | `records.source` 对同一份字节给出库内路径、摘要、开局和着法。索引只负责列表 | 接管、详情、快搜与练习共用只读入口，索引失效不能改变原谱 |

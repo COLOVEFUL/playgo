@@ -79,9 +79,9 @@ def _measure(port: int, path: Path, analyze: AsyncMock) -> dict:
 def _run(root: Path) -> dict:
     # 复制完成后才导入。既不加载已有服务的模型，也不扫描用户目录。
     sys.path.insert(0, str(root / "backend/src"))
-    from playgo import main, settings  # noqa: PLC0415
-    from playgo.katago import Analysis, KataGoEngine  # noqa: PLC0415
-    from playgo.sgf import parse_sgf  # noqa: PLC0415
+    from ifgo import main, settings  # noqa: PLC0415
+    from ifgo.katago import Analysis, KataGoEngine  # noqa: PLC0415
+    from ifgo.sgf import parse_sgf  # noqa: PLC0415
 
     assert root / "records" == settings.RECORDS_DIR
     settings.RECORDS_DIR.mkdir(exist_ok=True)
@@ -127,11 +127,11 @@ def _run(root: Path) -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=ROOT / "backend/src/playgo")
+    parser.add_argument("--source", type=Path, default=ROOT / "backend/src/ifgo")
     source = parser.parse_args().source
-    with TemporaryDirectory(prefix="playgo-quick-bench-") as tmp:
+    with TemporaryDirectory(prefix="ifgo-quick-bench-") as tmp:
         target = Path(tmp).resolve()
-        package = target / "backend/src/playgo"
+        package = target / "backend/src/ifgo"
         package.mkdir(parents=True)
         shutil.copytree(
             source, package, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__")

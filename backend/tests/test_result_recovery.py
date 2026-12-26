@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from playgo import main, settings
-from playgo.rules import BLACK
+from ifgo import main, settings
+from ifgo.rules import BLACK
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def test_pending_sgf_prevents_replacement_until_retry(library, monkeypatch, tmp_
     async def run():
         app = library()
         with monkeypatch.context() as patch:
-            patch.setattr("playgo.sessions.save_record", fail_io)
+            patch.setattr("ifgo.sessions.save_record", fail_io)
             await finish(app)
         original = app.recovery.path.read_bytes()
         assert app.recovery.pending.game_id == app.game.id
@@ -115,7 +115,7 @@ def test_target_collision_and_damaged_journal_preserve_files(library, monkeypatc
     async def run():
         app = library()
         with monkeypatch.context() as patch:
-            patch.setattr("playgo.sessions.save_record", fail_io)
+            patch.setattr("ifgo.sessions.save_record", fail_io)
             await finish(app)
         record = app.recovery.pending.record
         target = tmp_path / record.day / record.filename

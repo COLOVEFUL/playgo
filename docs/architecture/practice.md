@@ -8,14 +8,14 @@
 
 周一看完一盘棋，在白第 44 手的对照页选择“收藏这手”。周四从棋桌进入“今天再练”，棋盘停在第 43 手，先自己下一手，再看与上次的差别。若原谱移走，题仍可做。若当前引擎条件不匹配，可看原有对照并保留尝试，新选择明确标为“未评分”。将来重新分析形成新版本，旧的答案与记录不会改变。
 
-[KaTrain 的教学模式](https://github.com/sanderland/katrain#readme)把失误与重试联系起来。PlayGo 把复练放到用户主动进入的独立区域，计时实战仍由本人决定何时离开。[Sabaki 的棋盘数据类型](https://github.com/SabakiHQ/go-board)和 [SGF 解析模块](https://github.com/SabakiHQ/sgf)提供了可借鉴的边界。这里沿用 PlayGo 现有棋规与导入测试，不移植外部实现。
+[KaTrain 的教学模式](https://github.com/sanderland/katrain#readme)把失误与重试联系起来。IfGo 把复练放到用户主动进入的独立区域，计时实战仍由本人决定何时离开。[Sabaki 的棋盘数据类型](https://github.com/SabakiHQ/go-board)和 [SGF 解析模块](https://github.com/SabakiHQ/sgf)提供了可借鉴的边界。这里沿用 IfGo 现有棋规与导入测试，不移植外部实现。
 
 ## 1. 从现有能力扩展
 
 | 已有能力 | 新用途 | 保持原约束 |
 | --- | --- | --- |
 | [key-moves.ts](../../frontend/src/key-moves.ts) 按一选与相邻估计选题 | 由棋手在有效题面主动收藏 | 不自动收集全部棋谱、不改变筛选阈值和手数顺序 |
-| [practice.py](../../backend/src/playgo/practice.py) 的 `PracticeBasis.matches` 与 `validate_choice` | 提取可复用的题面校验和独立重放，接收只读题面 | 收藏时由服务器对照可信来源验证，不信任浏览器自行填入的估值 |
+| [practice.py](../../backend/src/ifgo/practice.py) 的 `PracticeBasis.matches` 与 `validate_choice` | 提取可复用的题面校验和独立重放，接收只读题面 | 收藏时由服务器对照可信来源验证，不信任浏览器自行填入的估值 |
 | [practice-lines.ts](../../frontend/src/practice-lines.ts) 的双线查看 | 沿用单线、双线、窄屏切换 | 无有效应手不虚构线路，不用真实后续冒充推演 |
 | [move-grade.ts](../../frontend/src/move-grade.ts) 的落子方口径 | 重用已有计算，输出原始比较量及评级版本 | 保持胜率变化与相对一选损失分开。跨预算、跨版本不直接合并统计 |
 | `Board` 与分析协调器 | 用局部棋盘验证选择，按需估计 | 不调用正式局的落子、接管、计时、存谱或恢复接口 |

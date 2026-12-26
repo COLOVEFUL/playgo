@@ -1,7 +1,7 @@
 [project]
-name = "playgo-backend"
+name = "ifgo-backend"
 version = "0.1.0"
-description = "弈 · PlayGo —— 本地围棋对弈（KataGo AI / 复盘 / 形势判断）后端"
+description = "如弈 · IfGo —— 本地围棋对弈（KataGo AI / 复盘 / 形势判断）后端"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -17,7 +17,7 @@ build-backend = "uv_build"
 package = true
 
 [tool.uv.build-backend]
-module-name = "playgo"
+module-name = "ifgo"
 
 [dependency-groups]
 dev = [
@@ -62,12 +62,12 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"src/playgo/api/*" = ["TC001", "TC002"] # FastAPI 运行时读取注解，输入模型必须可见
+"src/ifgo/api/*" = ["TC001", "TC002"] # FastAPI 运行时读取注解，输入模型必须可见
 "tests/*" = ["S311", "ARG001", "SLF001", "INP001", "C901", "PLR0912"]
 "scripts/*" = ["INP001"]
-"src/playgo/downloader.py" = ["S310"]   # URL 均为硬编码官方源
-"src/playgo/katago.py" = ["S311"]       # 游戏采样用伪随机即可
-"src/playgo/main.py" = ["SLF001", "RUF006", "DTZ005", "TRY401", "TRY300", "S112", "ASYNC109", "PLR0911", "PLR0913"]
+"src/ifgo/downloader.py" = ["S310"]   # URL 均为硬编码官方源
+"src/ifgo/katago.py" = ["S311"]       # 游戏采样用伪随机即可
+"src/ifgo/main.py" = ["SLF001", "RUF006", "DTZ005", "TRY401", "TRY300", "S112", "ASYNC109", "PLR0911", "PLR0913"]
 
 [tool.ty.environment]
 python-version = "3.11"

@@ -12,7 +12,7 @@ import { zh } from "./locales/zh";
 export type Lang = "zh" | "en";
 export type { MsgKey };
 
-const LANG_KEY = "playgo.lang";
+const LANG_KEY = "ifgo.lang";
 
 let current: Lang = "zh";
 const listeners = new Set<() => void>();

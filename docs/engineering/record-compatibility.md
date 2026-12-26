@@ -4,13 +4,15 @@
 
 ## 库内文件与导入
 
-棋谱索引见 [library.py](../../backend/src/playgo/library.py)。启动、存谱、导入、分析完成后后台更新。按相对路径、修改时间、大小及文件状态识别增量。前台列表定期检查外部更改，显式刷新按内容摘要核对同名替换。文件读取、重放和磁盘缓存都交给工作线程。进程内按批发布，先给最近的 30 份。索引保存在 `records/.record-index.json`，续看位置保存在 `records/.record-views.json`。首次读取会迁移旧索引的 views，独立文件损坏时先隔离原件。索引损坏时重建，原谱是详情与接管的最终依据。
+本机人机对局使用 `CP[IfGo]` 与 `IGHC[B]` 或 `IGHC[W]` 配对记录人类执色，旧谱仍按 `CP[PlayGo]` 与 `PGHC` 读取。无对应标记、标记混用或文件位于导入目录时，复盘不据此默认选择黑白方。旧谱无需重写。
+
+棋谱索引见 [library.py](../../backend/src/ifgo/library.py)。启动、存谱、导入、分析完成后后台更新。按相对路径、修改时间、大小及文件状态识别增量。前台列表定期检查外部更改，显式刷新按内容摘要核对同名替换。文件读取、重放和磁盘缓存都交给工作线程。进程内按批发布，先给最近的 30 份。索引保存在 `records/.record-index.json`，续看位置保存在 `records/.record-views.json`。首次读取会迁移旧索引的 views，独立文件损坏时先隔离原件。索引损坏时重建，原谱是详情与接管的最终依据。
 
 - `GET /api/records?offset=0&limit=30&meta=true` 返回 items、total、scanning、scanned、found、invalid、revision 和 error。省略 meta 返回数组，limit 范围 1–100。加 `refresh=true` 可请求内容复核。
 - `POST /api/records/cursor` 提交 file、record_version 和 moves。只对匹配的版本记录查看时间与位置，页面换谱、离开或停止移动游标时提交。最近位置为同一台服务共用。标签页入口带版本，每次重新读取详情，版本缺失或变化从第 0 手开始，删除源谱后清除无效入口。
 - 索引与详情共用 `review_cache.read_analysis` 核对视角、开局和完整局面。已结束任务的旧状态不能替代有效的缓存。扫描失败与写入失败独立记录，持久化失败后即使目录没有变化也在下次扫描重试，写入成功才清除该告警。
 
-[sessions.py](../../backend/src/playgo/sessions.py) 的 `SessionCoordinator.finalize` 对普通终局调用 `save_record`，写入 `records/YYYY-MM-DD/NNN-结果.sgf`，文件冲突时另取名称，随后广播 `saved`。试下跳过存谱。列表按相对文件路径提供元数据，跳过不可读或无法解析的文件。详情限制为库内已存在的 SGF。
+[sessions.py](../../backend/src/ifgo/sessions.py) 的 `SessionCoordinator.finalize` 对普通终局调用 `save_record`，写入 `records/YYYY-MM-DD/NNN-结果.sgf`，文件冲突时另取名称，随后广播 `saved`。试下跳过存谱。列表按相对文件路径提供元数据，跳过不可读或无法解析的文件。详情限制为库内已存在的 SGF。
 
 正式终局先原子写入带校验值的 `records/.pending-result`，固定对局 ID、日期、文件名与完整 SGF。再将刷盘后的棋谱以不覆盖方式发布，核对恢复文件所属对局后清理进度，最后删除待写记录。启动优先处理待写终局，失败时保留重试入口并阻止换局。同名同内容可以继续清理，同名异内容保留原件并报错。若连待写记录也无法写入，结果暂留内存，须在退出前重试。回归见 `backend/tests/test_result_recovery.py`。
 
@@ -20,7 +22,7 @@
 
 ## SGF 解析
 
-[sgf.py](../../backend/src/playgo/sgf.py) 负责坐标、编码、主线和副本。上传、列表、详情都按字节读取。
+[sgf.py](../../backend/src/ifgo/sgf.py) 负责坐标、编码、主线和副本。上传、列表、详情都按字节读取。
 
 1. BOM 优先。否则探测首盘根节点真实的 `CA`，GB2312 与 GBK 按 GB18030 兼容读取。没有可用声明时先试 UTF-8，再退至 GB18030。多字节尾字节可能碰到右方括号或反斜杠，不能简单搜索首个同名字符串。
 2. 解析器遍历整棵树，保留重复的 AP、注释与列表值。同一节点的 B、W、CA、GM、SZ、KM、HA、PL 各只允许一个值。主线节点不能同时落黑白。完整结构须可解析，落子合法性校验针对首盘第一主变。
@@ -32,7 +34,7 @@
 
 ## 格式转换
 
-[record_import.py](../../backend/src/playgo/record_import.py) 先按 UTF-8（可含 BOM）读取，失败后 UGF 系列尝试 CP932，带中国标记的 GIB 或 GI 头尝试 GB18030，其余尝试 CP949。转换结果只带基本元数据、初始棋子和主线，再走同一 SGF 校验。不导入讲解变例、用时，也不补写本机日期或版权。
+[record_import.py](../../backend/src/ifgo/record_import.py) 先按 UTF-8（可含 BOM）读取，失败后 UGF 系列尝试 CP932，带中国标记的 GIB 或 GI 头尝试 GB18030，其余尝试 CP949。转换结果只带基本元数据、初始棋子和主线，再走同一 SGF 校验。不导入讲解变例、用时，也不补写本机日期或版权。
 
 | 格式 | 常见差异 |
 | --- | --- |

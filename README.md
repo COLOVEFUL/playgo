@@ -1,4 +1,6 @@
-# 弈 · PlayGo
+# <img src="frontend/src/brand/ifgo.svg" alt="" width="40" align="absmiddle"> 如弈 · IfGo
+
+**Play your move. Explore the what-ifs.**
 
 [English](README.md) · [中文](README.zh-CN.md)
 
@@ -16,10 +18,10 @@ on your own machine, no account, no network required after setup.
   All three sizes offer the same komi options, clocks, undo, hints, variations, territory
   estimates and scoring. Records and resume buttons show the board size. Review and
   takeover use the original size. If the dialog only offers 19×19 and asks for a restart,
-  finish your current game and restart the PlayGo server.
+  finish your current game and restart the IfGo server.
 - **Local two-player** — hot-seat play, black first, Chinese (area) scoring
 - **Play vs AI** — **20K/15K/10K/5K/1K/1D/3D/5D/7D/9D**, plus
-  **Maximum**. The default is 10K. PlayGo starts with **Human style** when the
+  **Maximum**. The default is 10K. IfGo starts with **Human style** when the
   Human SL model is installed and **Quick practice** otherwise. The page remembers
   manual mode selections. Installing the model leaves ongoing games unchanged.
   Kyu counts down as strength increases, then dan counts up.
@@ -86,19 +88,19 @@ on your own machine, no account, no network required after setup.
   If saving fails, check disk access and retry. A crash can only restore the last successful save.
   The recovery file is cleared after the finished game is saved as SGF.
   If the result is still pending, choose **Retry save** before exiting. New games and trials
-  stay blocked until saving finishes. PlayGo retries a pending result written to disk on restart
+  stay blocked until saving finishes. IfGo retries a pending result written to disk on restart
   and keeps finished games out of the resume list. It preserves incomplete saves for inspection.
   On a server without game protection, you can browse records and finish the current game.
   Update the server and refresh before starting another game. Reopen externally edited records before takeover.
-- **Exit PlayGo** in the top right (the power icon on narrow screens) asks for confirmation,
+- **Exit IfGo** in the top right (the power icon on narrow screens) asks for confirmation,
   saves your unfinished game or trial, and stops the local server and KataGo. You can then
-  close all tabs connected to that server. If saving fails, PlayGo stays open so you can
+  close all tabs connected to that server. If saving fails, IfGo stays open so you can
   retry. Wait for any engine download and installation to finish before exiting.
 - **Reading analysis** — Black's win-rate curve leaves gaps for moves without reports. Changes compare
   the mover's win rate before and after play. Losses use the top pick when available. Scoring shows
   board area, komi and the winning margin in points.
 - **Review this game** opens the saved record after a regular game. Select Black, White or both.
-  New local AI games default to the human side. As analysis progresses, PlayGo selects up to
+  New local AI games default to the human side. As analysis progresses, IfGo selects up to
   three mistakes by severity. Both the shortlist and **All key moves** follow the original
   move order. **Next move** opens the next key move in the list.
 - **Reading key moves** — win rate changes compare the mover's chances before and after the
@@ -141,9 +143,9 @@ on your own machine, no account, no network required after setup.
   If Pass ranks first, the sidebar shows Pass and the board clears the A–E markers.
   Markers lighten as the loss in win rate or expected score increases.
 - **Move grades** — hints, the last move, the recorded move and review all use
-  the same scale. The engine's first choice earns **Top pick**. PlayGo compares
+  the same scale. The engine's first choice earns **Top pick**. IfGo compares
   each other move with that pick from the mover's perspective and uses **the worse
-  of the two grades**. Gains count as zero loss. The cutoffs below are PlayGo's
+  of the two grades**. Gains count as zero loss. The cutoffs below are IfGo's
   estimates. Reaching a cutoff puts the move in the next grade.
 
   | Grade | Win rate loss (percentage points) | Expected score loss (points) |
@@ -158,7 +160,7 @@ on your own machine, no account, no network required after setup.
   other by 14, the six-point loss makes the other move a Mistake. The sidebar
   shows points lost under the grade when score loss determines the worse grade.
   Hover over a row or marker to see both losses. If the top pick lacks a complete
-  estimate, PlayGo compares the move with the position before it.
+  estimate, IfGo compares the move with the position before it.
 - **Last move** — enable hints during play, a trial game or review. The sidebar
   shows the move number, color, coordinate or pass, and the mover's win rate
   after the move. The engine's first choice in the preceding position earns
@@ -221,12 +223,12 @@ on your own machine, no account, no network required after setup.
 - **Auto-save** — finished games are written as SGF under `records/`
 - **Import local records** — choose **Import record** in Records or on the review screen.
   Select an `.sgf`, `.gib`, `.ngf`, `.ugf` or `.ugi` file up to 2 MB. After validation,
-  PlayGo saves a separate UTF-8 SGF under `records/imported/` and opens review
+  IfGo saves a separate UTF-8 SGF under `records/imported/` and opens review
   automatically. The original file and the current game stay intact.
   - Fox SGFs work directly, including the Fox convention of `KM[375]` for 7.5 points.
     Open SGFs already under `records/` from the library without importing a second copy.
   - SGF copies retain comments and branches. Review follows the first variation of
-    the first game. PlayGo reads UTF-8, UTF-16/32 with a BOM and common East Asian
+    the first game. IfGo reads UTF-8, UTF-16/32 with a BOM and common East Asian
     encodings. With no declaration it tries UTF-8, then GB18030. Other formats
     retain the main line and basic game info. Conversion omits comments, variations and clocks.
   - Square boards from 2×2 to 19×19 support setup stones, handicap games and an
@@ -237,7 +239,7 @@ on your own machine, no account, no network required after setup.
   per page, ordered by recent viewing, import or save time. It shows analysis status, the last move
   viewed and the number of unreadable files. Open records during indexing or use **Rescan** after
   replacing a file externally. **Resume review** and **Return to review** start at move zero
-  if the record changed or the saved position has no version. If the file was deleted, PlayGo
+  if the record changed or the saved position has no version. If the file was deleted, IfGo
   hides the shortcut and keeps your variation. After a failed index write, restore write access and
   rescan to retry saving. You can keep browsing in the meantime.
 - **AI review** — replay any saved game with a clickable win-rate curve,
@@ -302,7 +304,7 @@ Switching languages preserves the board size and position.
 
 ## 📄 License
 
-- **PlayGo's own code** (everything in this repository except downloaded
+- **IfGo's own code** (everything in this repository except downloaded
   binaries): **MIT** — see [LICENSE](LICENSE).
 - **KataGo engine** and its **neural networks** are third-party works by
   David J Wu ("lightvector") and katagotraining.org contributors. The engine,
@@ -324,7 +326,7 @@ Switching languages preserves the board size and position.
         │ REST  /api/...                         │ WebSocket /ws
         │ (commands & queries)                   │ (state, clocks, downloads…)
 ┌───────┴───────────────────────────────────────┴───────────────┐
-│  Python 3.11+ · FastAPI + uvicorn          playgo.main        │
+│  Python 3.11+ · FastAPI + uvicorn          ifgo.main        │
 │                                                                │
 │  ┌────────────┐  ┌──────────────┐  ┌────────────────────┐    │
 │  │ GameSession │  │ EngineManager│  │ DownloadManager    │    │
@@ -350,7 +352,7 @@ Switching languages preserves the board size and position.
 ├── dev.bat                 Debug entry (save and exit → rebuild frontend → serve)
 ├── package.bat             Bundles frontend+backend+engines into dist-app/ (offline-ready)
 ├── backend/                Python package (uv-managed)
-│   ├── src/playgo/
+│   ├── src/ifgo/
 │   │   ├── rules.py        Go rules: legal moves, captures, superko (board and next player),
 │   │   │                   Chinese area scoring (数子法) — pure, fully unit-tested
 │   │   ├── game.py         Authoritative game state machine: turn order, per-player
@@ -444,7 +446,7 @@ Send the current `revision` with moves, passes, undo, scoring, adjudication, res
 
 Reopen a replaced game record to start a fresh recommendation stream or variation. Outdated reports cannot update the new position.
 
-PlayGo keeps each tab’s updates independent. A lagging tab reconnects and reads current state without repeating a move.
+IfGo keeps each tab’s updates independent. A lagging tab reconnects and reads current state without repeating a move.
 
 `GET /api/state` advertises `board_sizes`. Send an integer `size` of 9, 13 or 19
 to `POST /api/game/new`. Omitting it defaults to 19. Game snapshots, record lists
@@ -473,7 +475,7 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 | Layer | Choice | Why |
 |---|---|---|
 | Backend | **Python 3.11+ / FastAPI / uvicorn** | subprocess management and async I/O for the engine pipes; typed request models; first-class WebSocket |
-| Backend tooling | **uv** (deps + venv), **ruff** (lint/format), **pytest** | Built with `uv_build`. Run the local server with `uv run python -m playgo` |
+| Backend tooling | **uv** (deps + venv), **ruff** (lint/format), **pytest** | Built with `uv_build`. Run the local server with `uv run python -m ifgo` |
 | Frontend | **Vue 3 + TypeScript + Canvas 2D, Vite** | Vue renders the desk, records, engines, play, review and dialogs. Canvas handles board drawing and pointer input |
 | Charts | hand-rolled canvas lines, colors validated for CVD | the win-rate curve is one diverging series; a charting library would outweigh it |
 | Audio | WebAudio synthesis | zero audio assets to license or ship |
@@ -481,7 +483,7 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 
 ### How KataGo is used (and other open-source software)
 
-- PlayGo **does not link or modify KataGo code**. It spawns the official
+- IfGo **does not link or modify KataGo code**. It spawns the official
   release executable as a child process in **analysis mode**
   (`katago analysis -config … -model …`), speaks its documented JSON-line
   protocol over stdin/stdout, and terminates it on shutdown.
@@ -510,7 +512,7 @@ WS `/ws` events: `state`, `clocks`, `engine`, `download`, `saved`,
 - **Dead-stone detection** at scoring reuses the analysis `ownership` vector:
   stones sitting on points owned by the opponent beyond a threshold are
   proposed as dead; the player can override by clicking.
-- PlayGo checks SHA-256 digests before installing [KataGo v1.19.0](https://github.com/lightvector/KataGo/releases/tag/v1.19.0),
+- IfGo checks SHA-256 digests before installing [KataGo v1.19.0](https://github.com/lightvector/KataGo/releases/tag/v1.19.0),
   models and runtimes from official sources. The server warms the engine at
   startup and caches GPU tuning results. Query timeouts scale with search size.
 - Other open-source components and their licenses are inventoried in
@@ -532,19 +534,21 @@ double-click  start.bat
 ```
 
 The launcher prepares Python 3.12 and locked dependencies online on first use. It builds missing frontend assets in a source checkout and
-opens your browser when the [PlayGo home page](http://127.0.0.1:8900/) is ready.
-Keep the terminal open while playing. Select **Exit PlayGo** in the top right and
+opens your browser when the [IfGo home page](http://127.0.0.1:8900/) is ready.
+Keep the terminal open while playing. Select **Exit IfGo** in the top right and
 confirm, or press `Ctrl+C` in the terminal to stop the server.
 Double-click again to reopen the running game without restarting it.
 Run `start.bat --prepare` once online and `start.bat --offline` for offline use. Only a matching service build and protocol may be reused. Save and exit the existing session first if there is a conflict. After a source upgrade, rebuild the frontend and rerun preparation.
 
-Packaged versions share records, recovery data and optional engines under `%LOCALAPPDATA%\PlayGo` or a dedicated `PLAYGO_HOME`. Source checkouts use `records/` and `backend/engines/`. Exit and back up the data before upgrading to a separate directory. To roll back, exit and launch the previous prepared folder. Run only one service per data directory. Relative `PLAYGO_HOME` paths resolve from the launcher directory. Use an absolute directory outside the version folder to share data across releases.
+Packaged versions share records, recovery data and optional engines under `%LOCALAPPDATA%\IfGo` or a dedicated `IFGO_HOME`. Source checkouts use `records/` and `backend/engines/`. Exit and back up the data before upgrading to a separate directory. To roll back, exit and launch the previous prepared folder. Run only one service per data directory. Relative `IFGO_HOME` paths resolve from the launcher directory. Use an absolute directory outside the version folder to share data across releases.
+
+**Upgrading from PlayGo** — Save and exit the old app first. IfGo honors `PLAYGO_HOME` unless you set `IFGO_HOME`. With neither set, IfGo continues using `%LOCALAPPDATA%\PlayGo` if only that location holds packaged data. If both contain data, IfGo uses the new folder and leaves them separate. Existing game records and saves still work. Open the same address in the same browser to keep your preferences and review position.
 If the browser does not open, use the link above. If startup fails, the terminal
 stays open so you can read the error.
 
 ### Local backup and recovery
 
-Each records folder supports one active writer. Exit PlayGo before running these commands. Packaged builds back up existing data before switching builds. Backups are kept under `%LOCALAPPDATA%\PlayGo\backups` or the `backups` folder in `PLAYGO_HOME`.
+Each records folder supports one active writer. Exit IfGo before running these commands. Packaged builds back up existing data before switching builds. Backups go in `backups` under the active data folder. The command prints the exact path.
 
 ```bat
 start.bat --backup
@@ -552,7 +556,7 @@ start.bat --check-backup "D:\backup\20261225-120000-abcd1234"
 start.bat --restore "D:\backup\20261225-120000-abcd1234" --target "D:\restored" --only records saves
 ```
 
-Use the path printed by the first command. The target must be a new directory. Omit `--only` for all data. Choose `records` for SGFs and review cursors, `saves` for unfinished games, trials and pending results, or `settings` for engine choice. Browser preferences, model binaries and analysis caches are excluded. Check the copy, then set `PLAYGO_HOME` to the new folder for a packaged build. Retain the original for rollback.
+Use the path printed by the first command. The target must be a new directory. Omit `--only` for all data. Choose `records` for SGFs and review cursors, `saves` for unfinished games, trials and pending results, or `settings` for engine choice. Browser preferences, model binaries and analysis caches are excluded. Check the copy, then set `IFGO_HOME` to the new folder for a packaged build. Retain the original for rollback.
 
 Browser writes and WebSocket connections must match the loopback origin. Requests without an Origin header are rejected for these operations.
 
@@ -569,7 +573,7 @@ cd ../backend
 uv sync                  # add --group dev for pytest/ruff/ty
 
 # 3. Run the server (it also serves frontend/dist at /)
-uv run python -m playgo --port 8900
+uv run python -m ifgo --port 8900
 
 # 4. Open http://127.0.0.1:8900
 ```
@@ -588,7 +592,7 @@ The current package is marked **Active**.
 | Transformer · TensorRT | TF3 for NVIDIA RTX, including TensorRT 10.16.1 and CUDA 13.2 runtimes | 2 GB |
 
 Both Transformer packages use the same [official weights](https://katagotraining.org/networks/)
-(`kata1-tf3-b11c768-s12802M-d6703M`). PlayGo downloads shared files once and
+(`kata1-tf3-b11c768-s12802M-d6703M`). IfGo downloads shared files once and
 shows the size of the remaining downloads. On NVIDIA RTX, try TensorRT first.
 Its local runtimes only affect the KataGo subprocess. The system PATH stays unchanged.
 First-time GPU tuning can take several minutes. Even with a tuning cache, TensorRT
@@ -596,7 +600,7 @@ can take tens of seconds to start. Wait until the engine is ready
 before starting a timed game. Switching engines interrupts active analysis
 and preserves the game and running clocks. Enabled hints resume when the engine is ready.
 
-PlayGo remembers explicit choices in `backend/engines/choice.json`. Otherwise
+IfGo remembers explicit choices in `backend/engines/choice.json`. Otherwise
 it tries installed packages in order of preference, starting with TensorRT,
 then Transformer OpenCL, GPU Classic and CPU Lite. Startup failures use the
 same fallback order and leave the saved choice intact. Older CPU and GPU
@@ -604,7 +608,7 @@ Classic installations can start offline. Updates keep the old files, including
 the 19×19-specific `lionffen_b6c64`. Update CPU Lite for smaller boards.
 
 To distribute the default CPU-only offline copy: download the CPU package, then
-`package.bat` → `dist-app/PlayGo-<build>` (CPU engine, model and license texts included). A modified source tree produces a local `candidate-<build>` folder. Use `start.bat --verify` to check the files against `manifest.json`.
+`package.bat` → `dist-app/IfGo-<build>` (CPU engine, model and license texts included). A modified source tree produces a local `candidate-<build>` folder. Use `start.bat --verify` to check the files against `manifest.json`.
 
 Run `python tools/check.py` at the repository root for isolated regression checks. See the [delivery guide](docs/engineering/delivery.md) for prerequisites and the CPU upgrade rehearsal.
 
@@ -614,7 +618,7 @@ in-app downloads and are excluded from the release.
 
 ### Development mode
 
-The debug launcher checks Node 24.22.1, asks a matching development service to save and exit, then rebuilds and starts PlayGo. A conflicting port or failed save stops the restart.
+The debug launcher checks Node 24.22.1, asks a matching development service to save and exit, then rebuilds and starts IfGo. A conflicting port or failed save stops the restart.
 
 ```
 double-click  dev.bat
@@ -626,7 +630,7 @@ Or manually, in two terminals:
 # terminal 1 — backend (do NOT add --reload: on Windows, reload mode
 # disables asyncio subprocesses and the KataGo engine cannot start;
 # restart manually after backend changes)
-cd backend && uv run python -m playgo --port 8900
+cd backend && uv run python -m ifgo --port 8900
 
 # terminal 2 — Vite dev server with /api and /ws proxied to 8900
 cd frontend && npm run dev    # http://localhost:5173
@@ -638,7 +642,7 @@ cd frontend && npm test && npx tsc --noEmit
 
 ### OpenSpec for contributors
 
-[OpenSpec](https://github.com/Fission-AI/OpenSpec) is optional for development. PlayGo runs independently of it.
+[OpenSpec](https://github.com/Fission-AI/OpenSpec) is optional for development. IfGo runs independently of it.
 From the source repository root, run `openspec list` for active changes, `openspec list --specs` for documented
 capabilities, and `openspec validate --all --strict` to check both. In Codex, use `$openspec-explore` to investigate
 a requirement and `$openspec-propose` to draft a change. Before archiving, use `$openspec-verify-change <change-name>`
@@ -679,11 +683,11 @@ For slow AI responses, open **Local diagnostics** under engine management. Trace
 
 Arrow keys step one move at a time on the review slider. If you leave or open a different record during import, a successful import stays in the library without interrupting the current view. When the library refreshes, the focused game stays selected for keyboard use as long as its row is still on the page. For UI development, see the [view lifecycle guide](docs/engineering/ui.md).
 
-Local protocol 3 checks the session and analysis messages before updating the board or grades. Close older local builds normally before switching versions.
+Local protocol 4 checks the session and analysis messages before updating the board or grades. Close older local builds normally before switching versions.
 
 ## 🤝 Credits
 
 - [KataGo](https://github.com/lightvector/KataGo) by David J Wu
   ("lightvector") and contributors — engine and training infrastructure
 - Networks by the [KataGo distributed training](https://katagotraining.org/) community
-- PlayGo is an independent project; it is not affiliated with KataGo
+- IfGo is an independent project; it is not affiliated with KataGo

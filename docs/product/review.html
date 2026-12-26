@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>弈 · PlayGo　关键手复盘原型</title>
+<title>如弈 · IfGo　关键手复盘原型</title>
 <style>
   :root {
     --pine: #103e34; --deep: #142823; --mint: #b4dfc5; --paper: #f2f4ee;
@@ -25,7 +25,7 @@
   button:not(:disabled):hover{filter:brightness(1.12);text-decoration:underline;text-underline-offset:4px}
   header{height:58px;padding:0 clamp(16px,3vw,64px);display:flex;align-items:center;gap:14px;color:#efeee5;background:#11221f}
   .logo{display:flex;gap:10px;align-items:center;font-size:18px;letter-spacing:1px}
-  .seal{font:32px/1 KaiTi,STKaiti,serif;color:var(--gold)}
+  .seal{width:32px;height:32px}
   .head-name{font-size:14px;color:#c9d7ce;border-left:1px solid #4e625a;padding-left:14px}
   #info{margin-left:auto;display:flex;align-items:center;gap:8px;color:#d4e0d8;font-size:13px;padding-right:0}
   #info i{font:italic bold 13px/18px Georgia,serif;width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #8ca59b inset}
@@ -112,7 +112,7 @@
   }
   @media(max-width:560px){
     :root{--board:calc(100vw - 28px)}
-    header{height:48px;gap:10px;padding:0 14px}.seal{font-size:27px}.logo{font-size:16px;gap:6px}
+    header{height:48px;gap:10px;padding:0 14px}.seal{width:27px;height:27px}.logo{font-size:16px;gap:6px}
     .head-name{font-size:12px;padding-left:10px}#info{padding-left:0;font-size:12px}
     .table{gap:12px;padding:14px 0 10px}.boardtop,.boardbottom{font-size:12px}#caption{font-size:15px;gap:7px}
     .tabs button{padding-inline:9px}.study{padding:19px 16px 30px}.actions{gap:8px}.switch button{min-height:32px;padding-inline:9px}
@@ -125,7 +125,13 @@
 </head>
 <body>
 <header>
-  <div class="logo"><span class="seal">弈</span><b>PlayGo</b></div>
+  <div class="logo"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="seal" aria-hidden="true">
+  <path fill="#007578" d="M22 0h34a8 8 0 0 1 8 8v34a22 22 0 0 1-22 22H8a8 8 0 0 1-8-8V22A22 22 0 0 1 22 0Z"/>
+  <path fill="none" stroke="#85d9c7" stroke-width="2.2" d="M20 0v64M44 0v64M0 20h64M0 44h64"/>
+  <circle cx="44" cy="20" r="3.4" fill="#85d9c7"/>
+  <circle cx="20" cy="20" r="12" fill="#101f2a"/>
+  <circle cx="44" cy="44" r="12" fill="#fffcf2"/>
+</svg><b>IfGo</b></div>
   <span class="head-name">本局复盘</span>
   <button id="info"><i aria-hidden="true">i</i>离线原型说明</button>
 </header>
@@ -195,7 +201,7 @@
   <p>从一份自编的 60 手棋谱中，黑白各选 3 手。先选一方，点某一手独立尝试，或直接看对照。绿色圆标为一选，红棕方标为实战。选点时方向键移动，回车确认。变化图可用左右键逐步查看。</p>
   <p>胜率按当前落子方显示。实战取该手落子后的估计，一选取落子前首选着法的估计。两者之差表示相对一选的损失，和局面前后的变化可能不同。</p>
   <p>本样例使用本机 KataGo v1.19.0 与 g170e-b10c128。每个整谱局面 160 visits，两条变化均由指定首手开始，后续按 80 visits 续算的主线演示。估计随模型和搜索深度变化。</p>
-  <p>本页离线运行，只比较两条预先计算好的路线。其他合法选择不评分，刷新后练习记录清空。不会读取 PlayGo 的对局或棋谱库。</p>
+  <p>本页离线运行，只比较两条预先计算好的路线。其他合法选择不评分，刷新后练习记录清空。不会读取 IfGo 的对局或棋谱库。</p>
   <button id="close" class="primary">回到棋盘</button>
 </dialog>
 <script>

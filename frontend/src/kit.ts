@@ -11,7 +11,7 @@ export const presets: BoardKit[] = boards.map((surface, i) => ({
   surface, piece: pieces[i], signal: signals[i],
 }));
 
-const key = "playgo.kit";
+const key = "ifgo.kit";
 export function parseKit(raw: string | null, migrate?: (value: BoardKit) => void): BoardKit {
   try {
     const x = JSON.parse(raw || "{}");
@@ -41,7 +41,7 @@ export let kit = readKit();
 export function applyKit(value: BoardKit): boolean {
   kit = value;
   const saved = saveKit(kit);
-  window.dispatchEvent(new Event("playgo-kit"));
+  window.dispatchEvent(new Event("ifgo-kit"));
   return saved;
 }
 

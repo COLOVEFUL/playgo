@@ -15,7 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = {"app": "PlayGo", "protocol": 3, "build": "source"}
+SOURCE = {"app": "IfGo", "protocol": 4, "build": "source"}
+APP_META = '<meta name="application-name" content="IfGo"'
 
 
 def sha(path):
@@ -44,10 +45,14 @@ def verify(root):
         if actual.get(path) != expected["files"].get(path):
             raise ValueError(f"文件缺失、多余或已改变 {path}")
     identity = json.loads((root / "release.json").read_text("utf-8"))
-    if identity != expected["identity"] or identity["protocol"] != SOURCE["protocol"]:
+    if identity != expected["identity"] or any(
+        identity[k] != SOURCE[k] for k in ("app", "protocol")
+    ):
         raise ValueError("构建清单与服务标识不符")
     dist = root / "frontend/dist"
     html = (dist / "index.html").read_text("utf-8")
+    if APP_META not in html:
+        raise ValueError("静态入口与应用名称不符")
     assets = re.findall(r'(?:src|href)="/(assets/[^"]+)"', html)
     if not assets or not all((dist / path).is_file() for path in assets):
         raise ValueError("静态入口引用缺失")
@@ -112,7 +117,7 @@ def stop_source(port):
             headers = {
                 "Origin": f"http://127.0.0.1:{port}",
                 "Content-Type": "application/json",
-                "X-PlayGo-Build": f"source/{SOURCE['protocol']}",
+                "X-IfGo-Build": f"source/{SOURCE['protocol']}",
             }
             client.request(
                 "POST" if data else "GET",
@@ -137,13 +142,19 @@ def stop_source(port):
     raise ValueError("旧服务尚未退出")
 
 
+def source_page_ready():
+    # 原地升级时可能还留着旧品牌的构建，不能只看页面文件是否存在。
+    index = ROOT / "frontend/dist/index.html"
+    return index.is_file() and APP_META in index.read_text("utf-8", errors="replace")
+
+
 def prepare(identity, offline, force, rebuild=False):
     back = ROOT / "backend"
     env = back / ".venv"
     exe = env / "Scripts/python.exe"
-    marker = env / ".playgo-build"
+    marker = env / ".ifgo-build"
     source = identity == SOURCE
-    if source and (rebuild or not (ROOT / "frontend/dist/index.html").exists()):
+    if source and (rebuild or not source_page_ready()):
         if offline:
             raise ValueError("请联网构建前端")
         from build_info import command, select_node
@@ -168,7 +179,7 @@ def prepare(identity, offline, force, rebuild=False):
             check=True,
             cwd=back,
         )
-        subprocess.run([exe, "-B", "-I", "-c", "import playgo.main"], check=True, cwd=back)
+        subprocess.run([exe, "-B", "-I", "-c", "import ifgo.main"], check=True, cwd=back)
         marker.write_text(identity["build"], encoding="utf-8")
     return exe
 
@@ -196,7 +207,7 @@ def main():
     if not packaged and not (ROOT / "frontend/src/main.ts").is_file():
         raise ValueError("缺少发行清单")
     identity = verify(ROOT) if packaged else SOURCE
-    print("PlayGo", identity["build"], "协议", identity["protocol"], flush=True)
+    print("IfGo", identity["build"], "协议", identity["protocol"], flush=True)
     if args.verify:
         return 0
     if args.dev:
@@ -205,17 +216,18 @@ def main():
         from build_info import select_node
 
         select_node()
-        os.environ.pop("VITE_PLAYGO_BUILD", None)
+        os.environ.pop("VITE_IFGO_BUILD", None)
     if args.offline:
         os.environ["UV_OFFLINE"] = "1"
     url = f"http://127.0.0.1:{args.port}/"
     # 不同子进程的工作目录不同，统一在启动入口解析一次。
-    home = Path(
-        os.environ.get("PLAYGO_HOME", Path(os.environ["LOCALAPPDATA"]) / "PlayGo")
-    ).resolve()
+    sys.path.insert(0, str(ROOT / "backend/src"))
+    from ifgo.data_home import data_home
+
+    home = data_home()
     if packaged and home.is_relative_to(ROOT):
-        raise ValueError("PLAYGO_HOME 应放在版本目录外，例如 ../PlayGoData")
-    os.environ["PLAYGO_HOME"] = str(home)
+        raise ValueError("IFGO_HOME 应放在版本目录外，例如 ../IfGoData")
+    os.environ["IFGO_HOME"] = str(home)
     process = None
     if args.backup or args.restore or args.check_backup:
         if args.dev or args.prepare or args.verify:
@@ -236,7 +248,7 @@ def main():
             if args.only:
                 action += ["--only", *args.only]
         return subprocess.run(
-            [exe, "-B", "-I", "-m", "playgo.backup", *action], cwd=ROOT / "backend"
+            [exe, "-B", "-I", "-m", "ifgo.backup", *action], cwd=ROOT / "backend"
         ).returncode
     with launch_lock(home):
         other = probe(args.port)
@@ -253,13 +265,13 @@ def main():
             exe = prepare(identity, args.offline, args.prepare or args.dev, args.dev)
             if packaged:
                 subprocess.run(
-                    [exe, "-B", "-I", "-m", "playgo.backup", "--upgrade"], cwd=home, check=True
+                    [exe, "-B", "-I", "-m", "ifgo.backup", "--upgrade"], cwd=home, check=True
                 )
             if args.prepare:
                 print("准备完成")
                 return 0
             process = subprocess.Popen(
-                [exe, "-B", "-I", "-m", "playgo", "--port", str(args.port)],
+                [exe, "-B", "-I", "-m", "ifgo", "--port", str(args.port)],
                 cwd=home if packaged else ROOT / "backend",
             )
             for _ in range(120):
@@ -286,4 +298,4 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-        sys.exit(f"[PlayGo] {exc}")
+        sys.exit(f"[IfGo] {exc}")

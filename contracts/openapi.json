@@ -48,7 +48,7 @@
         "additionalProperties": false,
         "properties": {
           "app": {
-            "const": "PlayGo",
+            "const": "IfGo",
             "title": "App",
             "type": "string"
           },
@@ -3527,8 +3527,8 @@
     }
   },
   "info": {
-    "title": "弈 · PlayGo",
-    "version": "3"
+    "title": "如弈 · IfGo",
+    "version": "4"
   },
   "openapi": "3.1.0",
   "paths": {
