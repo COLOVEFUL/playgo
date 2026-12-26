@@ -82,3 +82,57 @@ test("双语文案不携带 HTML 片段", async()=>{
     assert.equal(value.split("**").length%2,1,key);
   }
 });
+
+test("应用只有一个挂载入口，临时视图只通过受管入口同步渲染", () => {
+  const roots = [], renderers = [];
+  for (const f of readdirSync("src", { recursive: true }).filter(f => /\.(ts|vue)$/.test(f))) {
+    const path = f.replaceAll("\\", "/");
+    const code = readFileSync("src/"+f, "utf8");
+    for (const match of code.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']vue["']/g)) {
+      if (/\bcreateApp\b/.test(match[1])) roots.push(path);
+      if (/\brender\b/.test(match[1])) renderers.push(path);
+    }
+    if (path !== "app/start.ts") assert.doesNotMatch(code, /\.mount\s*\(/, path);
+  }
+  assert.deepEqual(roots, ["app/start.ts"]);
+  assert.deepEqual(renderers, ["ui/mount.ts"]);
+});
+
+test("页面控件的可见性、按下状态、文案和动作由 Vue 维护", () => {
+  for (const file of ["app/start", "screens/menu", "screens/play", "screens/review",
+    "board-scale", "record-import", "session", "exit"]) {
+    const code = readFileSync("src/"+file+".ts", "utf8");
+    assert.doesNotMatch(code, /(?:\.textContent|\.className|\.onclick)\s*=|\.click\(\)|\.classList\.(?:add|toggle|remove|contains)\(/,file);
+    assert.doesNotMatch(code, /\.setAttribute\(["'](?:aria-pressed|aria-current|aria-busy)["']/,file);
+    assert.doesNotMatch(code, /getElementById\(["'](?:nav-|btn-|rv-(?:open|hint|terr|next|slider|label|turn))/,file);
+  }
+});
+
+test("全局基础与控件样式按次序引入，焦点和系统强制颜色可用", () => {
+  const css = readFileSync("src/style.css", "utf8");
+  const variables = readFileSync("src/styles/tokens.css","utf8");
+  const rules = readFileSync("src/styles/controls.css","utf8");
+  assert.ok(css.indexOf("tokens.css")>=0 && css.indexOf("tokens.css")<css.indexOf("controls.css"));
+  for (const name of ["--control-radius","--control-height","--focus","--disabled-opacity","--jade"]) {
+    assert.ok(variables.includes(name+":") && rules.includes("var("+name+")"));
+  }
+  assert.match(rules,/:focus-visible/);
+  assert.match(rules,/forced-colors:\s*active/);
+  assert.doesNotMatch(rules,/forced-color-adjust:\s*none/);
+});
+
+test("通用按钮复用 UiButton，开局选择不分开维护选中标记和语义", () => {
+  const files=readdirSync("src",{recursive:true}).filter(f=>f.endsWith(".vue"));
+  const used=new Set();
+  for (const f of files) {
+    const code=readFileSync("src/"+f,"utf8");
+    if (code.includes("<UiButton")) used.add(f.replaceAll("\\","/").split("/").slice(0,-1).join("/"));
+    assert.doesNotMatch(code,/<button\b(?:[^">]|"[^"]*")*?\sclass="(?:btn|nav-btn|icon-btn)\b/,f);
+  }
+  for (const group of ["app","ui","features/desk","features/play","features/review","features/practice"]) {
+    assert.ok(used.has(group),group);
+  }
+  const form=readFileSync("src/features/desk/NewGame.vue","utf8");
+  assert.match(form,/variant="choice"/);
+  assert.doesNotMatch(form,/:aria-pressed|:class="\{ on:/);
+});

@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import UiButton from "./UiButton.vue";
 import { ref, nextTick } from "vue";
 import { t } from "../i18n";
 import type { GameState, PausedGame } from "../types";
 
 const props = defineProps<{
   title: string;
-  gameClocks: (g: GameState) => string;
+  clock: { text: string };
   savedInfo: (s: PausedGame) => string;
   active?: GameState | null;
   paused?: PausedGame | null;
@@ -15,7 +16,7 @@ const props = defineProps<{
   finish: (v: string) => void;
 }>();
 const confirm = ref(false),
-  cancel = ref<HTMLButtonElement>();
+  cancel = ref<InstanceType<typeof UiButton>>();
 const description = props.saveTrial
   ? t("save.trial_body")
   : [
@@ -41,7 +42,7 @@ function next() {
         >{{ t("board.lines", { n: active.size }) }} ·
         {{ t("save.move_count", { n: active.moves.length }) }}</span
       >
-      <b id="guard-clock">{{ gameClocks(active) }}</b>
+      <b id="guard-clock">{{ clock.text }}</b>
     </div>
     <div v-if="paused">
       <strong>{{ t("menu.vs", paused.names) }}</strong
@@ -51,15 +52,15 @@ function next() {
   </div>
   <p class="guard-copy">{{ confirm ? t("save.confirm_body") : description }}</p>
   <div class="actions">
-    <button class="btn" id="guard-cancel" ref="cancel" @click="finish('')">
+    <UiButton id="guard-cancel" ref="cancel" @click="finish('')">
       {{ t(confirm ? "save.keep" : kind === "trial" ? "save.stay" : "ng.cancel") }}
-    </button>
-    <button v-if="!confirm" class="btn" :class="{ danger: !saveTrial }" id="guard-secondary" @click="next">
+    </UiButton>
+    <UiButton v-if="!confirm" :variant="saveTrial ? 'normal' : 'danger'" id="guard-secondary" @click="next">
       {{ t(saveTrial ? "save.trial_action" : onlyTrial ? "save.leave_trial" : "save.discard") }}
-    </button>
-    <button
+    </UiButton>
+    <UiButton
+      variant="danger"
       v-else
-      class="btn danger"
       id="guard-confirm"
       @click="
         (e) => {
@@ -76,8 +77,8 @@ function next() {
               : "save.replace_restore",
         )
       }}
-    </button>
-    <button v-if="!confirm" class="btn primary" id="guard-return" autofocus @click="finish('return')">
+    </UiButton>
+    <UiButton variant="primary" v-if="!confirm" id="guard-return" autofocus @click="finish('return')">
       {{
         t(
           active?.takeover
@@ -89,6 +90,6 @@ function next() {
                 : "save.play",
         )
       }}
-    </button>
+    </UiButton>
   </div>
 </template>

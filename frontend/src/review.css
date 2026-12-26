@@ -50,7 +50,7 @@
 .text-action { font-size:13px; font-weight:600; color:var(--jade); margin-left:auto; padding:3px 0 }
 .pick-sides { margin:6px 0; display:flex; gap:3px; background:var(--soft); padding:3px; border-radius:8px }
 .pick-sides button { flex:1; padding:4px 2px; color:var(--ink-dim); font-size:13px; font-weight:550; border-radius:6px }
-.pick-sides button:is([aria-pressed=true],:hover) { background:white; color:var(--jade); box-shadow:0 1px 3px #12283618 }
+.pick-sides button:is([aria-pressed=true],:hover) { background:white; color:var(--jade); box-shadow:var(--choice-shadow) }
 .key-columns,.key-list button { display:grid; grid-template-columns:minmax(0,1.03fr) minmax(0,1.36fr) minmax(0,.9fr) 38px; align-items:center;
   gap:3px; padding:2px 6px; width:100%; font-size:13px; text-align:right }
 .key-columns { font-size:12px; color:var(--ink-dim); text-wrap:balance }
@@ -132,7 +132,7 @@
   #rv-quick { display:inline-flex; margin-left:auto; font-size:12px }
   .rv-tabs { order:2; display:flex; padding:3px; border-radius:8px; background:var(--soft) }
   .rv-tabs button { flex:1; border-radius:6px; min-height:32px; font-weight:550; color:var(--ink-dim) }
-  .rv-tabs button[aria-pressed=true] { background:white; box-shadow:0 1px 3px #142d3822; color:var(--jade) }
+  .rv-tabs button[aria-pressed=true] { background:white; box-shadow:var(--choice-shadow); color:var(--jade) }
   #screen-review:not([data-tab=live]) .review-live,
   #screen-review:not([data-tab=chart]) :is(.review-curve-sec,.review-move-sec),
   #screen-review:not([data-tab=keys]) .key-picks { display:none }

@@ -1,3 +1,4 @@
+import { navigation, nextView, connectNavigation, setEngineStatus } from "./ports";
 /** 入口：页面骨架、简单路由、共享 UI 工具、语言切换编排。 */
 
 import "../style.css";
@@ -6,20 +7,17 @@ import "../layout.css";
 import "../review.css";
 import "../kit.css";
 import "../board-scale.css";
-import { boardScaleControl, collapseScale } from "../board-scale";
-import { nextView } from "./ports";
+import { collapseScale } from "../board-scale";
 import { leaveImportView } from "../record-import";
-import { openKit } from "../kit-picker";
-import { createApp } from "vue";
+import { createApp, nextTick, shallowReactive } from "vue";
 import Shell from "./Shell.vue";
-import Exited from "./Exited.vue";
+import { endInteraction, untilExit } from "./lifetime";
+import { releaseViews } from "../ui/mount";
 import { api, connectWs, disconnectWs, onWs } from "../api";
-import { confirmExit } from "../exit";
-import { initLang, lang, onLangChange, setLang, t } from "../i18n";
+import { initLang, onLangChange } from "../i18n";
 import type { EngineStatus, WsEvent } from "../types";
-import { deactivateMenu, initMenu, refreshMenu, refreshResume } from "../screens/menu";
+import { deactivateMenu, refreshMenu, refreshResume } from "../screens/menu";
 import {
-  initPlay,
   syncMenuGame,
   currentGame,
   activatePlay,
@@ -27,76 +25,34 @@ import {
   onGameEvent,
   reapplyPlay,
 } from "../screens/play";
-import { restoreGame, session } from "../session";
-import {
-  currentReview,
-  hasReviewSource,
-  initReview,
-  activateReview,
-  deactivateReview,
-} from "../screens/review";
+import { session } from "../session";
+import { currentReview, hasReviewSource, activateReview, deactivateReview } from "../screens/review";
 
 import { closeDialog } from "../ui/dialog";
-import { connectNavigation, setEngineStatus } from "./ports";
 
 // 语言须在首次渲染前就位（跟随浏览器 / localStorage）
 initLang();
-window.matchMedia("(max-width:1040px)").addEventListener("change", collapseScale);
+window.matchMedia("(max-width:1040px)").addEventListener("change", collapseScale, { signal: untilExit });
 
 // ── 骨架 ──
-connectNavigation({ showScreen, refreshNav, currentGame, syncMenuGame });
-const app = document.getElementById("app")!;
-createApp(Shell).mount(app);
-
-/** 顶栏文案按当前语言刷新（语言切换时只改文本，不重建、监听器不丢）。 */
-function updateHeader(): void {
-  document.querySelector("#nav-home .sub")!.textContent = t("app.tagline");
-  document.getElementById("nav-desk")!.textContent = t("nav.desk");
-  document.getElementById("nav-play")!.textContent = t("nav.play");
-  document.getElementById("nav-review")!.textContent = t("nav.review");
-  document.getElementById("nav-records")!.textContent = t("menu.card_review");
-  const kitButton = document.getElementById("nav-kit")!;
-  document.querySelector("header .board-scale")?.remove();
-  kitButton.before(boardScaleControl());
-  kitButton.querySelector("span")!.textContent = t("kit.title");
-  kitButton.title = t("kit.settings");
-  kitButton.setAttribute("aria-label", t("kit.settings"));
-  const langBtn = document.getElementById("nav-lang")!;
-  langBtn.textContent = lang() === "zh" ? "EN" : "中";
-  langBtn.title = t("app.lang_tip");
-  const exit = document.getElementById("nav-exit")!;
-  exit.querySelector("span")!.textContent = exit.title = t("nav.exit");
-  exit.setAttribute("aria-label", exit.title);
-  document.getElementById("nav-records")!.title = t("app.records_tip");
-}
+connectNavigation({ finishExit, showScreen, refreshNav, currentGame, syncMenuGame });
+const state = shallowReactive({ generation: 0, exited: false });
+createApp(Shell, { state }).mount("#app");
 
 function refreshNav(): void {
   const game = currentGame();
   const source = currentReview() ?? game?.review_source;
-  const page = document.querySelector(".screen.active")?.id;
-  const active =
-    page === "screen-menu"
-      ? document.getElementById(page)?.classList.contains("library")
-        ? "records"
-        : "desk"
-      : page?.slice(7);
-  const play = document.getElementById("nav-play")!;
-  play.hidden = active !== "play" && (!game || game.status === "ended") && !session?.paused;
-  play.textContent = t(game?.takeover && game.status !== "ended" ? "nav.trial" : "nav.play");
-  document.getElementById("nav-review")!.hidden =
-    active !== "review" && (!source || !hasReviewSource(source.file));
-  document.querySelectorAll(".navigation button").forEach((button) => {
-    if (button.id === "nav-" + active) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  });
+  navigation.canPlay = (!!game && game.status !== "ended") || !!session?.paused;
+  navigation.trial = !!game?.takeover && game.status !== "ended";
+  navigation.canReview = !!source && hasReviewSource(source.file);
 }
 
 function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "records"): void {
+  if (state.exited) return;
   nextView();
-  leaveImportView();
+  if (navigation.screen !== name) leaveImportView();
   collapseScale();
-  document.querySelectorAll<HTMLElement>(".screen").forEach((s) => s.classList.remove("active"));
-  document.getElementById(`screen-${name}`)!.classList.add("active");
+  navigation.screen = name;
   if (name === "play") activatePlay();
   else deactivatePlay();
   if (name === "review") activateReview();
@@ -109,63 +65,48 @@ function showScreen(name: "menu" | "play" | "review", focus?: "engine" | "record
   refreshNav();
 }
 
-// ── 路由 ──
-document.getElementById("nav-home")!.addEventListener("click", () => showScreen("menu", "engine"));
-document.getElementById("nav-records")!.addEventListener("click", () => showScreen("menu", "records"));
-document.getElementById("nav-desk")!.onclick = () => showScreen("menu", "engine");
-document.getElementById("nav-play")!.onclick = () => {
-  const game = currentGame();
-  if (game && game.status !== "ended") showScreen("play");
-  else if (session?.paused) void restoreGame(document.getElementById("nav-play") as HTMLButtonElement);
-};
-document.getElementById("nav-review")!.onclick = () => {
-  if (!document.getElementById("screen-review")!.classList.contains("active")) {
-    document.getElementById("card-resume-review")!.click();
-  }
-};
-window.addEventListener("review-loaded", () => {
-  refreshNav();
-  refreshResume();
-});
-document.getElementById("nav-kit")!.addEventListener("click", openKit);
-document.getElementById("nav-exit")!.onclick = () => confirmExit(session?.revision, finishExit);
-document.getElementById("nav-lang")!.addEventListener("click", () => {
-  setLang(lang() === "zh" ? "en" : "zh");
-});
-
-/** 退出响应和广播可能先后抵达。保留原有节点供在途回调收尾。 */
+window.addEventListener(
+  "review-loaded",
+  () => {
+    refreshNav();
+    refreshResume();
+  },
+  { signal: untilExit },
+);
+/** 同一窗口只处理第一次确认，后续广播和请求收尾不再操作页面。 */
 function finishExit(): void {
-  if (app.hidden) return;
+  if (state.exited) return;
+  state.exited = true;
   nextView();
   leaveImportView();
-  deactivateMenu();
+  endInteraction();
   disconnectWs();
-  app.hidden = true;
-  app.querySelector(".screen.active")?.classList.remove("active");
+  deactivateMenu();
   deactivatePlay();
   deactivateReview();
-  document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((d) => d.close());
-  const notice = document.createElement("main");
-  notice.id = "exit-screen";
-  notice.tabIndex = -1;
-  createApp(Exited).mount(notice);
-  document.body.append(notice);
-  notice.focus();
+  closeDialog();
+  for (const modal of document.querySelectorAll("dialog")) {
+    modal.close();
+    modal.remove();
+  }
+  releaseViews();
+  void nextTick(() => document.getElementById("exit-screen")?.focus());
 }
 
 // 语言切换：重建三屏并重放当前状态（棋局在后端，曲线历史等模块内保留）
-onLangChange(() => {
+const stopLanguage = onLangChange(() => {
   nextView();
   leaveImportView();
-  updateHeader();
   closeDialog();
-  initMenu();
-  initPlay();
-  initReview();
-  void refreshMenu();
-  reapplyPlay();
-  refreshNav();
+  const generation = ++state.generation;
+  void nextTick(() => {
+    if (generation !== state.generation || state.exited) return;
+    void refreshMenu();
+    reapplyPlay();
+    refreshNav();
+  });
 });
+untilExit.addEventListener("abort", stopLanguage, { once: true });
 
 // ── 引擎状态（顶栏角标 + 全局事件） ──
 onWs((ev: WsEvent) => {
@@ -187,14 +128,15 @@ onWs((ev: WsEvent) => {
 });
 
 // 初始拉取（成功后刷新菜单，启动早期没赶上预热广播时引擎面板也能渲染）
-void api<EngineStatus>("/api/engines/status").then((s) => {
-  setEngineStatus(s);
-  void refreshMenu();
-});
+void api<EngineStatus>("/api/engines/status")
+  .then((s) => {
+    if (state.exited) return;
+    setEngineStatus(s);
+    void refreshMenu();
+  })
+  .catch(() => {
+    /* 首次读取失败可由引擎广播补齐 */
+  });
 
-updateHeader();
-initMenu();
-initPlay();
-initReview();
 connectWs();
 showScreen("menu");

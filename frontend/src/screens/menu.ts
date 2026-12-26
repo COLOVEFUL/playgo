@@ -1,31 +1,22 @@
-import { createApp, shallowReactive, type App } from "vue";
-import { nextView, viewOwner } from "../app/ports";
+import { isScreen, nextView, viewOwner, refreshNav, setEngineStatus, showScreen } from "../app/ports";
+import { untilExit } from "../app/lifetime";
+import { shallowReactive } from "vue";
 import { leaveImportView } from "../record-import";
-import Desk from "../features/desk/Desk.vue";
-import type { TrialSummary, SessionInfo, WsEvent } from "../types";
+import type { SessionInfo, WsEvent } from "../types";
 /** 主菜单：新对局 / 继续对局 / 棋谱库 / 引擎管理。 */
 
 import { api, command, onWs, order } from "../api";
 import { errPayloadText, errText, t } from "../i18n";
-import type { MsgKey } from "../i18n";
-import { defaultAiStyle, difficultyDetails, difficultyLabel } from "../difficulty";
+import { defaultAiStyle } from "../difficulty";
+import { times, type Preset, type NewGameOptions } from "../features/desk/useNewGame";
 import { currentGame, syncMenuGame } from "./play";
 import { currentReview, hasReviewSource } from "./review";
-import { paintBowl, paintFace } from "../board-art";
+import { paintBowl } from "../board-art";
 import { kit } from "../kit";
 import NewGame from "../features/desk/NewGame.vue";
 import type { MenuState, Catalog, EnginePackageInfo, EngineStatus, GameState, RecordItem } from "../types";
 import { acceptGame, protect, refreshSaveNotice, restoreGame, restoreTrial, session } from "../session";
 import { closeDialog, showDialog, toast } from "../ui/dialog";
-import { refreshNav, setEngineStatus, showScreen } from "../app/ports";
-
-// 选项表携带字面量键，渲染期再 t()（语言切换后可重渲染）
-const TIMES: { id: string; label: string; noteKey: MsgKey }[] = [
-  { id: "standard", label: "30:00", noteKey: "time.standard_note" },
-  { id: "blitz", label: "5:00", noteKey: "time.blitz_note" },
-  { id: "long", label: "60:00", noteKey: "time.long_note" },
-  { id: "free", label: "", noteKey: "time.free_note" },
-];
 
 const sel = { size: 19, diff: "10k", color: 1, time: "standard" };
 let chosenStyle: GameState["ai_style"] | null = null;
@@ -45,10 +36,11 @@ export function deactivateMenu(): void {
   ++menuRequest;
   endSetup();
   clearTimeout(listTimer);
+  listTimer = undefined;
   indexRequest?.abort();
+  indexRequest = undefined;
 }
 
-type Preset = typeof sel & { komi: number; style: GameState["ai_style"]; black: string; white: string };
 const previousSettings = new Map<string, Preset>();
 
 function savedPreset(mode: string): Preset | undefined {
@@ -60,10 +52,12 @@ function savedPreset(mode: string): Preset | undefined {
       preset &&
       [9, 13, 19].includes(preset.size) &&
       [7.5, 6.5, 0.5].includes(preset.komi) &&
-      TIMES.some((x) => x.id === preset.time) &&
+      times.some((x) => x.id === preset.time) &&
       [1, 2].includes(preset.color) &&
       ["rank", "human"].includes(preset.style) &&
-      typeof preset.diff === "string"
+      typeof preset.diff === "string" &&
+      typeof preset.black === "string" &&
+      typeof preset.white === "string"
     )
       return preset;
   } catch {
@@ -87,7 +81,7 @@ export interface DeskModel {
   expanded: boolean | null;
   progress: Record<string, Extract<WsEvent, { type: "download" }>>;
 }
-const desk = shallowReactive<DeskModel>({
+export const desk = shallowReactive<DeskModel>({
   game: null,
   review: "",
   library: false,
@@ -98,8 +92,7 @@ const desk = shallowReactive<DeskModel>({
   expanded: null,
   progress: {},
 });
-let app: App | undefined;
-const actions = {
+export const actions = {
   pageSize: 30,
   page: showRecords,
   resume: () => {
@@ -112,8 +105,8 @@ const actions = {
   expand: (v: boolean) => {
     desk.expanded = v;
   },
-  restore: (event: Event) => restoreGame(event.currentTarget as HTMLButtonElement),
-  trial: (trial: TrialSummary, e: Event) => restoreTrial(trial, e.currentTarget as HTMLButtonElement),
+  restore: restoreGame,
+  trial: restoreTrial,
   saved: (file: string) => {
     window.dispatchEvent(new CustomEvent("open-review", { detail: file }));
     showScreen("review");
@@ -169,14 +162,11 @@ export type DeskActions = typeof actions;
 
 export function initMenu(): void {
   deactivateMenu();
-  app?.unmount();
-  app = createApp(Desk, { model: desk, actions });
-  app.mount("#screen-menu");
   refreshSaveNotice();
 }
 
 export function refreshResume(): void {
-  if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
+  if (!isScreen("menu")) return;
   const game = currentGame();
   const review = currentReview();
   refreshNav();
@@ -203,22 +193,22 @@ export function refreshResume(): void {
   );
 }
 
-window.addEventListener("playgo-kit", refreshResume);
+window.addEventListener("playgo-kit", refreshResume, { signal: untilExit });
 
 function showLibraryView(library: boolean) {
+  if (untilExit.aborted) return;
   if (desk.library !== library) {
     nextView();
     leaveImportView();
     endSetup();
   }
   desk.library = library;
-  document.getElementById("screen-menu")!.classList.toggle("library", library);
   refreshNav();
 }
 
 export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
   panelMode = focus ?? panelMode;
-  if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
+  if (!isScreen("menu")) return;
   showLibraryView(panelMode === "records");
   const request = ++menuRequest;
   const previous = currentGame();
@@ -228,8 +218,7 @@ export async function refreshMenu(focus?: "engine" | "records"): Promise<void> {
   refreshResume();
   try {
     const st = await api<MenuState>("/api/state");
-    if (request !== menuRequest || !document.getElementById("screen-menu")?.classList.contains("active"))
-      return;
+    if (request !== menuRequest || !isScreen("menu")) return;
     // 等待 HTTP 期间若已收到新 WS 快照，不能把新局面退回旧手数。
     if (currentGame() === previous && session === previousSession && order.http(st)) {
       // clocks 消息更新对象内的钟面，不会替换整个对局。保留等待时收到的新余时。
@@ -295,170 +284,59 @@ async function showNewGame(mode: "ai" | "pvp"): Promise<void> {
     toast(errText(e), true);
     return;
   }
-  if (!document.getElementById("screen-menu")?.classList.contains("active")) return;
+  if (!isScreen("menu")) return;
   const es = { ...setup.engine, downloading: setup.downloading };
   setEngineStatus(es);
-  let style = chosenStyle ?? defaultAiStyle(es);
-  const sizes = setup.board_sizes ?? [19];
-  const previous = savedPreset(mode);
-  if (!sizes.includes(sel.size)) sel.size = 19;
-  const d = showDialog(NewGame, {
+  const options: NewGameOptions = {
     mode,
-    sizes,
-    previous,
     es,
-    style,
     known: !!setup.board_sizes,
-    sel,
-    times: TIMES,
-  });
-
-  const bindSeg = (id: string, cb: (v: string) => void) => {
-    const buttons = d.querySelectorAll<HTMLButtonElement>(`#${id} button`);
-    buttons.forEach((b) => {
-      b.setAttribute("aria-pressed", String(b.classList.contains("on")));
-      b.addEventListener("click", () => {
-        buttons.forEach((x) => {
-          x.classList.toggle("on", x === b);
-          x.setAttribute("aria-pressed", String(x === b));
-        });
-        cb(b.dataset.v!);
-      });
-    });
-  };
-  const updateRankNote = () => {
-    const preview = d.querySelector<HTMLCanvasElement>("#setup-board")!;
-    preview.setAttribute("aria-label", t("board.lines", { n: sel.size }));
-    preview.dataset.size = String(sel.size);
-    paintFace(
-      preview.getContext("2d")!,
-      preview.width,
-      sel.size,
-      preview.width / (sel.size + 1),
-      kit.surface,
-    );
-    const note = d.querySelector("#difficulty-note");
-    if (note) note.textContent = t(sel.size === 19 ? "diff.rank_note" : "ng.small_rank_note");
-  };
-  bindSeg("seg-size", (v) => {
-    sel.size = Number(v);
-    updateRankNote();
-  });
-  updateRankNote();
-  if (mode === "ai") {
-    const updateDifficulty = () => {
-      d.querySelectorAll<HTMLOptionElement>("#in-difficulty option").forEach((option) => {
-        const available = style === "human" || es.difficulties.find((x) => x.id === option.value)!.quick;
-        option.disabled = !available;
-        option.textContent =
-          difficultyLabel(option.value, available ? style : "human") +
-          (available ? "" : ` · ${t("diff.human_only")}`);
-      });
-      const unsupported = style === "rank" && !es.difficulties.find((x) => x.id === sel.diff)!.quick;
-      d.querySelector("#difficulty-details")!.textContent = unsupported
-        ? t("diff.quick_range")
-        : difficultyDetails(sel.diff, es, style);
-      d.querySelector("#difficulty-high")!.textContent = /^[5-9]d$/.test(sel.diff)
-        ? t("diff.high_dan_note")
-        : "";
-      const missing = style === "human" && sel.diff !== "max" && !es.human_sl.installed;
-      (d.querySelector("#human-required") as HTMLElement).hidden = !missing;
-      (d.querySelector("#dlg-start") as HTMLButtonElement).disabled = missing || unsupported;
-    };
-    bindSeg("seg-style", (value) => {
-      chosenStyle = style = value === "human" ? "human" : "rank";
-      updateDifficulty();
-    });
-    d.querySelector("#in-difficulty")!.addEventListener("change", (event) => {
-      sel.diff = (event.target as HTMLSelectElement).value;
-      updateDifficulty();
-    });
-    d.querySelector("#dlg-human-download")?.addEventListener(
-      "click",
-      (event) => void downloadHuman(event.currentTarget as HTMLButtonElement),
-    );
-    updateDifficulty();
-  }
-  bindSeg("seg-color", (v) => (sel.color = Number(v)));
-  bindSeg("seg-time", (v) => (sel.time = v));
-  let komi = 7.5;
-  bindSeg("seg-komi", (v) => (komi = Number(v)));
-  const press = (group: string, value: string | number) => {
-    d.querySelector<HTMLButtonElement>(`#seg-${group} [data-v="${value}"]`)?.click();
-  };
-  d.querySelector("#preset-small")!.addEventListener("click", () => {
-    press("size", 9);
-    press("time", "free");
-  });
-  d.querySelector("#preset-last")!.addEventListener("click", () => {
-    if (!previous) return;
-    press("size", previous.size);
-    press("time", previous.time);
-    press("komi", previous.komi);
-    if (mode === "ai") {
-      press("color", previous.color);
-      press("style", previous.style);
-      const select = d.querySelector<HTMLSelectElement>("#in-difficulty")!;
-      if (es.difficulties.some((option) => option.id === previous.diff)) {
-        select.value = previous.diff;
-        select.dispatchEvent(new Event("change"));
-      }
-    } else {
-      d.querySelector<HTMLInputElement>("#in-black")!.value = previous.black;
-      d.querySelector<HTMLInputElement>("#in-white")!.value = previous.white;
-    }
-  });
-
-  d.querySelector("#dlg-cancel")!.addEventListener("click", closeDialog);
-  const start = d.querySelector<HTMLButtonElement>("#dlg-start")!;
-  start.addEventListener("click", async () => {
-    if (start.disabled) return;
-    start.disabled = true;
-    const current = viewOwner();
-    try {
-      const ib = d.querySelector("#in-black") as HTMLInputElement | null;
-      const iw = d.querySelector("#in-white") as HTMLInputElement | null;
-      if (!setup.session?.revision) throw new Error(t("save.legacy"));
-      const decision = await protect("new");
-      if (!decision || !start.isConnected || !current()) return;
-      const game = await command("/api/session/new", {
-        ...decision,
-        mode,
-        size: sel.size,
-        difficulty: sel.diff,
-        ai_style: style,
-        human_color: sel.color === 2 ? 2 : 1,
-        time_preset: sel.time,
-        komi,
-        black_name: ib?.value || t("play.default_black"),
-        white_name: iw?.value || t("play.default_white"),
-      });
-      acceptGame(game, decision);
-      if (!current() || !start.isConnected) return;
-      const preset = { ...sel, komi, style, black: game.names.black, white: game.names.white };
-      previousSettings.set(mode, preset);
+    sizes: setup.board_sizes ?? [19],
+    initial: { ...sel, style: chosenStyle ?? defaultAiStyle(es) },
+    previous: savedPreset(mode),
+    cancel: closeDialog,
+    download: downloadHuman,
+    remember(draft, explicitStyle) {
+      const { size, diff, time, color } = draft;
+      Object.assign(sel, { size, diff, time, color });
+      if (explicitStyle) chosenStyle = draft.style;
+    },
+    async start(draft, mounted) {
+      const owner = viewOwner();
+      const current = () => mounted() && owner() && opening === serial;
       try {
-        localStorage.setItem("playgo.start." + mode, JSON.stringify(preset));
-      } catch {
-        /* 仅内存 */
+        if (!setup.session?.revision) throw new Error(t("save.legacy"));
+        const decision = await protect("new");
+        if (!decision || !current()) return;
+        const game = await command("/api/session/new", {
+          ...decision,
+          mode,
+          size: draft.size,
+          difficulty: draft.diff,
+          ai_style: draft.style,
+          human_color: draft.color === 2 ? 2 : 1,
+          time_preset: draft.time,
+          komi: draft.komi,
+          black_name: draft.black || t("play.default_black"),
+          white_name: draft.white || t("play.default_white"),
+        });
+        acceptGame(game, decision);
+        if (!current()) return;
+        const preset = { ...draft, black: game.names.black, white: game.names.white };
+        previousSettings.set(mode, preset);
+        try {
+          localStorage.setItem("playgo.start." + mode, JSON.stringify(preset));
+        } catch {
+          /* 仅内存 */
+        }
+        closeDialog();
+        showScreen("play");
+      } catch (e) {
+        if (current()) toast(errText(e), true);
       }
-      closeDialog();
-      showScreen("play");
-    } catch (e) {
-      if (current() && start.isConnected) toast(errText(e), true);
-    } finally {
-      start.disabled = false;
-      // 原生保护窗关闭时，临时禁用的开始按钮无法接收焦点。
-      if (
-        start.isConnected &&
-        d.closest(".overlay.show") &&
-        !d.contains(document.activeElement) &&
-        !document.querySelector("dialog[open]")
-      ) {
-        d.querySelector<HTMLButtonElement>("#dlg-cancel")?.focus();
-      }
-    }
-  });
+    },
+  };
+  showDialog(NewGame, { ...options });
 }
 
 // ── 棋谱库 ──
@@ -491,10 +369,7 @@ async function listLibrary(request: number, recent: boolean, refresh = false): P
   const controller = (indexRequest = new AbortController());
   const target = document.getElementById(recent ? "home-recent" : "menu-panel")!;
   const current = () =>
-    !controller.signal.aborted &&
-    request === menuRequest &&
-    target.isConnected &&
-    document.getElementById("screen-menu")!.classList.contains("active");
+    !controller.signal.aborted && request === menuRequest && target.isConnected && isScreen("menu");
   const offset = recent ? 0 : libraryPage * PAGE;
   try {
     const data = await api<Catalog | RecordItem[]>(
@@ -536,13 +411,18 @@ async function listLibrary(request: number, recent: boolean, refresh = false): P
 }
 
 async function showRecords(page = libraryPage, refresh = false): Promise<void> {
+  if (untilExit.aborted) return;
   const request = ++menuRequest;
   libraryPage = Math.max(0, page);
   panelMode = "records";
   showLibraryView(true);
   // 后台引擎状态和扫描刷新沿用当前页，保留已聚焦的行与滚动位置。
   const keep = !!desk.catalog && desk.page === libraryPage;
-  if (!keep) desk.catalog = undefined;
+  if (!keep) {
+    // 翻页移除发起导入的列表。真正离开时立即让出界面，共享进度轮询不应解锁。
+    leaveImportView();
+    desk.catalog = undefined;
+  }
   desk.error = "";
   await listLibrary(request, false, refresh);
   if (!keep && request === menuRequest)

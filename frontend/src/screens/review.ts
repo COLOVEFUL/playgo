@@ -1,3 +1,5 @@
+import { isScreen, showScreen, viewOwner } from "../app/ports";
+import { untilExit, viewSlot } from "../app/lifetime";
 import { versionHeaders } from "../build";
 /** 复盘页：棋谱回放 + 胜率曲线 + AI 逐手分析 + 形势回看 + AI 推荐/接管试下。 */
 
@@ -9,15 +11,14 @@ import { reviewQuickHint } from "../review-quick";
 import { HintPanel, type HintLabels } from "../hint-panel";
 import { lossText, rateText, winrateChange } from "../hint-style";
 import { assessMove, topPick } from "../move-grade";
-import { curvePoints } from "../analysis-view";
+import type { ReviewPosition } from "../features/review/useReviewNavigation";
 import { GoBoard } from "../board";
 import { paintBowl } from "../board-art";
 import { kit } from "../kit";
 import { Practice } from "../practice";
 import { mountSidebar } from "../features/review/sidebar";
 import { taskView, type Sidebar } from "../features/review/sidebar-view";
-import { createApp, shallowReactive, type App } from "vue";
-import ReviewView from "../features/review/ReviewView.vue";
+import { shallowReactive } from "vue";
 import { errPayloadText, errText, t } from "../i18n";
 import type {
   BodyOf,
@@ -32,26 +33,25 @@ import type {
   ReviewEvent,
   WsEvent,
 } from "../types";
-import { beforeLastStone, coordName } from "../domain/format";
+import { coordName } from "../domain/format";
 import { toast } from "../ui/dialog";
-import { showScreen, viewOwner } from "../app/ports";
 import { acceptGame, protect } from "../session";
-import { bindRecordImport, leaveImportView } from "../record-import";
+import { leaveImportView } from "../record-import";
 
 const BLACK = 1;
 
-let board: GoBoard;
+const view = viewSlot<{
+  board: GoBoard;
+  panel: HintPanel;
+  practice: Practice;
+  sidebar: Sidebar;
+}>();
 const projection = new ReplayProjection();
 let lastGrid: Int8Array | null = null;
-let practice: Practice;
-let sidebar: Sidebar;
-let panel: HintPanel;
 let detail: RecordDetail | null = null;
 let curIdx = 0; // 第 0 手为原谱的起始局面，可能已有摆子
 let analysis: ReviewAnalysis | null = null;
-let terrToggle = false;
-let activeTab = "live";
-window.addEventListener("playgo-kit", () => drawBowl());
+window.addEventListener("playgo-kit", () => drawBowl(), { signal: untilExit });
 
 function drawBowl(): void {
   const bowl = document.getElementById("rv-bowl") as HTMLCanvasElement | null;
@@ -60,7 +60,6 @@ function drawBowl(): void {
   paintBowl(bowl, kit, side ?? BLACK);
 }
 let liveOwnership: number[] | null = null; // 整谱还没算到当前手时，使用实时推荐的归属
-let hintToggle = false;
 let hintData: PositionHints | null = null; // 当前局面（= curIdx）的复盘推荐
 let postMove: ReviewQuickHint | "failed" | null = null;
 let quickStale = false;
@@ -85,7 +84,7 @@ let loadRequest = 0;
 let reads = new AbortController();
 
 function visible(): boolean {
-  return !!document.getElementById("screen-review")?.classList.contains("active");
+  return isScreen("review");
 }
 
 /** 只撤销页面读取及回复所有权。已提交的后台分析由服务端独立维护。 */
@@ -105,12 +104,17 @@ let pendingCursor: { file: string; record_version: string; moves: number } | nul
 function flushCursor(): void {
   clearTimeout(saveCursorTimer);
   if (!pendingCursor) return;
+  if (untilExit.aborted) {
+    pendingCursor = null;
+    return;
+  }
   const cursor = pendingCursor;
   pendingCursor = null;
   // 离开页面时仍允许当前手数写回本机索引。旧服务缺字段时仅使用原有标签页记忆。
   void fetch("/api/records/cursor", {
     method: "POST",
     keepalive: true,
+    signal: untilExit,
     headers: { ...versionHeaders, "Content-Type": "application/json" },
     body: JSON.stringify(cursor),
   })
@@ -119,7 +123,7 @@ function flushCursor(): void {
     })
     .catch(() => toast(t("err.cursor_failed"), true));
 }
-window.addEventListener("pagehide", flushCursor);
+window.addEventListener("pagehide", flushCursor, { signal: untilExit });
 let loading = false;
 let takeoverPending = false;
 let hintStatus: "loading" | "error" | null = null;
@@ -132,7 +136,6 @@ let activeJob: ReviewSnapshot | null = null;
 let syncSerial = 0;
 let reviewProgress: { done: number; total: number; visits: number } | null = null;
 let reviewFailed = false;
-let curveResize: ResizeObserver | null = null;
 
 type ReviewCursor = Pick<RecordDetail, "file" | "black" | "white"> & {
   size?: number;
@@ -181,32 +184,94 @@ export function currentReview(): ReviewCursor | null {
   return null;
 }
 
+type ReviewTab = "live" | "keys" | "chart";
 export interface ReviewModel {
+  hints: boolean;
+  territory: boolean;
+  tab: ReviewTab;
+  disabled: boolean;
+  canTakeover: boolean;
+  black: string;
+  white: string;
+  turn: string;
+  hasRecord: boolean;
+  stale: boolean;
+  position: ReviewPosition;
+  navigate: (target: number) => void;
+
   meta: string;
   marks: string;
   move: ReturnType<typeof describeMove>;
 }
-const reviewModel = shallowReactive<ReviewModel>({ meta: "", marks: "", move: undefined });
-let reviewApp: App | undefined;
+export const reviewModel = shallowReactive<ReviewModel>({
+  hints: false,
+  territory: false,
+  tab: "live",
+  disabled: true,
+  canTakeover: false,
+  black: "",
+  white: "",
+  turn: "",
+  hasRecord: false,
+  stale: false,
+  position: { moves: [], index: 0, locked: true, analysis: null },
+  navigate: goto,
+  meta: "",
+  marks: "",
+  move: undefined,
+});
+function chooseTab(tab: ReviewTab) {
+  if (!visible()) return;
+  reviewModel.tab = tab;
+  document.getElementById("screen-review")!.scrollTop = 0;
+}
+export const reviewActions = {
+  tab: chooseTab,
+  back: () => showScreen("menu"),
+  takeover: () => {
+    if (visible()) void doTakeover();
+  },
+  territory() {
+    if (!visible() || reviewModel.disabled) return;
+    reviewModel.territory = !reviewModel.territory;
+    render();
+  },
+  hints() {
+    if (!visible() || reviewModel.disabled) return;
+    reviewModel.hints = !reviewModel.hints;
+    chooseTab("live");
+    if (reviewModel.hints) void fetchHint();
+    else {
+      cancelSubscription();
+      hintData = null;
+      hintStatus = null;
+      view.current.board.setHints(null);
+      render();
+    }
+  },
+};
+export type ReviewActions = typeof reviewActions;
 
-export function initReview(): void {
+let filter: ReturnType<Practice["currentFilter"]> | undefined;
+
+export function releaseReview(): void {
+  const { board, panel, practice, sidebar } = view.detach();
+  filter = practice.currentFilter();
+  practice.close();
+  sidebar.dispose();
+  board.dispose();
+  panel.dispose();
+}
+
+export function initReview(labels: HintLabels): void {
   lastGrid = null;
-  const filter = practice?.currentFilter();
-  practice?.close();
-  sidebar?.dispose();
-  board?.dispose();
-  panel?.dispose();
+  const signal = view.signal;
   const root = document.getElementById("screen-review")!;
-  reviewApp?.unmount();
-  const labels = shallowReactive<HintLabels>({});
-  reviewApp = createApp(ReviewView, { labels, model: reviewModel });
-  reviewApp.mount(root);
-
-  board = new GoBoard(document.getElementById("rv-canvas") as HTMLCanvasElement, {
+  const board: GoBoard = new GoBoard(document.getElementById("rv-canvas") as HTMLCanvasElement, {
     onHover: (point) => panel.hover(point),
     onPlay: (point) => void doTakeover(point),
   });
-  panel = new HintPanel(
+  const panel: HintPanel = new HintPanel(
     root,
     board,
     labels,
@@ -217,105 +282,35 @@ export function initReview(): void {
   board.clickableColor = null;
 
   const $ = (id: string) => document.getElementById(id)!;
-  sidebar = mountSidebar($("rv-task"), $("rv-keys"), (action) => {
+  const sidebar = mountSidebar($("rv-task"), $("rv-keys"), (action) => {
+    if (signal.aborted) return;
     if (action === "rv-analyze") void startAnalysis(true);
     else if (action === "rv-pause") void startAnalysis(false, queueState === "paused" ? "resume" : "pause");
     else {
       if (reviewRunning && queueState !== "paused") void startAnalysis(false, "current");
-      if (!hintToggle) hintBtn.click();
+      if (!reviewModel.hints) reviewActions.hints();
       else syncHints();
     }
   });
-  practice = new Practice($("rv-keys"), sidebar, replay, goto, () => panel.close(), filter);
-  const chooseTab = (tab: string) => {
-    activeTab = tab;
-    root.dataset.tab = tab;
-    for (const button of root.querySelectorAll<HTMLButtonElement>("[data-tab]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
-    }
-    root.scrollTop = 0;
-  };
-  root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => {
-    button.onclick = () => chooseTab(button.dataset.tab!);
-  });
-  chooseTab(activeTab);
-  bindRecordImport($("rv-import") as HTMLButtonElement, $("rv-import-file") as HTMLInputElement);
-  $("rv-home").addEventListener("click", () => goto(0));
-  $("rv-prev").addEventListener("click", () => goto(curIdx - 1));
-  $("rv-next").addEventListener("click", () => goto(curIdx + 1));
-  $("rv-end").addEventListener("click", () => goto(detail?.moves.length ?? 0));
-  $("rv-slider").addEventListener("input", (e) => goto(Number((e.target as HTMLInputElement).value)));
-  $("rv-back").addEventListener("click", () => showScreen("menu"));
-  const terrBtn = $("rv-terr");
-  terrBtn.classList.toggle("on", terrToggle);
-  terrBtn.setAttribute("aria-pressed", String(terrToggle));
-  terrBtn.addEventListener("click", () => {
-    terrToggle = !terrToggle;
-    terrBtn.classList.toggle("on", terrToggle);
-    terrBtn.setAttribute("aria-pressed", String(terrToggle));
-    render();
-  });
-  root.classList.toggle("with-hints", hintToggle);
-  const hintBtn = $("rv-hint");
-  $("rv-open").onclick = () => hintBtn.click();
-  hintBtn.classList.toggle("on", hintToggle);
-  hintBtn.setAttribute("aria-pressed", String(hintToggle));
-  hintBtn.addEventListener("click", () => {
-    hintToggle = !hintToggle;
-    root.classList.toggle("with-hints", hintToggle);
-    chooseTab("live");
-    hintBtn.classList.toggle("on", hintToggle);
-    hintBtn.setAttribute("aria-pressed", String(hintToggle));
-    if (hintToggle) void fetchHint();
-    else {
-      cancelSubscription();
-      hintData = null;
-      hintStatus = null;
-      board.setHints(null);
-      render();
-    }
-  });
-  $("rv-takeover").addEventListener("click", () => void doTakeover());
-  const curve = $("rv-curve") as HTMLCanvasElement;
-  curveResize?.disconnect();
-  curveResize = new ResizeObserver(() => drawCurve());
-  curveResize.observe(curve);
-  curve.addEventListener("click", (e) => {
-    const r = curve.getBoundingClientRect();
-    const n = Math.round(((e.clientX - r.left - 8) / (r.width - 16)) * (detail?.moves.length ?? 0));
-    goto(Math.max(0, Math.min(detail?.moves.length ?? 0, n)));
-  });
-
+  const practice = new Practice($("rv-keys"), sidebar, replay, goto, () => panel.close(), signal, filter);
+  view.attach({ board, panel, practice, sidebar });
   // 已载入棋谱时恢复显示（首帧或语言切换后）
   if (detail) reapplyReview(true);
   updateButtons();
 }
 
-// document/window/bus 级监听只挂一次（initReview 可重复调用于语言切换重建）
-document.addEventListener("keydown", (e) => {
-  if (document.querySelector("dialog[open]")) return;
-  if (document.getElementById("session-guard")) return;
-  if (!document.getElementById("screen-review")?.classList.contains("active")) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && detail && !loading) {
-    // 原谱只移动游标，不操作后台对局。左右方向键仍逐手回放，包括停一手。
-    e.preventDefault();
-    if (curIdx > 0) goto(beforeLastStone(detail.moves, curIdx));
-    return;
-  }
-  // 原生滑杆自行步进并触发 input，不能再由全局快捷键重复移动游标。
-  if (e.defaultPrevented || (e.target instanceof HTMLInputElement && e.target.type === "range")) return;
-  if (e.key === "ArrowLeft") goto(curIdx - 1);
-  if (e.key === "ArrowRight") goto(curIdx + 1);
-});
-
-window.addEventListener("open-review", (e) => {
-  leaveImportView();
-  const source = (e as CustomEvent<string | { file: string; moves: number; version?: string }>).detail;
-  if (typeof source === "string") void load(source);
-  else if ("version" in source) void load(source.file, source.moves, source.version ?? "");
-  else if (detail?.file === source.file && !loading) goto(source.moves);
-  else void load(source.file, source.moves);
-});
+window.addEventListener(
+  "open-review",
+  (e) => {
+    leaveImportView();
+    const source = (e as CustomEvent<string | { file: string; moves: number; version?: string }>).detail;
+    if (typeof source === "string") void load(source);
+    else if ("version" in source) void load(source.file, source.moves, source.version ?? "");
+    else if (detail?.file === source.file && !loading) goto(source.moves);
+    else void load(source.file, source.moves);
+  },
+  { signal: untilExit },
+);
 
 onWs((ev: WsEvent) => {
   if (!detail || loading) return;
@@ -337,7 +332,7 @@ onWs((ev: WsEvent) => {
       render();
     }
     // 首次 GPU 调优可能晚于首报时限，启用中的推荐在引擎就绪后恢复。
-    if (ev.engine.available && hintToggle && !activeHint && !hintData) void fetchHint();
+    if (ev.engine.available && reviewModel.hints && !activeHint && !hintData) void fetchHint();
     return;
   }
   if (
@@ -442,22 +437,26 @@ async function syncReview(): Promise<void> {
   }
 }
 
-window.addEventListener("playgo-reconnected", () => void syncReview());
-window.addEventListener("playgo-instance", () => {
-  activeJob = null;
-  controlSerial++;
-  cancelSubscription();
-  if (detail && visible()) {
-    analysis = publishedAnalysis(detail);
-    reviewProgress = null;
-    reviewRunning = false;
-    render();
-    void syncReview();
-  }
-});
+window.addEventListener("playgo-reconnected", () => void syncReview(), { signal: untilExit });
+window.addEventListener(
+  "playgo-instance",
+  () => {
+    activeJob = null;
+    controlSerial++;
+    cancelSubscription();
+    if (detail && visible()) {
+      analysis = publishedAnalysis(detail);
+      reviewProgress = null;
+      reviewRunning = false;
+      render();
+      void syncReview();
+    }
+  },
+  { signal: untilExit },
+);
 
 export async function activateReview(): Promise<void> {
-  panel.syncRecent();
+  view.current.panel.syncRecent();
   if (!detail && !loading) {
     const request = loadRequest;
     const list = await api<{ file: string }[]>("/api/records", undefined, reads.signal).catch(() => []);
@@ -468,7 +467,7 @@ export async function activateReview(): Promise<void> {
     if (reviewRunning) void syncReview();
     else void startAnalysis();
   }
-  if (hintToggle) syncHints();
+  if (reviewModel.hints) syncHints();
 }
 
 export function deactivateReview(): void {
@@ -477,8 +476,8 @@ export function deactivateReview(): void {
   if (activeJob) projectJob(activeJob);
   else reviewRunning = false;
   flushCursor();
-  practice.close();
-  panel.close();
+  view.current.practice.close();
+  view.current.panel.close();
   cancelSubscription();
 
   if (hintData?.thinking) hintData = null;
@@ -487,12 +486,9 @@ export function deactivateReview(): void {
 /** 语言切换后恢复复盘页显示（名称/meta/游标/曲线）。 */
 function reapplyReview(rebuilding = false): void {
   if (!detail) return;
-  if (board.size !== detail.size) board.setSize(detail.size);
-  (document.getElementById("rv-slider") as HTMLInputElement).max = String(detail.moves.length);
-  const black = document.getElementById("rv-black")!;
-  black.textContent = black.title = detail.black;
-  const white = document.getElementById("rv-white")!;
-  white.textContent = white.title = detail.white;
+  if (view.current.board.size !== detail.size) view.current.board.setSize(detail.size);
+  reviewModel.black = detail.black;
+  reviewModel.white = detail.white;
   const meta = [
     t("board.lines", { n: detail.size }),
     t("rv.komi", {
@@ -506,18 +502,18 @@ function reapplyReview(rebuilding = false): void {
     detail.takeover_with_move && detail.record_version ? "review.marks" : "rv.try_move_restart",
   );
   // 切换语言只重绘新节点，不重写游标或改变推荐的网络订阅。
-  if (rebuilding) paintCursor(detail.moves.length);
+  if (rebuilding) render();
   else goto(curIdx);
 }
 
 function updateButtons(): void {
+  // 退出可能先于试下接管的请求收尾，旧组件已卸载。
+  if (untilExit.aborted) return;
   const disabled = !detail || loading || takeoverPending;
-  board.canvas.inert = disabled;
-  for (const id of ["rv-hint", "rv-terr", "rv-takeover", "rv-open", "rv-quick"]) {
-    (document.getElementById(id) as HTMLButtonElement).disabled = disabled;
-  }
-  (document.getElementById("rv-takeover") as HTMLButtonElement).disabled ||= !detail?.record_version;
-  sidebar.task(
+  reviewModel.position = { moves: detail?.moves ?? [], index: curIdx, analysis, locked: !detail || loading };
+  reviewModel.disabled = disabled;
+  reviewModel.canTakeover = !disabled && !!detail?.record_version;
+  view.current.sidebar.task(
     taskView({
       disabled,
       running: reviewRunning,
@@ -604,16 +600,16 @@ async function startAnalysis(
 
 async function load(file: string, moves = 0, version?: string): Promise<void> {
   flushCursor();
-  practice.close();
+  view.current.practice.close();
   const request = invalidateReads();
   loading = true;
   quickStale = false;
-  panel.update(null);
+  view.current.panel.update(null);
   cancelSubscription();
   hintData = null;
   postMove = null;
   hintStatus = null;
-  board.setHints(null);
+  view.current.board.setHints(null);
   updateButtons();
   try {
     const loaded = await api<RecordDetail>(
@@ -646,6 +642,7 @@ async function load(file: string, moves = 0, version?: string): Promise<void> {
       missingFiles.add(file);
       if (currentReview()?.file === file) {
         detail = null;
+        reviewModel.hasRecord = false;
         analysis = null;
         curIdx = 0;
         try {
@@ -654,8 +651,7 @@ async function load(file: string, moves = 0, version?: string): Promise<void> {
           /* 存储不可用 */
         }
       }
-      if (document.getElementById("screen-review")?.classList.contains("active"))
-        showScreen("menu", "records");
+      if (isScreen("review")) showScreen("menu", "records");
     }
   } finally {
     if (request === loadRequest) {
@@ -693,11 +689,11 @@ async function reloadAnalysis(): Promise<void> {
 }
 
 function goto(n: number): void {
-  if (!detail || loading) return;
+  if (untilExit.aborted || !detail || loading) return;
   const max = detail.moves.length;
   const next = Math.max(0, Math.min(max, n));
   if (next !== curIdx) {
-    panel.close();
+    view.current.panel.close();
     liveOwnership = null;
   }
   curIdx = next;
@@ -711,16 +707,8 @@ function goto(n: number): void {
   } catch {
     /* 仅保留内存进度 */
   }
-  paintCursor(max);
-  syncHints();
-}
-
-function paintCursor(max: number): void {
-  (document.getElementById("rv-slider") as HTMLInputElement).value = String(curIdx);
-  document.getElementById("rv-label")!.textContent = `${curIdx} / ${max}`;
-  document.getElementById("rv-curve-position")!.textContent = `${curIdx} / ${max}`;
-  document.getElementById("rv-curve-total")!.textContent = String(max);
   render();
+  syncHints();
 }
 
 // ── 复盘 AI 推荐：对照"我下的"与"AI 正着"（独立于整谱深度复盘） ──
@@ -759,13 +747,7 @@ function playedMove(hint: HintPosition): PlayedMove | undefined {
 }
 
 async function fetchHint(): Promise<void> {
-  if (
-    !detail ||
-    loading ||
-    !hintToggle ||
-    !document.getElementById("screen-review")?.classList.contains("active")
-  )
-    return;
+  if (!detail || loading || !reviewModel.hints || !isScreen("review")) return;
   if (hasSubscription()) return;
   cancelSubscription();
   const source = detail;
@@ -773,7 +755,7 @@ async function fetchHint(): Promise<void> {
   const controller = new AbortController();
   activeHint = { source, moves, controller };
   const isCurrent = () =>
-    activeHint?.controller === controller && hintToggle && !loading && hasSubscription();
+    activeHint?.controller === controller && reviewModel.hints && !loading && hasSubscription();
   postMove = null;
   let pending: Promise<void> | undefined;
   // 整谱还没算到且实战点不在候选中时，每次导航最多补一次快搜，不阻塞推荐流。
@@ -804,7 +786,8 @@ async function fetchHint(): Promise<void> {
         hintData = h;
         if (h.previous?.before === "stale") quickStale = true;
         if (!pending && playedMove(h)?.winrate_black === null) pending = evaluateNext();
-        if (h.ownership?.length === board.size * board.size) liveOwnership = h.ownership;
+        if (h.ownership?.length === view.current.board.size * view.current.board.size)
+          liveOwnership = h.ownership;
         render();
       },
       () => analysis,
@@ -818,7 +801,7 @@ async function fetchHint(): Promise<void> {
       e instanceof ApiError &&
       ["record.stale", "engine.exited", "review.invalid_result"].includes(e.code)
     ) {
-      panel.close();
+      view.current.panel.close();
       hintData = null;
       liveOwnership = null;
       postMove = null;
@@ -835,11 +818,12 @@ async function fetchHint(): Promise<void> {
 /** 导航后同步推荐覆盖层：命中缓存直接上，否则清掉并按需拉取。 */
 function syncHints(): void {
   // 语言重建及同手数刷新复用仍在进行的订阅，避免丢失已显示的候选。
-  if (hintToggle && (hasSubscription() || (hintData?.move_count === curIdx && !hintData.thinking))) return;
+  if (reviewModel.hints && (hasSubscription() || (hintData?.move_count === curIdx && !hintData.thinking)))
+    return;
   cancelSubscription();
-  if (!hintToggle) return;
+  if (!reviewModel.hints) return;
   hintData = null;
-  board.setHints(null);
+  view.current.board.setHints(null);
   void fetchHint();
 }
 
@@ -854,14 +838,7 @@ async function doTakeover(point?: number): Promise<void> {
   updateButtons();
   try {
     const decision = await protect("trial");
-    if (
-      !decision ||
-      !current() ||
-      request !== loadRequest ||
-      moves !== curIdx ||
-      !document.getElementById("screen-review")?.classList.contains("active")
-    )
-      return;
+    if (!decision || !current() || request !== loadRequest || moves !== curIdx || !isScreen("review")) return;
     const snap = await command("/api/session/takeover", {
       ...decision,
       file: source.file,
@@ -869,13 +846,7 @@ async function doTakeover(point?: number): Promise<void> {
       moves,
       point,
     });
-    if (
-      !current() ||
-      request !== loadRequest ||
-      moves !== curIdx ||
-      !document.getElementById("screen-review")?.classList.contains("active")
-    )
-      return;
+    if (!current() || request !== loadRequest || moves !== curIdx || !isScreen("review")) return;
     acceptGame(snap, decision);
     carryReviewHints(detail, snap);
     if (!snap.session?.trials) toast(t("rv.takeover_toast"));
@@ -890,29 +861,31 @@ async function doTakeover(point?: number): Promise<void> {
 
 function render(): void {
   if (!detail) return;
-  document.getElementById("rv-quick-notice")!.hidden = !hintToggle || !quickStale;
-  document.getElementById("rv-keys")!.hidden = false;
-  practice.update(detail, analysis, curIdx);
-  if (!hintToggle) drawBowl();
+  reviewModel.stale = reviewModel.hints && quickStale;
+  reviewModel.hasRecord = true;
+  view.current.practice.update(detail, analysis, curIdx);
+  if (!reviewModel.hints) drawBowl();
   const grid = projection.at(detail, curIdx);
   const last = detail.moves[curIdx - 1];
   const first = detail.initial_player ?? detail.moves[0]?.color ?? BLACK;
   const toPlay = last ? 3 - last.color : first;
-  document.getElementById("rv-turn")!.textContent =
+  reviewModel.turn =
     curIdx === detail.moves.length
       ? t("rv.position_end")
       : t("rv.turn", { color: t(toPlay === BLACK ? "stone.black" : "stone.white"), n: curIdx + 1 });
-  board.clickableColor = detail.takeover_with_move && detail.record_version ? toPlay : null;
+  view.current.board.clickableColor = detail.takeover_with_move && detail.record_version ? toPlay : null;
   if (grid !== lastGrid) {
-    board.setHistory(detail.moves, curIdx);
-    board.setPosition(grid, last?.point ?? null, toPlay);
+    view.current.board.setHistory(detail.moves, curIdx);
+    view.current.board.setPosition(grid, last?.point ?? null, toPlay);
     lastGrid = grid;
   }
 
   // 当前手有整谱结果时以它为准。实时归属仅用于显示，不回写胜率曲线。
   const ownership = analysis?.positions[curIdx]?.ownership ?? liveOwnership;
   const current =
-    hintToggle && hintData?.move_count === curIdx ? { ...hintData, played: playedMove(hintData) } : null;
+    reviewModel.hints && hintData?.move_count === curIdx
+      ? { ...hintData, played: playedMove(hintData) }
+      : null;
   const prior = analysis?.positions[curIdx - 1];
   if (current?.previous) current.previous = preferReviewBasis(detail, curIdx, current.previous, analysis);
   if (
@@ -923,7 +896,7 @@ function render(): void {
   ) {
     current.previous = { ...current.previous, before: prior };
   }
-  board.setHints(current, terrToggle ? ownership : null, current?.played);
+  view.current.board.setHints(current, reviewModel.territory ? ownership : null, current?.played);
 
   const key =
     hintStatus === "error"
@@ -931,8 +904,11 @@ function render(): void {
       : hintStatus === "loading"
         ? "rv.hint_loading"
         : "rv.hint_empty";
-  panel.update(current, hintToggle && !current ? t(key) : "", hintToggle && hintStatus === "loading");
-  drawCurve();
+  view.current.panel.update(
+    current,
+    reviewModel.hints && !current ? t(key) : "",
+    reviewModel.hints && hintStatus === "loading",
+  );
   updateButtons();
 }
 
@@ -991,75 +967,4 @@ function describeMove(hint: PositionHints | null) {
     best: result?.grade !== "preferred" && best ? coord(best.point) : "",
     bestRate,
   };
-}
-
-// ── 胜率曲线（可点击跳转；黑上白下两极 + 50% 基线） ──
-function drawCurve(): void {
-  const cv = document.getElementById("rv-curve") as HTMLCanvasElement;
-  if (!cv) return;
-  const g = cv.getContext("2d")!;
-  const { width: W, height: H } = cv.getBoundingClientRect();
-  if (!W || !H) return;
-  const dpr = window.devicePixelRatio || 1;
-  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
-    cv.width = Math.round(W * dpr);
-    cv.height = Math.round(H * dpr);
-  }
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, W, H);
-  // 上半黑优，下半白优，与棋盘形势标记同向。
-  g.fillStyle = "#cfE3E8";
-  g.fillRect(0, 0, W, H / 2);
-  g.fillStyle = "#f6fafb";
-  g.fillRect(0, H / 2, W, H / 2);
-  g.strokeStyle = "#9FB8BE";
-  g.setLineDash([4, 5]);
-  g.lineWidth = 1;
-  g.beginPath();
-  g.moveTo(0, H / 2);
-  g.lineTo(W, H / 2);
-  g.stroke();
-  g.setLineDash([]);
-  g.font = "600 12px Consolas,monospace";
-  g.fillStyle = "#355564";
-  g.fillText(t("stone.black"), 10, 16);
-  g.fillText(t("stone.white"), 10, H - 12);
-
-  if (!analysis || analysis.positions.length < 1) return;
-  const total = Math.max(1, detail?.moves.length ?? 0);
-  const px = (n: number) => 8 + (n / total) * (W - 16);
-  const py = (v: number) => 8 + (1 - v) * (H - 16);
-
-  // 曲线保持黑方视角，不对缺失段插值。
-  g.strokeStyle = "#006c7a";
-  g.lineWidth = 2;
-  g.lineJoin = "round";
-  g.beginPath();
-  for (const p of curvePoints(
-    analysis.positions.filter(Boolean).map((a) => ({ n: a.n, wr: a.winrate_black })),
-    total,
-  )) {
-    if (p.join) g.lineTo(px(p.n), py(p.wr));
-    else g.moveTo(px(p.n), py(p.wr));
-  }
-  g.stroke();
-
-  // 当前手：竖线 + 圆点
-  const cx = px(Math.min(curIdx, total));
-  g.strokeStyle = "#163541";
-  g.lineWidth = 1;
-  g.beginPath();
-  g.moveTo(cx, 4);
-  g.lineTo(cx, H - 4);
-  g.stroke();
-  const pos = analysis.positions[curIdx];
-  if (pos) {
-    g.fillStyle = "#163541";
-    g.beginPath();
-    g.arc(cx, py(pos.winrate_black), 5, 0, 7);
-    g.fill();
-    g.strokeStyle = "#fff";
-    g.lineWidth = 1;
-    g.stroke();
-  }
 }

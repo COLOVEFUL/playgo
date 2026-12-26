@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from "../../ui/UiButton.vue";
 import { computed, type ShallowRef } from "vue";
 import type { Tasks, Keys, Action } from "./sidebar-view";
 import Icon from "../../ui/Icon.vue";
@@ -24,8 +25,7 @@ const data = computed(() => props.list.value);
     >
       {{ job.text }}
     </div>
-    <button
-      class="btn"
+    <UiButton
       id="rv-analyze"
       :hidden="job.busy"
       :disabled="job.disabled || job.busy"
@@ -34,15 +34,15 @@ const data = computed(() => props.list.value);
       @click="action('rv-analyze')"
     >
       <Icon name="refresh" /><span>{{ job.redo }}</span>
-    </button>
+    </UiButton>
     <div id="rv-analysis-source">{{ job.source }}</div>
     <div id="rv-job-buttons" class="job-buttons" :hidden="!job.running">
-      <button class="btn" id="rv-pause" :disabled="job.disabled" @click="action('rv-pause')">
+      <UiButton id="rv-pause" :disabled="job.disabled" @click="action('rv-pause')">
         {{ job.pause }}
-      </button>
-      <button class="btn" id="rv-only" :disabled="job.disabled" @click="action('rv-only')">
+      </UiButton>
+      <UiButton id="rv-only" :disabled="job.disabled" @click="action('rv-only')">
         {{ job.only }}
-      </button>
+      </UiButton>
     </div>
   </template>
   <Teleport :to="target">

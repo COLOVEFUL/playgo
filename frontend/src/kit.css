@@ -1,8 +1,8 @@
 #nav-kit { display:inline-flex; align-items:center; gap:6px; width:auto; font-size:14px; padding-inline:8px }
 .kit-picker {
-  box-sizing:border-box; margin:auto; border:0; border-radius:18px; width:min(1000px,95vw);
-  max-width:none; max-height:94dvh; padding:0; color:#142d38; background:#f7fafb;
-  box-shadow:0 24px 80px #071c2a66; font:14px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;
+  box-sizing:border-box; margin:auto; border:0; border-radius:var(--dialog-radius); width:min(1000px,95vw);
+  max-width:none; max-height:94dvh; padding:0; color:var(--ink); background:#f7fafb;
+  box-shadow:0 24px 80px #071c2a66; font:var(--text-body)/1.4 var(--sans);
 }
 .kit-picker::backdrop { background:#0c2132a8 }
 .kit-head,.kit-actions,.kit-size { display:flex; align-items:center; gap:10px }
@@ -12,18 +12,14 @@
 .kit-head .line-icon { margin:0 }
 .kit-actions { bottom:0; top:auto; border-top:1px solid #d8e3e5; border-bottom:none }
 .kit-actions #kit-reset { margin-right:auto }
-.kit-actions .btn { font:inherit; background:white; border:1px solid #bdcdd1; color:#24424e; border-radius:8px; padding:9px 14px }
-.kit-actions .btn.primary { color:white; background:#006c7a; border-color:#006c7a }
 .kit-body { display:grid; grid-template-columns:1fr 1fr; gap:26px; padding:18px 24px; align-items:center }
-.kit-picker button { cursor:pointer; font:inherit }
-.kit-picker button:focus-visible { outline:3px solid #236bbe; outline-offset:2px }
 .kit-body h3 { font-size:14px; font-weight:650; margin:0 0 6px }
 .kit-fields { display:grid; gap:13px }
 .kit-options { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px }
 .kit-options.signal { grid-template-columns:1fr 1fr }
-.kit-options button,.kit-size button { color:#264653; display:grid; gap:4px; padding:5px; background:#eaf0f2; border:1px solid transparent; border-radius:8px; align-items:center }
+.kit-options button,.kit-size button { color:#264653; display:grid; gap:var(--space-xs); padding:5px; background:#eaf0f2; border:1px solid transparent; border-radius:var(--control-radius); align-items:center }
 .kit-options.signal button { grid-template-columns:1fr auto; padding:6px; font-size:13px }
-.kit-body button[aria-pressed=true],.kit-body button:hover { color:#005865; background:#fff; border-color:#006c7a; box-shadow:0 1px 3px #05293322 }
+.kit-body button[aria-pressed=true],.kit-body button:hover { color:var(--jade-hover); background:#fff; border-color:var(--jade); box-shadow:0 1px 3px #05293322 }
 .kit-options canvas { width:100%; display:block; border-radius:4px }
 .kit-options.surface canvas,.kit-options.piece canvas { max-height:43px; object-fit:contain }
 .kit-options.surface canvas { object-fit:cover }
@@ -55,7 +51,7 @@
   .kit-preview canvas { width:min(100%,max(155px,calc(91dvh - 410px))) }
   .kit-options.preset { grid-template-columns:repeat(4,minmax(0,1fr)) }
   .kit-fields { gap:6px; min-height:148px }
-  .kit-options.signal { grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px }
+  .kit-options.signal { grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-xs) }
   .kit-options button,.kit-size button { padding:4px; font-size:12px }
   .kit-options.signal button { grid-template-columns:minmax(0,1fr); padding:4px 2px; font-size:12px }
   .kit-picker { scroll-padding-block:68px }

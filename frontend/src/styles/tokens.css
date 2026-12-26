@@ -1,0 +1,22 @@
+/* 通用界面变量。棋具使用各自的 Canvas 调色板。 */
+:root {
+  --bg:#eaf1f2; --panel:#f8fbfc; --panel-edge:#c9d9dd; --soft:#dce9ec;
+  --ink:#142d38; --ink-dim:#506874; --jade:#006c7a; --good:#00735e;
+  --gold:#006774; --gold-soft:#006774; --red:#a64039; --blue:#1b5199;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --serif:Georgia,"STKaiti","KaiTi",serif; --kai:"STKaiti","KaiTi",serif;
+  --pad:clamp(14px,2.35vw,52px);
+  --board-shrink:0; --board-grow:0;
+  --paper:#fff; --jade-hover:#005865; --danger-edge:#dcbbb5; --danger-bg:#fff2ee;
+  --focus:#1767bd; --focus-inverse:#fff; --focus-width:3px; --focus-offset:2px;
+  --text-small:12px; --text-body:14px; --text-subtitle:16px; --text-title:22px;
+  --space-xs:4px; --space-sm:6px; --space-md:8px; --space-lg:14px;
+  --control-height:40px; --control-radius:8px; --choice-radius:6px; --dialog-radius:18px;
+  --control-weight:550; --title-weight:650;
+  --choice-shadow:0 1px 3px #11334b21;
+  --disabled-opacity:.45;
+  color-scheme:light;
+}
+@media (forced-colors:active) {
+  :root { --focus:Highlight; --focus-inverse:Highlight; --disabled-opacity:1 }
+}

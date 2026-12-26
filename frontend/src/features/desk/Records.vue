@@ -1,18 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUpdate, onUpdated, ref } from "vue";
+import UiButton from "../../ui/UiButton.vue";
+import RecordImport from "../../ui/RecordImport.vue";
+import { useViewActions } from "../../ui/useViewActions";
+import { computed, onBeforeUpdate, onUpdated } from "vue";
 import { t } from "../../i18n";
 import Icon from "../../ui/Icon.vue";
-import { bindRecordImport } from "../../record-import";
 import type { CatalogView, DeskActions } from "../../screens/menu";
 import type { RecordItem } from "../../types";
 
 const props = defineProps<{ recent?: boolean; result: CatalogView; page: number; actions: DeskActions }>();
+const actions = useViewActions(props.actions);
 const pages = computed(() => Math.max(1, Math.ceil(props.result.total / props.actions.pageSize)));
-const upload = ref<HTMLButtonElement>();
-const file = ref<HTMLInputElement>();
-onMounted(() => {
-  if (upload.value && file.value) bindRecordImport(upload.value, file.value);
-});
 // 浏览器在排序时可能对移动的原节点触发失焦。仅在同一按钮还在且焦点退回 body 时恢复。
 let focus: HTMLButtonElement | null = null;
 onBeforeUpdate(() => {
@@ -88,14 +86,11 @@ function info(row: RecordItem) {
   <div v-else class="sec">
     <div class="records-header">
       <h3>{{ t("rec.title") }}</h3>
-      <button class="btn" id="lib-home" @click="actions.home">{{ t("menu.home") }}</button>
-      <button class="btn" id="lib-rescan" :disabled="result.scanning" @click="actions.page(0, true)">
+      <UiButton id="lib-home" @click="actions.home">{{ t("menu.home") }}</UiButton>
+      <UiButton id="lib-rescan" :disabled="result.scanning" @click="actions.page(0, true)">
         {{ t("library.rescan") }}
-      </button>
-      <button class="btn" id="rec-import" ref="upload" data-record-import :title="t('rec.import_tip')">
-        {{ t("rec.import") }}
-      </button>
-      <input id="rec-import-file" ref="file" type="file" hidden />
+      </UiButton>
+      <RecordImport screen="menu" button-id="rec-import" file-id="rec-import-file" />
     </div>
     <p class="index-status" role="status">{{ indexInfo(result) }}</p>
     <table v-if="result.items.length" class="records">
@@ -123,22 +118,22 @@ function info(row: RecordItem) {
             {{ stateText(r) }}<small v-if="r.cursor != null">{{ t("library.at", { n: r.cursor }) }}</small>
           </td>
           <td>
-            <button class="btn primary" :data-row="i" :data-f="r.file" @click="actions.open(r)">
+            <UiButton variant="primary" :data-row="i" :data-f="r.file" @click="actions.open(r)">
               {{ t("rec.review") }}
-            </button>
+            </UiButton>
           </td>
         </tr>
       </tbody>
     </table>
     <p v-else>{{ t(result.scanning ? "rec.loading" : "rec.empty") }}</p>
     <div class="lib-pages">
-      <button class="btn" id="lib-prev" :disabled="!page" @click="actions.page(page - 1)">
+      <UiButton id="lib-prev" :disabled="!page" @click="actions.page(page - 1)">
         {{ t("library.prev") }}
-      </button>
+      </UiButton>
       <span>{{ page + 1 }} / {{ pages }}</span>
-      <button class="btn" id="lib-next" :disabled="page + 1 >= pages" @click="actions.page(page + 1)">
+      <UiButton id="lib-next" :disabled="page + 1 >= pages" @click="actions.page(page + 1)">
         {{ t("library.next") }}
-      </button>
+      </UiButton>
     </div>
   </div>
 </template>

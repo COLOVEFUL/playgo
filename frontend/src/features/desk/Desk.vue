@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from "vue";
+import UiButton from "../../ui/UiButton.vue";
+import { isScreen } from "../../app/ports";
+import RecordImport from "../../ui/RecordImport.vue";
+import { useViewActions } from "../../ui/useViewActions";
+import { computed } from "vue";
 import { t } from "../../i18n";
 import Icon from "../../ui/Icon.vue";
-import { bindRecordImport } from "../../record-import";
 import { difficultyLabel } from "../../difficulty";
-import { gameClocks, savedInfo, trialInfo } from "../../session";
+import { restoringTrial, restoringGame, gameClocks, savedInfo, trialInfo } from "../../session";
 import type { DeskModel, DeskActions } from "../../screens/menu";
 import Records from "./Records.vue";
 import EnginePanel from "./EnginePanel.vue";
 
 const props = defineProps<{ model: DeskModel; actions: DeskActions }>();
-const homeImport = ref<HTMLButtonElement>();
-const homeFile = ref<HTMLInputElement>();
-onMounted(() => bindRecordImport(homeImport.value!, homeFile.value!));
+const actions = useViewActions(props.actions, () => isScreen("menu") && !props.model.library);
+const libraryActions = useViewActions(props.actions, () => isScreen("menu") && props.model.library);
 const game = computed(() => props.model.game);
 const paused = computed(() => props.model.session?.paused);
 const active = computed(() => (game.value?.status !== "ended" ? game.value : null));
@@ -55,7 +57,7 @@ const label = computed(() => {
       <div class="desk-hero">
         <canvas width="610" height="610" class="bowl" id="home-bowl" aria-hidden="true"></canvas>
         <div id="formal">
-          <button id="card-paused" :hidden="!paused" @click="actions.restore($event)">
+          <button id="card-paused" :disabled="restoringGame" :hidden="!paused" @click="actions.restore()">
             <template v-if="paused">
               <strong
                 >{{ t(model.session?.recovered ? "save.recovered" : "save.paused") }} ·
@@ -91,7 +93,8 @@ const label = computed(() => {
                 ? trials[i].file + ' · ' + trialInfo(trials[i], game?.id === trials[i].id ? game : undefined)
                 : undefined
             "
-            @click="actions.trial(trials[i], $event)"
+            :disabled="!!restoringTrial"
+            @click="actions.trial(trials[i])"
           >
             <Icon :name="i ? 'swap' : 'board'" />
             <span
@@ -123,28 +126,25 @@ const label = computed(() => {
     <Teleport to="#welcome" :disabled="!welcome" defer>
       <section class="home-start">
         <h2>{{ t("menu.more") }}</h2>
-        <button id="card-new" class="btn" @click="actions.start('ai')">
+        <UiButton id="card-new" @click="actions.start('ai')">
           <Icon name="board" /><span
             >{{ t("menu.card_ai") }}<small>{{ t("menu.card_ai_desc") }}</small></span
           >
-        </button>
-        <button id="card-pvp" class="btn" @click="actions.start('pvp')">
+        </UiButton>
+        <UiButton id="card-pvp" @click="actions.start('pvp')">
           <Icon name="users" /><span
             >{{ t("menu.card_pvp") }}<small>{{ t("menu.card_pvp_desc") }}</small></span
           >
-        </button>
+        </UiButton>
       </section>
     </Teleport>
     <section class="home-library">
       <div class="library-heading">
         <h2>{{ t("menu.recent") }}</h2>
-        <button id="home-import" class="btn" ref="homeImport" data-record-import>
-          <Icon name="import" /><span>{{ t("rec.import") }}</span>
-        </button>
-        <input type="file" id="home-file" ref="homeFile" hidden />
-        <button id="card-records" class="btn" @click="actions.page(0)">
+        <RecordImport v-if="!model.library" screen="menu" button-id="home-import" file-id="home-file" icon />
+        <UiButton id="card-records" @click="actions.page(0)">
           <Icon name="records" />{{ t("menu.card_review") }}
-        </button>
+        </UiButton>
       </div>
       <div id="home-recent">
         <Records v-if="model.recent" :result="model.recent" :page="0" recent :actions="actions" />
@@ -154,13 +154,13 @@ const label = computed(() => {
         <template v-else>{{ t("menu.blank") }}</template>
       </div>
     </section>
-    <button id="library-clock" :hidden="!clock" @click="actions.resume">
+    <button id="library-clock" :hidden="!clock" @click="libraryActions.resume">
       {{ clock }}　{{ t("menu.resume") }}
     </button>
     <div class="panel menu-panel" id="menu-panel">
       <template v-if="model.library">
         <div v-if="model.error" class="sec" role="alert">{{ model.error }}</div>
-        <Records v-if="model.catalog" :result="model.catalog" :page="model.page" :actions="actions" />
+        <Records v-if="model.catalog" :result="model.catalog" :page="model.page" :actions="libraryActions" />
         <div v-else-if="!model.error" class="sec">{{ t("rec.loading") }}</div>
       </template>
       <EnginePanel v-else-if="model.status" :model="model" :actions="actions" :st="model.status" />

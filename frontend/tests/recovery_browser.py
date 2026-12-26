@@ -64,6 +64,7 @@ def menu(page, url):
     page.set_default_timeout(6000)
     page.goto(url, wait_until="networkidle")
     expect(page.locator("#btn-recheck")).to_be_visible()
+    expect(page.locator('.navigation [aria-current="page"]')).to_have_id("nav-desk")
 
 
 def recent_polling(ctx, url):
@@ -250,6 +251,38 @@ def dialog_navigation(a):
     a.set_viewport_size({"width": 1366, "height": 768})
 
 
+def setup_choices(ctx, url):
+    page = ctx.new_page()
+    menu(page, url)
+    page.click("#card-new")
+    page.click('#seg-komi [data-v="0.5"]')
+    page.click("#preset-small")
+    expect(page.locator("#setup-board")).to_have_attribute("data-size", "9")
+    expect(page.locator('#seg-komi [aria-pressed=true]')).to_have_attribute("data-v","0.5")
+    expect(page.locator('#seg-time [aria-pressed=true]')).to_have_attribute("data-v","free")
+    page.click('#seg-style [data-v="human"]')
+    page.select_option("#in-difficulty","7d")
+    expect(page.locator("#human-required")).to_be_visible()
+    expect(page.locator("#dlg-start")).to_be_disabled()
+    disabled_requests = []
+    page.on("request", lambda req: disabled_requests.append(req.url) if req.url.endswith("/api/session/new") else None)
+    page.locator("#dlg-start").dispatch_event("click")
+    expect(page.locator("#human-required")).to_be_visible()
+    assert not disabled_requests
+    page.click('#seg-style [data-v="rank"]')
+    expect(page.locator("#in-difficulty")).to_have_value("7d")
+    expect(page.locator("#dlg-start")).to_be_disabled()
+    expect(page.locator("#human-required")).to_be_hidden()
+    page.select_option("#in-difficulty","10k")
+    expect(page.locator("#dlg-start")).to_be_enabled()
+    page.click("#dlg-cancel")
+    page.click("#card-new")
+    expect(page.locator("#preset-last")).to_be_disabled()
+    assert not disabled_requests
+    page.close()
+    print("通过：开局预设、贴目、段位限制、模型缺失与草稿取消")
+
+
 def two_tabs(ctx, url):
     a, b = ctx.new_page(), ctx.new_page()
     menu(a, url)
@@ -265,6 +298,11 @@ def two_tabs(ctx, url):
         if request.method=="POST" and request.url.endswith("/api/game/move"):
             sent.append(request.url)
     a.on("request",watch)
+    abandoned = []
+    a.on("request", lambda req: abandoned.append(req.url) if req.url.endswith("/api/game/pass") else None)
+    a.evaluate("""() => {
+        window.oldGameButtons = ['card-pvp','btn-pass','btn-resign'].map(id=>document.getElementById(id));
+    }""")
     for _ in range(6):
         a.click("#nav-lang")
         a.click("#nav-desk")
@@ -272,9 +310,12 @@ def two_tabs(ctx, url):
         expect(a.locator("#screen-play #play-canvas")).to_have_count(1)
         expect(a.locator("#screen-play .hint-panel")).to_have_count(1)
         expect(a.locator("#screen-review .variation-bar")).to_have_count(1)
+    a.evaluate("oldGameButtons.forEach(button=>button.click())")
+    expect(a.locator("#overlay")).not_to_have_class(re.compile("show"))
     a.click("#play-canvas")
     move_count(a, 1)
     assert len(sent)==1
+    assert not abandoned, abandoned
     a.remove_listener("request",watch)
     print("通过：六轮组件换语言、棋桌往返后单次棋盘动作只发送一个命令")
     a.click("#btn-menu")
@@ -333,7 +374,26 @@ def save_retry(page, folder):
     barrier = folder / ".unfinished.json.tmp"
     barrier.mkdir()
     try:
+        page.evaluate("""() => {
+            const send=window.fetch;
+            window.awayRequests=0;
+            window.fetch=async (path,init)=>{
+                if(path==='/api/game/suspend' && ++window.awayRequests===1)
+                    await new Promise(done=>window.finishAway=done);
+                return send(path,init);
+            };
+        }""")
         page.click("#btn-suspend")
+        page.wait_for_function("!!window.finishAway")
+        page.click("#nav-lang")
+        expect(page.locator("#btn-suspend")).to_be_disabled()
+        page.evaluate("document.getElementById('btn-suspend').click()")
+        page.click("#nav-lang")
+        expect(page.locator("#btn-suspend")).to_be_disabled()
+        assert page.evaluate("awayRequests") == 1
+        page.evaluate("finishAway()")
+        expect(page.locator("#btn-suspend")).to_be_enabled()
+        assert page.evaluate("awayRequests") == 1
         expect(page.locator("#toast")).to_contain_text("未能保存")
         page.click("#btn-undo")
         move_count(page, 1)
@@ -345,7 +405,24 @@ def save_retry(page, folder):
     expect(page.locator("#save-notice")).to_be_hidden()
     assert len(json.loads(save.read_bytes())["moves"]) == 1
     page.click("#btn-suspend")
-    page.click("#card-paused")
+    expect(page.locator("#card-paused")).to_be_visible()
+    page.evaluate("""() => {
+        const send = window.fetch;
+        window.restoreCount=0;
+        window.fetch = async (path,init) => {
+            if(path==='/api/game/restore'){
+                ++window.restoreCount;
+                await new Promise(done=>window.resumeRequest=done);
+            }
+            return send(path,init);
+        };
+    }""")
+    page.click("#nav-play")
+    page.wait_for_function("!!window.resumeRequest")
+    expect(page.locator("#card-paused")).to_be_disabled()
+    page.evaluate("document.getElementById('card-paused').click()")
+    assert page.evaluate("restoreCount") == 1
+    page.evaluate("resumeRequest()")
     move_count(page, 1)
     print("通过：写入故障、自动保存告警、重试与继续")
 
@@ -495,9 +572,14 @@ def analysis_accuracy(ctx, url):
     expect(page.locator("#trend-panel")).to_be_hidden()
     expect(page.locator("#wr-lead")).to_have_text("本手未分析")
     expect(page.locator("#wr-b")).to_have_text("—")
+    expect(page.locator('.navigation [aria-current="page"]')).to_have_id("nav-play")
     page.click("#btn-terr")
+    expect(page.locator("#btn-terr.on")).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#wr-b")).to_have_text("62.5%")
+    expect(page.locator("#wr-w")).to_have_text("37.5%")
+    expect(page.locator(".wr-bar")).to_be_visible()
     page.click("#btn-terr")
+    expect(page.locator("#btn-terr:not(.on)")).to_have_attribute("aria-pressed", "false")
     # 在后续分析尚未到达时切换语言，已显示的候选和上手应立即重绘。
     page.evaluate(r"""() => {
       const fetchOriginal = window.fetch;
@@ -522,6 +604,11 @@ def analysis_accuracy(ctx, url):
     expect(page.locator("#hint-sec .previous-row")).to_contain_text("Black")
     page.click("#nav-lang")
     page.click("#btn-hint")
+    page.locator("#wr-cv").evaluate("""canvas => {
+        const b = canvas.getBoundingClientRect();
+        canvas.dispatchEvent(new PointerEvent('pointermove',{clientX:b.x + b.width*0.96}));
+    }""")
+    expect(page.locator("#wr-cv")).to_have_attribute("title",re.compile(".+"))
     game = view["game"]
     game["moves"].append({"n": 2, "point": None, "color": 2, "captured": [], "clock_left": 90})
     game.update(to_play=1, last_move=None)
@@ -532,6 +619,8 @@ def analysis_accuracy(ctx, url):
 
     send()
     expect(page.locator("#wr-b")).to_have_text("—")
+    expect(page.locator(".wr-bar")).to_be_hidden()
+    expect(page.locator("#wr-cv")).to_have_attribute("title", "")
     expect(page.locator("#wr-lead")).to_have_text("本手未分析")
     game.update(
         status="scoring",
@@ -1342,6 +1431,24 @@ def review_curve_layout(ctx, url, folder):
     print("通过：双语复盘曲线高度、六手清单、局部滚动和桌面及窄屏曲线跳转")
 
 
+def assert_released(ctx, page, refs):
+    # 原生 close、焦点转移和 ResizeObserver 可能仍在浏览器队列中。
+    # 每轮先让页面有机会完成布局，再回收。持续持有节点仍会失败。
+    session = ctx.new_cdp_session(page)
+    try:
+        for _ in range(5):
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            session.send("HeapProfiler.collectGarbage")
+            retained = page.evaluate(
+                "key => window[key].map(x=>x.deref()?.id).filter(id=>id!==undefined)", refs
+            )
+            if not retained:
+                return
+        raise AssertionError(f"界面卸载后仍保留节点 {retained}")
+    finally:
+        session.detach()
+
+
 def practice_order(ctx, url, folder):
     record = folder / "order.sgf"
     record.write_bytes(b"(;SZ[9];B[dd];W[ee];B[ff];W[cc];B[gg];W[gc];B[db];W[ed];B[bd];W[be])")
@@ -1370,7 +1477,9 @@ def practice_order(ctx, url, folder):
     expect(page.locator("#rv-analysis-source")).to_contain_text("KataGo TF3")
     expect(page.locator("#screen-review")).not_to_contain_text(".bin.gz")
     page.click('.key-list [data-n="9"]')
+    page.evaluate("window.oldReveal = document.querySelector('#practice-reveal')")
     page.click("#practice-reveal")
+    page.evaluate("window.oldPair = document.querySelector('#practice-pair')")
     expect(page.locator(".compare-list .key-delta").first).to_contain_text("−8.0")
     expect(page.locator(".practice-content")).not_to_contain_text(".bin.gz")
     page.click("#practice-reset")
@@ -1380,8 +1489,25 @@ def practice_order(ctx, url, folder):
     expect(page.locator("#practice-title")).to_contain_text("第 10 手")
     page.click("#practice-reveal")
     expect(page.locator("#practice-next")).to_be_disabled()
-    page.click("#practice-back")
+    page.evaluate("""() => {
+        window.oldPractice = Array.from(document.querySelectorAll(
+            'dialog.practice-dialog, #practice-canvas, #practice-title, #practice-back'
+        )).map(x => new WeakRef(x));
+    }""")
+    # 同一浏览器上下文中，模拟时钟会在定时器完成前保存调度时的调用栈。
+    # 等待返回原谱的游标写入真实完成，再检查窗口是否仍被持有。
+    with page.expect_response(
+        lambda reply: reply.url.endswith("/api/records/cursor")
+        and reply.request.post_data_json["file"] == "order.sgf"
+        and reply.request.post_data_json["moves"] == 10
+    ) as saved_cursor:
+        page.click("#practice-back")
+    assert saved_cursor.value.ok
     expect(page.locator("#rv-label")).to_have_text("10 / 10")
+    page.evaluate("() => {oldReveal.click(); oldPair.click(); delete window.oldReveal; delete window.oldPair}")
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert page.evaluate("oldPractice.length") == 4
+    assert_released(ctx, page, "oldPractice")
     page.click("#key-all")
     assert rows.evaluate_all("rows => rows.map(row => +row.dataset.n)") == [1, 2, 9, 10]
     expect(rows.nth(1).locator(".key-delta")).to_have_text("+3.0")
@@ -1417,7 +1543,10 @@ def review_panes(page):
     expect(page.locator("#rv-label")).to_have_text("9 / 10")
     board = page.locator("#rv-canvas")
     before = board.bounding_box()
-    page.click("#rv-hint")
+    expect(page.locator('.navigation [aria-current="page"]')).to_have_id("nav-review")
+    page.click("#rv-open")
+    expect(page.locator("#rv-hint.on")).to_have_attribute("aria-pressed","true")
+    expect(page.locator("#screen-review")).to_have_class(re.compile("with-hints"))
     expect(page.locator("#rv-hint-sec .hint-row:visible")).to_have_count(5)
     assert before == board.bounding_box()
     variation_size(page, before)
@@ -1558,6 +1687,8 @@ def practice_review(ctx, url, folder):
     expect(page.locator("#rv-quick")).to_be_in_viewport()
     page.click('[data-tab="keys"]')
     expect(page.locator(".key-list")).to_be_visible()
+    expect(page.locator('.rv-tabs [aria-pressed="true"]')).to_have_attribute("data-tab","keys")
+    expect(page.locator('#screen-review')).to_have_attribute("data-tab","keys")
     page.click("#rv-quick")
     expect(page.locator("#practice-title")).to_contain_text("第 2 手")
     page.keyboard.press("Escape")
@@ -1909,16 +2040,220 @@ def trial_save_retry(page, folder):
     print("通过：试下写入失败保留两盘，允许原地重试")
 
 
+def retired_actions(ctx,url):
+    page=ctx.new_page()
+    menu(page,url)
+    page.click("#nav-play")
+    page.click("#btn-score")
+    expect(page.locator("#dlg-confirm")).to_be_visible()
+    page.evaluate("""() => {
+        window.firstScore = ['dlg-confirm','dlg-continue'].map(id=>document.getElementById(id));
+        window.sent = [];
+        const send=window.fetch;
+        window.fetch=(path,init)=>{
+            if(init?.method==='POST')window.sent.push(path);
+            return send(path,init);
+        };
+    }""")
+    page.click("#dlg-continue")
+    expect(page.locator("#btn-score")).to_be_enabled()
+    page.click("#btn-score")
+    expect(page.locator("#dlg-confirm")).to_be_visible()
+    page.evaluate("() => { sent=[]; firstScore.forEach(el=>el.click()) }")
+    expect(page.locator("#dlg-confirm")).to_be_visible()
+    assert page.evaluate("sent") == []
+    page.click("#dlg-continue")
+    expect(page.locator("#btn-score")).to_be_enabled()
+    page.click("#btn-menu")
+    page.click("#card-records")
+    page.locator(".records button[data-f]").first.click()
+    expect(page.locator("#rv-slider")).to_be_enabled()
+    page.click("#rv-home")
+    page.click("#rv-back")
+    assert page.evaluate("""() => {
+        sent=[];
+        const cursor=sessionStorage.getItem("playgo.review");
+        for (const id of ["btn-pass","btn-undo","btn-score","btn-suspend","rv-next"])
+            document.getElementById(id).click();
+        return cursor===sessionStorage.getItem("playgo.review");
+    }""")
+    expect(page.locator("#card-resume")).to_be_visible()
+    assert page.evaluate("sent") == []
+    page.close()
+    print("通过：旧点目确认、恢复和离屏控件均不能提交动作")
+
+
+def component_styles(ctx, url):
+    page = ctx.new_page()
+    posts = []
+    page.on("request", lambda req: posts.append(req.url) if req.method == "POST" and "/api/game/" in req.url else None)
+    menu(page, url)
+
+    def focus_ring(selector):
+        item = page.locator(selector)
+        expect(item).to_be_focused()
+        assert item.evaluate("""el => {
+            const style=getComputedStyle(el);
+            return el.matches(':focus-visible') && style.outlineStyle !== 'none' &&
+              parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== 'transparent';
+        }"""), selector
+
+    def fits(selector):
+        assert page.locator(selector).evaluate("el=>el.scrollWidth<=el.clientWidth+1"), selector
+
+    def board_visible(selector):
+        board = board_box(page,selector)
+        toolbar = page.locator(".screen.active footer:is(.controls,.review-bar)").bounding_box()
+        assert board["x"]>=-1 and board["x"]+board["width"]<=page.viewport_size["width"]+1
+        assert board["y"]+board["height"]<=toolbar["y"]+1
+        fits("header")
+        fits(".screen.active")
+
+    for lang in ("zh","en"):
+        for width,height in ((1366,768),(320,700)):
+            page.set_viewport_size({"width":width,"height":height})
+            page.emulate_media(forced_colors="active")
+            assert page.evaluate("matchMedia('(forced-colors: active)').matches")
+            page.locator("#card-pvp").press("Enter")
+            expect(page.locator("#preset-small")).to_be_visible()
+            focus_ring("#preset-small")
+            for group,value in (("size","13"),("time","free"),("komi","0.5")):
+                selector = f'#seg-{group} [data-v="{value}"]'
+                page.locator(selector).press("Space")
+                focus_ring(selector)
+                selected = page.locator(f'#seg-{group} [aria-pressed=true]')
+                expect(selected).to_have_count(1)
+                expect(selected).to_have_attribute("data-v",value)
+                assert selected.evaluate("el=>getComputedStyle(el).textDecorationLine.includes('underline')")
+            fits("#dialog")
+            header_end = page.locator("#nav-lang").bounding_box()
+            assert page.locator("#dialog").bounding_box()["y"] >= header_end["y"] + header_end["height"]
+            page.keyboard.press("Escape")
+            expect(page.locator("#card-pvp")).to_be_focused()
+            page.locator("#nav-kit").press("Enter")
+            expect(page.locator("#kit-apply")).to_have_accessible_name(re.compile(".+"))
+            fits(".kit-picker")
+            page.keyboard.press("Escape")
+            page.click("#nav-play")
+            board_visible("#play-canvas")
+            page.locator("#btn-resign").press("Enter")
+            focus_ring("#dlg-cancel")
+            assert page.locator("#dlg-yes").evaluate("el=>getComputedStyle(el).borderStyle==='dashed'")
+            page.keyboard.press("Escape")
+            expect(page.locator("#btn-resign")).to_be_focused()
+            if width == 320:
+                page.locator('header [data-scale=toggle]').press("Enter")
+                fits("header")
+            slider = page.locator("header .board-scale input")
+            slider.focus()
+            focus_ring("header .board-scale input")
+            assert slider.evaluate("e=>getComputedStyle(e).appearance") == "auto"
+            # 仅比较滑杆内部，焦点框或相邻按钮变化不能代替滑块真实移动。
+            def track():
+                box = slider.bounding_box()
+                return page.screenshot(clip={
+                    "x":box["x"]+5, "y":box["y"]+5,
+                    "width":box["width"]-10,"height":box["height"]-10
+                })
+            slider.press("Home")
+            expect(slider).to_have_value("-8")
+            first = track()
+            slider.press("End")
+            expect(slider).to_have_value("2")
+            assert track() != first
+            page.click("header [data-scale=reset]")
+            expect(slider).to_have_value("0")
+            if width == 320:
+                page.keyboard.press("Escape")
+                expect(page.locator("header [data-scale=toggle]")).to_be_focused()
+            page.click("#nav-records")
+            page.locator(".records button[data-f]").first.click()
+            expect(page.locator("#rv-slider")).to_be_enabled()
+            board_visible("#rv-canvas")
+            page.locator("#rv-terr").press("Space")
+            focus_ring("#rv-terr")
+            expect(page.locator("#rv-terr")).to_have_attribute("aria-pressed","true")
+            page.locator("#rv-terr").press("Space")
+            page.locator("#nav-review").focus()
+            focus_ring("#nav-review")
+            assert page.locator("#toast").evaluate("el => el.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom")
+            page.click("#nav-home")
+            expect(page.locator("#card-pvp")).to_be_visible()
+        page.click("#nav-lang")
+    assert posts == [], posts
+    page.close()
+    print("通过：双语宽窄屏强制颜色、按钮焦点、选中与危险操作、缩放和棋盘避让")
+
+
+def exit_during_protection(ctx, url):
+    """本页模拟另一标签发出的退出通知，不影响后续测试所需的临时服务。"""
+    page = ctx.new_page()
+    sockets = []
+    page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+    menu(page, url)
+    page.click("#card-pvp")
+    expect(page.locator("#dlg-start")).to_be_visible()
+    page.evaluate("""() => {
+        window.oldStart = document.querySelector('#dlg-start');
+        window.oldSetup = Array.from(document.querySelectorAll('#dialog button'));
+    }""")
+    page.keyboard.press("Escape")
+    page.click("#card-pvp")
+    expect(page.locator("#setup-board")).to_have_attribute("data-size","19")
+    page.evaluate("oldSetup.find(b => b.dataset.v === '9').click()")
+    expect(page.locator("#setup-board")).to_have_attribute("data-size","19")
+    expect(page.locator("#seg-size .on")).to_have_attribute("data-v","19")
+    page.keyboard.press("Escape")
+    page.click("#nav-records")
+    page.locator(".records button[data-f]").first.click()
+    page.evaluate("""() => {
+        window.oldTakeover = document.querySelector('#rv-takeover');
+        window.oldNext = document.querySelector('#rv-next');
+    }""")
+    page.click("#rv-takeover")
+    expect(page.locator("#session-guard")).to_be_visible()
+    sockets[0].send(json.dumps({"type": "exiting"}))
+    expect(page.locator("#exit-screen")).to_be_focused()
+    page.evaluate("() => { oldSetup.forEach(x => x.click()); oldTakeover.click(); oldNext.click() }")
+    expect(page.locator("dialog")).to_have_count(0)
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    page.close()
+    print("通过：试下保护窗遇到退出通知后安全收尾")
+
+
 def exit_program(ctx, url, folder):
     # 最后运行，真实关闭绑定临时端口的服务。
     first, second = ctx.new_page(), ctx.new_page()
     sockets, requests = [], []
     for page in (first, second):
         page.clock.install()
+        page.add_init_script("""{
+            const live = window.liveObservers = new Set();
+            window.ResizeObserver = class extends ResizeObserver {
+                observe(...args) { live.add(this); super.observe(...args) }
+                disconnect() { live.delete(this); super.disconnect() }
+            };
+        }""")
         page.on("websocket", lambda ws: sockets.append(ws))
         page.on("request", lambda req: requests.append(req.url))
         menu(page, url)
+    for page in (first, second):
+        page.evaluate("""() => {
+            window.oldButtons = Array.from(document.querySelectorAll('header button'));
+            window.oldNodes = Array.from(document.querySelectorAll('header, #nav-kit, #nav-exit, .screen, #play-canvas, #rv-canvas')).map(x=>new WeakRef(x));
+        }""")
+    baseline = first.evaluate("liveObservers.size")
+    assert baseline >= 3
+    for _ in range(4):
+        first.click("#nav-lang")
+        first.click("#nav-kit")
+        expect(first.locator("dialog[open]")).to_have_count(1)
+        first.keyboard.press("Escape")
+        expect(first.locator("dialog")).to_have_count(0)
+        expect(first.locator("#nav-kit")).to_be_focused()
+        assert first.evaluate("liveObservers.size") == baseline
     first.click("#nav-records")
+    expect(first.locator('.navigation [aria-current="page"]')).to_have_id("nav-records")
     expect(first.locator("#lib-home")).to_be_visible()
     button = first.get_by_role("button", name="退出程序", exact=True)
     button.press("Enter")
@@ -1929,6 +2264,15 @@ def exit_program(ctx, url, folder):
     second.click("#nav-lang")
     second.set_viewport_size({"width": 320, "height": 640})
     expect(second.locator("#nav-exit")).to_have_accessible_name("Exit PlayGo")
+    for language, name in (("en","Home"), ("zh","棋桌")):
+        if language == "zh":
+            second.click("#nav-lang")
+        current = second.locator('.navigation [aria-current="page"]:visible')
+        expect(current).to_have_count(1)
+        expect(current).to_have_accessible_name(name)
+        assert second.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
+    second.click("#nav-lang")
+    expect(second.locator("#nav-kit")).to_have_accessible_name(re.compile("[a-zA-Z]"))
     assert second.locator("header").evaluate("h => h.scrollWidth === h.clientWidth")
     second.route("**/api/app/exit", lambda route: route.fulfill(status=404), times=1)
     second.click("#nav-exit")
@@ -1950,16 +2294,81 @@ def exit_program(ctx, url, folder):
         assert ctx.request.get(url + "/api/state").ok
     finally:
         barrier.rmdir()
+    # 让接管在服务已退出、页面已移除后才收尾。任何对旧按钮的写入都会触发 pageerror。
+    second.click("#nav-records")
+    second.locator(".records button[data-f]").first.click()
+    expect(second.locator("#rv-takeover")).to_be_enabled()
+    second.evaluate("""() => {
+        const send = window.fetch;
+        window.fetch = (path, init) => {
+            if (path.startsWith('/api/records/import?')) return new Promise((_, reject) => {
+                window.importWaiting = true;
+                init.signal.addEventListener('abort', () => {
+                    window.importStopped = true;
+                    reject(init.signal.reason);
+                }, {once:true});
+            });
+            if (path !== '/api/session/takeover') return send(path, init);
+            return new Promise((_, reject) => {
+                window.takeoverWaiting = true;
+                init.signal.addEventListener('abort', () => {
+                    window.takeoverStopped = true;
+                    reject(init.signal.reason);
+                }, {once:true});
+            });
+        };
+    }""")
+    second.evaluate("""() => {
+        const input = document.querySelector('#rv-import-file');
+        const files = new DataTransfer();
+        files.items.add(new File(['(;SZ[9];B[cc])'], 'old.sgf', {type:'application/x-go-sgf'}));
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', {bubbles:true}));
+    }""")
+    second.wait_for_function("window.importWaiting")
+    second.click("#rv-takeover")
+    second.wait_for_function("window.takeoverWaiting")
+    second.click("#nav-kit")
+    expect(second.locator("dialog[open]")).to_have_count(1)
+    for page in (first, second):
+        page.evaluate("""() => {
+            oldButtons.push(...document.querySelectorAll(
+                '.screen button, #kit-apply, #exit-confirm, header button'
+            ));
+            window.oldScale = document.querySelector('header .board-scale input');
+        }""")
     requests.clear()
     first.locator("#exit-confirm").evaluate("b => { b.click(); b.click(); }")
     expect(first.locator("#exit-screen")).to_contain_text("PlayGo 已退出")
     expect(second.locator("#exit-screen")).to_contain_text("KataGo has stopped")
+    assert second.evaluate("window.takeoverStopped && window.importStopped")
     assert requests.count(url + "/api/app/exit") == 1
     assert len(sockets) == 2
     requests.clear()
     for page in (first, second):
+        expect(page.locator("#exit-screen")).to_have_count(1)
+        expect(page.locator("#exit-screen")).to_be_focused()
+        expect(page.locator("dialog, .screen, canvas, #nav-exit")).to_have_count(0)
+        assert page.evaluate("liveObservers.size") == 0
+        assert page.evaluate("""() => {
+            const before = JSON.stringify(localStorage);
+            for (const button of oldButtons) button.click();
+            oldScale.value = -4;
+            oldScale.dispatchEvent(new Event('input', {bubbles:true}));
+            delete window.oldButtons;
+            delete window.oldScale;
+            return before === JSON.stringify(localStorage);
+        }""")
+        expect(page.locator("dialog")).to_have_count(0)
+        page.keyboard.press("ArrowRight")
+        page.evaluate("""() => {
+            for (const name of ['playgo-kit', 'review-loaded', 'playgo-reconnected', 'playgo-instance'])
+                window.dispatchEvent(new Event(name));
+            window.dispatchEvent(new CustomEvent('open-review', {detail: 'old.sgf'}));
+        }""")
         page.clock.fast_forward(6000)
-        expect(page.locator("#nav-exit")).to_be_hidden()
+        expect(page.locator("#exit-screen")).to_be_focused()
+        assert_released(ctx, page, "oldNodes")
     assert len(sockets) == 2
     assert not requests, requests
     print("通过：退出确认、旧服务、断线、保存失败、重复点击、双语双页停止轮询与重连")
@@ -2004,8 +2413,49 @@ def library_focus_and_safe_text(ctx, url):
         page.clock.fast_forward(4500)
     expect(page.locator(".records tbody td").nth(5)).to_contain_text("8")
     assert handle.evaluate("el=>el===document.activeElement && el.dataset.row==='0'")
+    # 同页重复导航保持导入锁。切屏和翻页解除原入口的锁，旧请求不能中断新请求。
+    catalog["total"] = 31
+    page.click("#nav-desk")
+    page.evaluate("""() => {
+        window.oldHome = document.querySelector('#home-file');
+        const send = window.fetch;
+        window.pendingUploads = [];
+        window.fetch = (path,init) => {
+            if (!String(path).startsWith('/api/records/import?')) return send(path,init);
+            return new Promise(done=>pendingUploads.push(()=>done(Response.json({file:'late.sgf'}))));
+        };
+        window.upload = input => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File(['(;SZ[9];B[cc])'], 'part.sgf'));
+            input.files = transfer.files;
+            input.dispatchEvent(new Event('change',{bubbles:true}));
+        };
+        upload(oldHome);
+    }""")
+    page.click("#nav-desk")
+    expect(page.locator("#home-import")).to_be_disabled()
+    page.evaluate("upload(oldHome)")
+    assert page.evaluate("pendingUploads.length") == 1
+    page.click("#nav-records")
+    expect(page.locator("#rec-import")).to_be_enabled()
+    page.evaluate("upload(oldHome)")
+    assert page.evaluate("pendingUploads.length") == 1
+    page.evaluate("upload(document.querySelector('#rec-import-file'))")
+    page.click("#nav-records")
+    expect(page.locator("#rec-import")).to_be_disabled()
+    page.click("#lib-next")
+    expect(page.locator(".lib-pages")).to_contain_text("2 / 2")
+    expect(page.locator("#rec-import")).to_be_enabled()
+    page.evaluate("upload(document.querySelector('#rec-import-file'))")
+    assert page.evaluate("pendingUploads.length") == 3
+    page.evaluate("() => {pendingUploads[0]();pendingUploads[1]();}")
+    expect(page.locator("#rec-import")).to_be_disabled()
+    expect(page.locator(".lib-pages")).to_contain_text("2 / 2")
+    page.click("#nav-desk")
+    page.evaluate("pendingUploads[2]()")
+    expect(page.locator("#home-import")).to_be_enabled()
     page.close()
-    print("通过：列表真实变化后按钮仍是原节点并保留焦点，外部棋手名只按文字显示")
+    print("通过：列表保留焦点、外部文本安全、同页导入锁与跨页释放")
 
 
 def delayed_detail(ctx, url, folder):
@@ -2040,6 +2490,7 @@ def delayed_detail(ctx, url, folder):
     page.click("#nav-records")
     page.click('[data-f="Alpha.sgf"]')
     expect(page.locator("#rv-black")).to_have_text("Alpha")
+    expect(page.locator("#rv-slider")).to_be_enabled()
     page.click("#rv-next")
     page.click("#rv-next")
     expect(page.locator("#rv-label")).to_have_text("2 / 3")
@@ -2054,6 +2505,14 @@ def delayed_detail(ctx, url, folder):
         )
         page.click('[data-f="Beta.sgf"]')
         page.wait_for_function("()=>!!window.releaseDetail")
+        for selector in ("#rv-slider", "#rv-home", "#rv-prev", "#rv-next", "#rv-end"):
+            expect(page.locator(selector)).to_be_disabled()
+        page.keyboard.press("ArrowRight")
+        page.locator("#rv-curve").click(position={"x": 10,"y":10})
+        expect(page.locator("#rv-label")).to_have_text("2 / 3")
+        expect(page.locator("#rv-slider")).to_have_value("2")
+        expect(page.locator("#rv-curve-position")).to_have_text("2 / 3")
+        assert page.evaluate("sessionStorage.getItem('playgo.review')") == saved
         page.click("#nav-desk")
         expect(page.locator("#card-resume-review")).to_contain_text("Alpha")
         assert page.evaluate("aborted")
@@ -2198,6 +2657,8 @@ def delayed_import_and_keys(ctx, url, folder):
             }
         )
         page.wait_for_function("()=>!!window.releaseImport")
+        expect(page.locator("#rv-import")).to_have_attribute("aria-busy", "true")
+        expect(page.locator("#rv-import")).to_be_disabled()
         result = page.evaluate("saved")
         if i == 1:
             assert "detail" in result
@@ -2207,6 +2668,8 @@ def delayed_import_and_keys(ctx, url, folder):
             assert item.exists()
             files.append(item)
         page.click("#nav-desk")
+        expect(page.locator("#home-import")).to_have_attribute("aria-busy", "false")
+        expect(page.locator("#home-import")).to_be_enabled()
         if i == 1:
             page.click("#nav-lang")
         choose("Chosen" if i != 1 else "First")
@@ -2249,15 +2712,20 @@ def local_diagnostics(ctx, url):
         p.click("#diag-export")
     assert d.value.suggested_filename == "playgo-diagnostics.jsonl"
     assert d.value.path().read_text("utf-8") == p.locator("#diagnostics pre").text_content()
+    late = []
+    p.on("download", lambda d: late.append(d.suggested_filename))
+    p.evaluate("window.oldExport = document.querySelector('#diag-export')")
     p.click("#diag-switch")
     expect(p.locator("#diagnostics [role=status]")).to_contain_text("已关闭")
     p.keyboard.press("Escape")
     expect(p.locator("#diagnostics")).to_have_count(0)
+    p.evaluate("oldExport.click()")
     p.click("#nav-lang")
     p.click("#btn-diagnostics")
     expect(p.locator("#diag-title")).to_have_text("Local diagnostics")
     p.click("#diag-close")
     p.click("#nav-lang")
+    assert not late, late
     p.close()
     print("通过：本机诊断双语、计时、关闭与 JSONL 内容一致")
 
@@ -2283,7 +2751,11 @@ def main():
                 delayed_detail(ctx,url,folder)
                 delayed_menu(ctx, url)
                 delayed_import_and_keys(ctx, url, folder)
+                setup_choices(ctx, url)
                 page = two_tabs(ctx, url)
+                component_styles(ctx, url)
+                exit_during_protection(ctx, url)
+                retired_actions(ctx,url)
                 board_size(ctx, url)
                 save_retry(page, folder)
                 analysis_accuracy(ctx, url)

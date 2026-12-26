@@ -1,0 +1,44 @@
+/* 共享控件和字级。各屏只调整自身布局。 */
+button,input,select { font:inherit; color:inherit; accent-color:var(--jade) }
+button { background:none; border:none; cursor:pointer; border-radius:var(--control-radius) }
+button:disabled { opacity:var(--disabled-opacity); cursor:default }
+button:focus-visible, input:focus-visible,select:focus-visible,summary:focus-visible { outline:var(--focus-width) solid var(--focus); outline-offset:var(--focus-offset) }
+button:active:enabled { filter:brightness(.94) }
+h2 { font-size:var(--text-title); line-height:1.32; font-weight:var(--title-weight) }
+h3 { font-size:var(--text-subtitle); font-weight:var(--title-weight); line-height:1.35 }
+small { font-size:var(--text-small) }
+.line-icon { display:inline-block; width:19px; height:19px; flex:none; vertical-align:middle }
+.btn,.nav-btn,.field {
+  min-height:var(--control-height); padding:var(--space-md) var(--space-lg); display:inline-flex; justify-content:center; align-items:center; gap:var(--space-sm);
+  background:var(--paper); border:1px solid var(--panel-edge); border-radius:var(--control-radius); font-weight:var(--control-weight);
+}
+.nav-btn { padding:var(--space-sm); width:var(--control-height) }
+.btn .line-icon { width:17px; height:17px }
+.btn:hover:enabled,.nav-btn:hover:enabled { border-color:var(--jade); color:var(--jade) }
+.btn.primary,.btn.toggle[aria-pressed=true],.btn.pause-game { background:var(--jade); color:var(--paper); border-color:var(--jade) }
+.btn.primary:hover:enabled,.btn.toggle[aria-pressed=true]:hover:enabled,.btn.pause-game:hover:enabled { background:var(--jade-hover); color:var(--paper) }
+.btn.danger { color:var(--red); border-color:var(--danger-edge) }
+.btn.danger:hover:enabled { background:var(--danger-bg); color:var(--red); border-color:var(--red) }
+.kbd { font-size:11px; color:var(--ink-dim); font-weight:400 }
+.divider { width:1px; height:26px; background:var(--panel-edge); margin:0 4px }
+
+.icon-btn { justify-content:center; width:35px; height:35px; color:var(--ink-dim) }
+.icon-btn:hover { color:var(--jade); background:var(--soft) }
+.move-choices,.seg { display:flex; align-items:stretch; gap:3px; padding:3px; background:var(--soft); border-radius:9px }
+.move-choices button,.seg button { color:var(--ink-dim); border-radius:var(--choice-radius); padding:5px 9px; white-space:nowrap; min-width:0; font-weight:var(--control-weight) }
+.move-choices button:hover,.seg button:hover { color:var(--jade) }
+.move-choices button[aria-pressed=true],.seg button[aria-pressed=true] { color:var(--jade); background:var(--paper); box-shadow:var(--choice-shadow) }
+/* 选中使用文字标记，焦点使用轮廓，两者在系统调色板下仍可同时识别。 */
+@media (forced-colors:active) {
+  button:disabled, input:disabled, select:disabled { color:GrayText }
+  button[aria-pressed=true], .navigation [aria-current=page] {
+    text-decoration:underline;
+    text-decoration-thickness:2px;
+    text-underline-offset:3px;
+  }
+  .btn.primary { border-style:solid; font-weight:700 }
+  .btn.danger { border-style:dashed; font-weight:700 }
+  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+    outline:var(--focus-width) solid Highlight;
+  }
+}

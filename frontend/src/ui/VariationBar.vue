@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from "./UiButton.vue";
 import { t } from "../i18n";
 </script>
 
@@ -9,11 +10,11 @@ import { t } from "../i18n";
       <button v-for="n in [10, 20]" :key="n" :data-limit="n">{{ t("board.count", { n }) }}</button>
     </div>
     <div class="pv-nav">
-      <button class="nav-btn" data-step="-1" :aria-label="t('rv.prev')">‹</button>
+      <UiButton variant="nav" data-step="-1" :aria-label="t('rv.prev')">‹</UiButton>
       <input type="range" min="0" max="0" value="0" :aria-label="t('pv.step')" />
-      <button class="nav-btn" data-step="1" :aria-label="t('rv.next')">›</button>
+      <UiButton variant="nav" data-step="1" :aria-label="t('rv.next')">›</UiButton>
     </div>
     <output></output>
-    <button class="btn" data-close>{{ t("pv.close") }}<span class="kbd">Esc</span></button>
+    <UiButton data-close>{{ t("pv.close") }}<span class="kbd">Esc</span></UiButton>
   </footer>
 </template>

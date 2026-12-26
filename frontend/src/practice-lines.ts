@@ -1,9 +1,10 @@
 /** 单线和双盘共用同一份已固定的题面。每次请求都由服务校验版本与估值。 */
 import { readAnalysis } from "./api";
 import { GoBoard } from "./board";
-import { boardScaleControl, collapseScale } from "./board-scale";
+import { collapseScale } from "./board-scale";
 import { errText, t } from "./i18n";
-import { render as renderView, h } from "vue";
+import { h } from "vue";
+import { renderView } from "./ui/mount";
 import PairedBoards from "./features/practice/PairedBoards.vue";
 import { coordName } from "./domain/format";
 import { rateText } from "./hint-style";
@@ -68,7 +69,6 @@ export function compareLines(
     pane,
   );
   collapseScale();
-  pane.querySelector(".pair-title")!.append(boardScaleControl());
   dialog.append(pane);
   dialog.classList.add("comparing");
   dialog.setAttribute("aria-labelledby", "pair-title");
@@ -111,17 +111,22 @@ export function compareLines(
     event.preventDefault();
     render(step + (event.key === "ArrowLeft" ? -1 : 1));
   };
-  pane.addEventListener("keydown", arrow);
-  close.onclick = exit;
+  pane.addEventListener("keydown", arrow, { signal });
+  close.addEventListener("click", exit, { signal });
   close.focus({ preventScroll: true });
-  buttons.forEach((btn, i) => (btn.onclick = () => render([0, step - 1, step + 1, Infinity][i])));
+  buttons.forEach((btn, i) =>
+    btn.addEventListener("click", () => render([0, step - 1, step + 1, Infinity][i]), { signal }),
+  );
   const switches = pane.querySelectorAll<HTMLButtonElement>("[data-switch-line]");
-  switches.forEach(
-    (btn) =>
-      (btn.onclick = () => {
+  switches.forEach((btn) =>
+    btn.addEventListener(
+      "click",
+      () => {
         pane.dataset.visible = btn.dataset.switchLine;
         switches.forEach((other) => other.setAttribute("aria-pressed", String(other === btn)));
-      }),
+      },
+      { signal },
+    ),
   );
   signal.addEventListener(
     "abort",

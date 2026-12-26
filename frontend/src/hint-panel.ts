@@ -76,6 +76,7 @@ export class HintPanel {
   private status: HTMLElement;
   private side: HTMLElement;
   private bar: HTMLElement;
+  private events = new AbortController();
   private slider: HTMLInputElement;
   private latest: DisplayHints | null = null;
   private snapshot: DisplayHints | null = null;
@@ -100,42 +101,54 @@ export class HintPanel {
     this.slider = this.bar.querySelector("input")!;
     this.rows = Array.from(this.section.querySelectorAll<HTMLButtonElement>(".hint-row"));
     this.playedRow = this.section.querySelector(".played-row");
+    const { signal } = this.events;
     const bindRow = (button: HTMLButtonElement, i: Selection) => {
-      button.addEventListener("click", () => this.select(i));
-      button.addEventListener("mouseenter", () => this.emphasize(i));
-      button.addEventListener("focus", () => this.emphasize(i));
-      button.addEventListener("mouseleave", () => this.board.emphasizeHint(null));
-      button.addEventListener("blur", () => this.board.emphasizeHint(null));
+      button.addEventListener("click", () => this.select(i), { signal });
+      button.addEventListener("mouseenter", () => this.emphasize(i), { signal });
+      button.addEventListener("focus", () => this.emphasize(i), { signal });
+      button.addEventListener("mouseleave", () => this.board.emphasizeHint(null), { signal });
+      button.addEventListener("blur", () => this.board.emphasizeHint(null), { signal });
     };
     this.rows.forEach(bindRow);
     if (this.playedRow) bindRow(this.playedRow, "played");
     root.querySelectorAll<HTMLButtonElement>("[data-recent]").forEach((button) => {
-      button.onclick = () => {
-        recent = Number(button.dataset.recent);
-        saveChoice("playgo.recent", recent);
-        this.syncRecent();
-      };
+      button.addEventListener(
+        "click",
+        () => {
+          recent = Number(button.dataset.recent);
+          saveChoice("playgo.recent", recent);
+          this.syncRecent();
+        },
+        { signal },
+      );
     });
     this.bar.querySelectorAll<HTMLButtonElement>("[data-limit]").forEach((button) => {
-      button.onclick = () => {
-        const next = Number(button.dataset.limit);
-        if (next === limit) return;
-        limit = next;
-        saveChoice("playgo.replies", limit);
-        void this.loadLine();
-      };
+      button.addEventListener(
+        "click",
+        () => {
+          const next = Number(button.dataset.limit);
+          if (next === limit) return;
+          limit = next;
+          saveChoice("playgo.replies", limit);
+          void this.loadLine();
+        },
+        { signal },
+      );
     });
     this.bar.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((button) => {
-      button.onclick = () => this.go(this.step + Number(button.dataset.step));
+      button.addEventListener("click", () => this.go(this.step + Number(button.dataset.step)), { signal });
     });
-    this.slider.oninput = () => this.go(this.slider.valueAsNumber);
-    this.bar.querySelector<HTMLButtonElement>("[data-close]")!.onclick = () => this.close();
-    window.addEventListener("playgo-kit", this.paintBadges);
+    this.slider.addEventListener("input", () => this.go(this.slider.valueAsNumber), { signal });
+    this.bar
+      .querySelector<HTMLButtonElement>("[data-close]")!
+      .addEventListener("click", () => this.close(), { signal });
+    window.addEventListener("playgo-kit", this.paintBadges, { signal });
     this.syncRecent();
   }
 
   dispose(): void {
-    window.removeEventListener("playgo-kit", this.paintBadges);
+    this.events.abort();
+    this.latest = null;
     this.close();
   }
 

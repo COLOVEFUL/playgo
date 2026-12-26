@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UiButton from "../../ui/UiButton.vue";
+import { restoringTrial, suspendingGames } from "../../session";
+import { isScreen } from "../../app/ports";
+import { useViewActions } from "../../ui/useViewActions";
 import HintList from "../../ui/HintList.vue";
 import VariationBar from "../../ui/VariationBar.vue";
 import Emphasis from "../../ui/Emphasis.vue";
@@ -8,11 +12,16 @@ import { t } from "../../i18n";
 import { coordName, fmtClock } from "../../domain/format";
 import { scoreParts } from "../../analysis-view";
 import Icon from "../../ui/Icon.vue";
+import { usePlayTrend } from "./usePlayTrend";
+import ScoreActions from "./ScoreActions.vue";
 import PlayerCard from "./PlayerCard.vue";
 import type { PlayModel, PlayActions } from "../../screens/play";
 const props = defineProps<{ labels: HintLabels; model: PlayModel; actions: PlayActions }>();
+const actions = useViewActions(props.actions, () => isScreen("play"));
+const { tooltip, reading, hover } = usePlayTrend(() => props.model.trend);
 const list = ref<HTMLDivElement>();
 const s = computed(() => props.model.game);
+const playing = computed(() => s.value?.status === "playing");
 const scoring = computed(() => s.value?.status === "scoring");
 const parts = computed(() =>
   s.value?.score_preview ? scoreParts(s.value.score_preview, s.value.komi) : null,
@@ -51,7 +60,7 @@ watch(
             :text="t('play.rules_move', { n: s.moves.length + 1 })"
         /></template>
       </div>
-      <div class="strength-note" id="strength-info"></div>
+      <div class="strength-note" id="strength-info">{{ model.strength }}</div>
     </aside>
     <section class="board-wrap">
       <div class="board-frame"><canvas id="play-canvas"></canvas></div>
@@ -75,15 +84,30 @@ watch(
             </template>
           </div>
         </div>
-        <div class="sec" id="trend-panel">
+        <div class="sec" id="trend-panel" :hidden="!model.trend.points.length">
           <h3>{{ t("play.trend") }}</h3>
-          <div class="own-canvas-wrap"><canvas id="wr-cv" width="536" height="192"></canvas></div>
-          <div class="wr-now">
-            <span>{{ t("stone.black") }} <b id="wr-b">—</b></span
-            ><span id="wr-lead"></span><span>{{ t("stone.white") }} <b id="wr-w">—</b></span>
+          <div class="own-canvas-wrap">
+            <canvas
+              ref="trendCanvas"
+              id="wr-cv"
+              :title="tooltip"
+              @pointermove="hover"
+              width="536"
+              height="192"
+            ></canvas>
           </div>
-          <div class="wr-bar" hidden><i id="wr-fill"></i></div>
-          <small class="trend-source" id="wr-source"></small>
+          <div class="wr-now">
+            <span
+              >{{ t("stone.black") }} <b id="wr-b">{{ reading.black }}</b></span
+            ><span id="wr-lead">{{ reading.lead }}</span
+            ><span
+              >{{ t("stone.white") }} <b id="wr-w">{{ reading.white }}</b></span
+            >
+          </div>
+          <div class="wr-bar" :hidden="!reading.valid">
+            <i id="wr-fill" :style="{ width: reading.width }"></i>
+          </div>
+          <small class="trend-source" id="wr-source">{{ reading.source }}</small>
         </div>
       </div>
       <section id="score-panel" :hidden="!scoring" aria-live="polite">
@@ -102,41 +126,69 @@ watch(
             </template>
             <p v-else><Emphasis :text="t('play.scoring_wait')" /></p>
           </div>
-          <div class="actions">
-            <button
-              v-if="parts"
-              class="btn primary"
-              id="dlg-confirm"
-              @click="actions.confirm(model.revision)"
-            >
-              {{ t("play.score_confirm") }}
-            </button>
-            <button class="btn" id="dlg-continue" @click="actions.resume">
-              {{ t("play.score_resume") }}
-            </button>
-          </div>
+          <ScoreActions
+            :key="model.revision"
+            :revision="model.revision"
+            :ready="!!parts"
+            :actions="actions"
+          />
         </template>
       </section>
     </aside>
   </main>
   <footer class="controls">
-    <button class="btn" id="btn-undo" @click="actions.undo">
+    <UiButton id="btn-undo" :disabled="!model.canUndo" @click="actions.undo">
       <Icon name="undo" />{{ t("play.undo") }}<span class="kbd">Ctrl+Z</span>
-    </button>
-    <button class="btn" id="btn-pass" @click="actions.pass">{{ t("play.pass") }}</button>
-    <button class="btn" id="btn-score" @click="actions.score">{{ t("play.score_btn") }}</button>
+    </UiButton>
+    <UiButton id="btn-pass" :disabled="!model.canPass" @click="actions.pass">
+      {{ t("play.pass") }}
+    </UiButton>
+    <UiButton id="btn-score" :disabled="!playing" @click="actions.score">
+      {{ t("play.score_btn") }}
+    </UiButton>
     <div class="divider"></div>
-    <button class="btn toggle" id="btn-hint"><Icon name="hint" />{{ t("play.hint_toggle") }}</button>
-    <button class="btn toggle" id="btn-terr"><Icon name="territory" />{{ t("play.terr_toggle") }}</button>
+    <UiButton
+      variant="toggle"
+      id="btn-hint"
+      :pressed="model.hints"
+      @click="actions.hints"
+      :disabled="!playing"
+    >
+      <Icon name="hint" />{{ t("play.hint_toggle") }}
+    </UiButton>
+    <UiButton
+      variant="toggle"
+      id="btn-terr"
+      :pressed="model.territory"
+      @click="actions.territory"
+      :disabled="!playing"
+    >
+      <Icon name="territory" />{{ t("play.terr_toggle") }}
+    </UiButton>
     <div class="divider"></div>
-    <button class="btn" id="btn-previous-trial" hidden><Icon name="swap" />{{ t("trial.previous") }}</button>
-    <button class="btn" id="btn-review" @click="actions.review" style="display: none">
+    <UiButton
+      id="btn-previous-trial"
+      :disabled="!!restoringTrial"
+      :hidden="!model.previous"
+      :title="model.previous"
+      @click="actions.previous"
+    >
+      <Icon name="swap" />{{ t("trial.previous") }}
+    </UiButton>
+    <UiButton id="btn-review" @click="actions.review" :hidden="!model.canReview">
       {{ t("rv.return") }}
-    </button>
-    <button class="btn pause-game" id="btn-suspend" @click="actions.suspend($event)" hidden>
+    </UiButton>
+    <UiButton
+      variant="primary"
+      id="btn-suspend"
+      :disabled="suspendingGames.has(model.revision)"
+      @click="actions.suspend(model.revision)"
+      :hidden="!model.canSuspend"
+      class="pause-game"
+    >
       <Icon name="pause" />{{ t("save.away") }}
-    </button>
-    <button class="btn" id="btn-menu" @click="actions.menu">
+    </UiButton>
+    <UiButton id="btn-menu" @click="actions.menu">
       <Icon name="home" />{{
         t(
           s?.status === "playing" && !s.takeover && !s.clocks["1"].unlimited
@@ -144,8 +196,10 @@ watch(
             : "play.menu",
         )
       }}
-    </button>
-    <button class="btn danger" id="btn-resign" @click="actions.resign">{{ t("play.resign") }}</button>
+    </UiButton>
+    <UiButton variant="danger" id="btn-resign" :disabled="!playing" @click="actions.resign">
+      {{ t("play.resign") }}
+    </UiButton>
   </footer>
   <VariationBar />
 </template>

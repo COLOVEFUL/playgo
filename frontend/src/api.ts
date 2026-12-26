@@ -1,3 +1,4 @@
+import { untilExit } from "./app/lifetime";
 import * as guards from "./generated/guards";
 import { versionHeaders } from "./build";
 /** REST + WebSocket 客户端；WS 事件通过 bus 广播。 */
@@ -22,7 +23,7 @@ export class ApiError extends Error {
 
 export function onWs(listener: (ev: WsEvent) => void): () => void {
   const h = (e: Event) => listener((e as CustomEvent).detail);
-  bus.addEventListener("ws", h);
+  bus.addEventListener("ws", h, { signal: untilExit });
   return () => bus.removeEventListener("ws", h);
 }
 
@@ -149,14 +150,16 @@ export async function responseError(res:Response,path:string):Promise<never> {
 }
 
 export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  untilExit.throwIfAborted();
   const res = await fetch(path, {
-    signal,
+    signal: signal ? AbortSignal.any([untilExit, signal]) : untilExit,
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? undefined : { ...versionHeaders, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) await responseError(res,path);
   const data = await res.json();
+  untilExit.throwIfAborted();
   const url = path.split("?")[0];
   const gate: Record<string,(v:unknown)=>boolean> = {
     "/api/state": guards.SessionView,
@@ -179,13 +182,16 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
 export async function* readAnalysis<T>(path: string, init: RequestInit): AsyncGenerator<T> {
   const headers = new Headers(init.headers);
   headers.set("X-PlayGo-Build", versionHeaders["X-PlayGo-Build"]);
-  const res = await fetch(path, { ...init, headers });
+  untilExit.throwIfAborted();
+  const signal = init.signal ? AbortSignal.any([untilExit, init.signal]) : untilExit;
+  const res = await fetch(path, { ...init, headers, signal });
   if (!res.ok) await responseError(res,path);
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   while (true) {
     const { value, done } = await reader.read();
+    untilExit.throwIfAborted();
     buffer += decoder.decode(value, { stream: !done });
     const lines = buffer.split("\n");
     buffer = done ? "" : lines.pop()!;

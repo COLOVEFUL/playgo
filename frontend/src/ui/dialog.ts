@@ -1,11 +1,19 @@
-import { h, render, type Component } from "vue";
+import { untilExit } from "../app/lifetime";
+import { h, shallowReactive, type Component } from "vue";
+import { renderView } from "./mount";
+export const message = shallowReactive({ text: "", error: false, visible: false });
 let toastTimer = 0;
+untilExit.addEventListener("abort", () => clearTimeout(toastTimer), { once: true });
 export function toast(msg: string, isError = false): void {
-  const el = document.getElementById("toast")!;
-  el.textContent = msg;
-  el.className = `show${isError ? " error" : ""}`;
+  if (untilExit.aborted) return;
+  Object.assign(message, { text: msg, error: isError, visible: true });
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (el.className = ""), isError ? 4200 : 2400);
+  toastTimer = window.setTimeout(
+    () => {
+      message.visible = false;
+    },
+    isError ? 4200 : 2400,
+  );
 }
 
 let restoreFocus: HTMLElement | null = null;
@@ -15,8 +23,8 @@ export function showDialog(component: Component, props: Record<string, unknown> 
   }
   document.getElementById("overlay")!.classList.add("show");
   const d = document.getElementById("dialog")!;
-  render(null, d);
-  render(h(component, props), d);
+  renderView(null, d);
+  renderView(h(component, props), d);
   const title = d.querySelector("h2");
   if (title) title.id = "dialog-title";
   d.scrollTop = 0;
@@ -32,7 +40,9 @@ export function showDialog(component: Component, props: Record<string, unknown> 
   return d;
 }
 export function closeDialog(): void {
-  render(null, document.getElementById("dialog")!);
+  const dialog = document.getElementById("dialog");
+  if (!dialog) return;
+  renderView(null, dialog);
   document.getElementById("overlay")!.classList.remove("show");
   if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
   restoreFocus = null;
@@ -58,5 +68,15 @@ document.addEventListener(
       items[event.shiftKey ? items.length - 1 : 0]?.focus();
     }
   },
-  true,
+  { capture: true, signal: untilExit },
 );
+
+/** 原生保护窗可以覆盖已有弹层，浏览器负责焦点陷阱和返回入口。 */
+export function createGuard(id: string, title: string, description?: string) {
+  const dialog = document.createElement("dialog");
+  dialog.id = id;
+  dialog.className = "dialog guard";
+  dialog.setAttribute("aria-labelledby", title);
+  if (description) dialog.setAttribute("aria-describedby", description);
+  return dialog;
+}

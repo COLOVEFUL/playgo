@@ -11,23 +11,32 @@
 .board-scale button:hover:enabled { background:var(--soft); color:var(--jade) }
 .board-scale [data-scale=reset] { margin-left:3px; color:var(--jade) }
 .board-scale [data-scale=toggle] { display:none }
-.board-scale button:disabled { opacity:.35 }
+.board-scale button:disabled { opacity:var(--disabled-opacity) }
 .scale-tools input {
-  appearance:none; width:clamp(84px,8vw,138px); height:30px; border-radius:5px;
+  width:clamp(84px,8vw,138px); height:30px; border-radius:5px;
   cursor:pointer; touch-action:none;
-  /* 轨道上标出自适应位置，滑块中心在两端各留半个直径。 */
-  background:linear-gradient(to right,transparent calc(80% - 1px),var(--jade) calc(80% - 1px) calc(80% + 1px),transparent calc(80% + 1px))
-    center / calc(100% - 14px) 10px no-repeat,
-    linear-gradient(var(--panel-edge),var(--panel-edge)) center / calc(100% - 8px) 4px no-repeat;
 }
-.scale-tools input:focus-visible { outline:2px solid var(--jade); outline-offset:0 }
-.scale-tools input::-webkit-slider-thumb {
-  appearance:none; width:14px; height:14px; border-radius:50%; background:var(--jade);
-  box-shadow:0 0 0 2px var(--panel);
+.scale-tools input:focus-visible { outline:var(--focus-width) solid var(--focus); outline-offset:0 }
+/* 强制颜色会移除渐变。此时由浏览器绘制完整的轨道和滑块。 */
+@media (forced-colors:active) {
+  .scale-tools input { accent-color:auto }
 }
-.scale-tools input::-moz-range-thumb {
-  width:14px; height:14px; border-radius:50%; border:none; background:var(--jade);
-  box-shadow:0 0 0 2px var(--panel);
+@media (forced-colors:none) {
+  .scale-tools input {
+    appearance:none;
+    /* 轨道上标出自适应位置，滑块中心在两端各留半个直径。 */
+    background:linear-gradient(to right,transparent calc(80% - 1px),var(--jade) calc(80% - 1px) calc(80% + 1px),transparent calc(80% + 1px))
+      center / calc(100% - 14px) 10px no-repeat,
+      linear-gradient(var(--panel-edge),var(--panel-edge)) center / calc(100% - 8px) 4px no-repeat;
+  }
+  .scale-tools input::-webkit-slider-thumb {
+    appearance:none; width:14px; height:14px; border-radius:50%; background:var(--jade);
+    box-shadow:0 0 0 2px var(--panel);
+  }
+  .scale-tools input::-moz-range-thumb {
+    width:14px; height:14px; border-radius:50%; border:none; background:var(--jade);
+    box-shadow:0 0 0 2px var(--panel);
+  }
 }
 .practice-inner > .board-scale { position:absolute; top:7px; right:var(--pad) }
 .practice-stack .practice-guide { padding-right:62px }

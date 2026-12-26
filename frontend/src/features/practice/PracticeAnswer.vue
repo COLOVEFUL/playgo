@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from "../../ui/UiButton.vue";
 import { t } from "../../i18n";
 
 defineProps<{
@@ -30,14 +31,14 @@ defineProps<{
     {{ details }}<br />{{ source }}
   </details>
   <div class="practice-actions">
-    <button class="btn" data-line="played">{{ t("practice.played_line") }}</button>
-    <button class="btn" data-line="top">{{ t("practice.best_line") }}</button>
+    <UiButton data-line="played">{{ t("practice.played_line") }}</UiButton>
+    <UiButton data-line="top">{{ t("practice.best_line") }}</UiButton>
   </div>
   <div id="practice-steps" hidden></div>
-  <button class="btn" id="practice-plain">{{ t("practice.solo") }}</button>
-  <button class="btn" id="practice-pair">{{ t("practice.dual") }}</button>
+  <UiButton id="practice-plain">{{ t("practice.solo") }}</UiButton>
+  <UiButton id="practice-pair">{{ t("practice.dual") }}</UiButton>
   <div class="practice-actions">
-    <button class="btn" id="practice-reset">{{ t("practice.reset") }}</button>
-    <button class="btn primary" id="practice-next">{{ t("practice.next") }}</button>
+    <UiButton id="practice-reset">{{ t("practice.reset") }}</UiButton>
+    <UiButton variant="primary" id="practice-next">{{ t("practice.next") }}</UiButton>
   </div>
 </template>

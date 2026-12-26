@@ -61,7 +61,8 @@ on your own machine, no account, no network required after setup.
   passes, this restores the starting position. Normal two-player games undo
   one move. Against the AI, undo returns to your previous turn. In a replay,
   Ctrl+Z moves the cursor back before the last stone. Arrow keys still step
-  through every move, including passes.
+  through every move, including passes. While a different record loads, replay controls
+  stay at the last accepted move until the new board is ready.
 - **Resume from the menu** — **Resume game** or **Resume trial** reopens the
   live game. **Resume review** restores the last record and move you viewed,
   even after a refresh in the same tab. Both shortcuts can appear together.
@@ -128,6 +129,7 @@ on your own machine, no account, no network required after setup.
   open the diagonal arrows first. Arrow keys adjust the focused slider. The browser remembers
   your relative setting, including in practice and side-by-side comparisons. Available space
   limits enlargement. Resizing keeps the grid size and the clock running as before.
+- **Keyboard and contrast** — Use Tab to reach buttons, Space or Enter to activate them and Esc to cancel a confirmation. In forced colors, selections are underlined and destructive actions have dashed borders.
 - **Board style** — preview four presets or mix four boards, four stone styles and four AI
   marks (Cobalt, Jade, Iris, Ink) for 64 combinations. The default is Kaya, Shell and Cobalt.
   Original green preferences switch to Jade while keeping your board and stones. Grayscale only affects the

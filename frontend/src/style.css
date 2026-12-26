@@ -1,42 +1,13 @@
-/* 弈 · 共用色彩、排版、导航和交互控件 */
-:root {
-  --bg:#eaf1f2; --panel:#f8fbfc; --panel-edge:#c9d9dd; --soft:#dce9ec;
-  --ink:#142d38; --ink-dim:#506874; --jade:#006c7a; --good:#00735e;
-  --gold:#006774; --gold-soft:#006774; --red:#a64039; --blue:#1b5199;
-  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
-  --serif:Georgia,"STKaiti","KaiTi",serif; --kai:"STKaiti","KaiTi",serif;
-  --pad:clamp(14px,2.35vw,52px);
-  --board-shrink:0; --board-grow:0;
-  color-scheme:light;
-}
+/* 应用布局和各区域的尺寸约束。 */
+@import "./styles/tokens.css";
+@import "./styles/controls.css";
+
 * { margin:0; padding:0; box-sizing:border-box }
 [hidden] { display:none !important }
-body { color:var(--ink); background:var(--bg); font:14px/1.48 var(--sans); overflow:hidden; font-variant-numeric:tabular-nums }
+body { color:var(--ink); background:var(--bg); font:var(--text-body)/1.48 var(--sans); overflow:hidden; font-variant-numeric:tabular-nums }
 #app { height:100dvh; display:flex; flex-direction:column }
 .screen { display:none; flex:1; flex-direction:column; min-height:0 }
 .screen.active { display:flex }
-button,input,select { font:inherit; color:inherit; accent-color:var(--jade) }
-button { background:none; border:none; cursor:pointer; border-radius:8px }
-button:disabled { opacity:.45; cursor:default }
-button:focus-visible, input:focus-visible,select:focus-visible,summary:focus-visible { outline:3px solid #1767bd; outline-offset:2px }
-button:active:enabled { filter:brightness(.94) }
-h2 { font-size:22px; line-height:1.32; font-weight:650 }
-h3 { font-size:16px; font-weight:650; line-height:1.35 }
-small { font-size:12px }
-.line-icon { display:inline-block; width:19px; height:19px; flex:none; vertical-align:middle }
-.btn,.nav-btn {
-  min-height:40px; padding:8px 14px; display:inline-flex; justify-content:center; align-items:center; gap:6px;
-  background:#fff; border:1px solid var(--panel-edge); border-radius:8px; font-weight:550;
-}
-.nav-btn { padding:6px; width:40px }
-.btn .line-icon { width:17px; height:17px }
-.btn:hover:enabled,.nav-btn:hover:enabled { border-color:var(--jade); color:var(--jade) }
-.btn.primary,.btn.toggle.on,.btn.pause-game { background:var(--jade); color:white; border-color:var(--jade) }
-.btn.primary:hover:enabled,.btn.toggle.on:hover:enabled,.btn.pause-game:hover:enabled { background:#005865; color:white }
-.btn.danger { color:var(--red); border-color:#dcbbb5 }
-.btn.danger:hover:enabled { background:#fff2ee; color:var(--red); border-color:var(--red) }
-.kbd { font-size:11px; color:var(--ink-dim); font-weight:400 }
-.divider { width:1px; height:26px; background:var(--panel-edge); margin:0 4px }
 header,.logo,.navigation,.icon-btn { display:flex; align-items:center }
 header {
   flex:0 0 60px; gap:12px; padding:0 var(--pad); background:var(--panel); border-bottom:1px solid var(--panel-edge);
@@ -51,8 +22,6 @@ header {
 .navigation button:hover { color:var(--jade) }
 header .spacer { flex:1 }
 .mode-chip { font-size:13px; color:var(--ink-dim); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.icon-btn { justify-content:center; width:35px; height:35px; color:var(--ink-dim) }
-.icon-btn:hover { color:var(--jade); background:var(--soft) }
 #nav-lang { border:1px solid var(--panel-edge); min-width:32px; height:30px; font-size:13px; font-weight:600; position:relative; z-index:60 }
 #nav-kit { color:var(--jade) }
 #nav-exit { width:auto; flex:none; gap:6px; padding-inline:8px; font-size:14px; white-space:nowrap }
@@ -81,7 +50,10 @@ header .spacer { flex:1 }
   .navigation button { font-size:12px }
 }
 @media(max-width:350px) {
-  .navigation #nav-desk { display:none }
+  /* 极窄棋桌只保留有文字的首页入口，对局和复盘仍可从徽标返回。 */
+  #app:has(#screen-menu.active) #nav-home { display:none }
+  header { gap:3px; padding-inline:5px }
+  .navigation { gap:5px }
 }
 @media(min-width:801px) and (max-height:680px) { header { flex-basis:48px } }
 
@@ -94,12 +66,15 @@ header .spacer { flex:1 }
   opacity:0; z-index:99; pointer-events:none; transition:opacity .16s,transform .16s;
 }
 #toast.show { opacity:1; transform:translate(-50%,0) }
+/* 顶栏的键盘焦点必须在临时消息出现时仍可见。 */
+header:has(:focus-visible) ~ #toast { top:auto; bottom:8px }
+.navigation button:focus-visible { outline-offset:-3px }
 #toast.error { background:#8b362b }
 .overlay { display:none; position:fixed; inset:0; align-items:center; justify-content:center; z-index:50 }
 .overlay.show { display:flex }
 .overlay,dialog.guard::backdrop { background:#0a243572; backdrop-filter:blur(5px) }
 .dialog {
-  width:min(550px,94vw); max-height:92dvh; border:none; border-radius:18px; padding:clamp(16px,2.2vw,32px);
+  width:min(550px,94vw); max-height:92dvh; border:none; border-radius:var(--dialog-radius); padding:clamp(16px,2.2vw,32px);
   overflow:auto; background:var(--panel); color:var(--ink); box-shadow:0 20px 68px #132a3a33; margin:auto;
 }
 .dialog h2 { font-size:24px; margin-bottom:18px }
@@ -162,10 +137,6 @@ header .spacer { flex:1 }
 .stone-ico.w { background:radial-gradient(circle at 30% 22%,white,#fff 50%,#c2c4bf) }
 .own-canvas-wrap { line-height:0 }
 .recent-setting,.hint-heading { display:flex; align-items:center; justify-content:space-between; gap:5px; font-size:13px }
-.move-choices,.seg { display:flex; align-items:stretch; gap:3px; padding:3px; background:var(--soft); border-radius:9px }
-.move-choices button,.seg button { color:var(--ink-dim); border-radius:6px; padding:5px 9px; white-space:nowrap; min-width:0; font-weight:550 }
-.move-choices button:hover,.seg button:hover { color:var(--jade) }
-.move-choices button[aria-pressed=true],.seg button.on { color:var(--jade); background:white; box-shadow:0 1px 3px #11334b21 }
 .hint-panel { padding-top:10px; border-top:1px solid var(--panel-edge); container-type:inline-size }
 .hint-heading { margin-bottom:6px }
 .hint-heading strong { font-size:16px }
@@ -214,7 +185,7 @@ header .spacer { flex:1 }
   min-height:calc(var(--bar-height) - (var(--bar-height) - 46px) * var(--board-grow));
   background:var(--panel); border-top:1px solid var(--panel-edge);
 }
-footer :is(.nav-btn,.btn) { min-height:calc(40px - 4px * var(--board-grow)); padding-block:calc(8px - 2px * var(--board-grow)) }
+footer :is(.nav-btn,.btn) { min-height:calc(var(--control-height) - 4px * var(--board-grow)); padding-block:calc(var(--space-md) - 2px * var(--board-grow)) }
 .viewing-pv > :is(.review-bar,.controls) { display:none }
 .viewing-pv .board-frame canvas { cursor:default }
 .viewing-pv .recent-setting { opacity:.6 }
@@ -241,3 +212,18 @@ footer :is(.nav-btn,.btn) { min-height:calc(40px - 4px * var(--board-grow)); pad
   .variation-bar { font-size:13px }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important;transition:none!important } }
+
+/* 语言入口保留在遮罩上方，短窗预留顶栏，不压住弹窗的选择与焦点。 */
+.overlay .dialog { max-height:min(92dvh,calc(100dvh - 96px)) }
+@media (max-height:500px) {
+  .overlay { padding-block:50px 10px }
+  .overlay .dialog { max-height:calc(100dvh - 60px) }
+}
+@media (forced-colors:active) {
+  #toast { color:CanvasText; background:Canvas; border:2px solid CanvasText; transition:none }
+  .dialog, .kit-picker { outline:2px solid CanvasText; outline-offset:-2px }
+}
+
+.result-body { text-align:center }
+.result-winner { font-family:var(--kai); font-size:44px; color:var(--gold); margin:var(--space-md) 0 }
+.result-note { color:var(--ink-dim); font-size:var(--text-small); margin-top:10px }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from "../../ui/UiButton.vue";
+import ScaleControl from "../../ui/ScaleControl.vue";
 import { t } from "../../i18n";
 
 defineProps<{ size: number; title: string; n: number }>();
@@ -16,7 +18,8 @@ defineProps<{ size: number; title: string; n: number }>();
     <div class="practice-content">
       <div id="practice-body"></div>
       <p id="practice-note" role="status"></p>
-      <button class="btn" id="practice-back">{{ t("practice.back", { n }) }}</button>
+      <UiButton id="practice-back">{{ t("practice.back", { n }) }}</UiButton>
     </div>
+    <ScaleControl />
   </div>
 </template>

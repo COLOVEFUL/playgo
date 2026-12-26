@@ -6,6 +6,7 @@ import type { components } from "../generated/api";
 export function useDiagnostics() {
   const language = ref(lang());
   const off = onLangChange(() => (language.value = lang()));
+  let live = true;
   let pending: AbortController | undefined;
   const data = shallowRef<components["schemas"]["DiagnosticView"]>();
   const error = ref("");
@@ -19,7 +20,7 @@ export function useDiagnostics() {
   );
 
   async function refresh(seconds?: number) {
-    if (busy.value) return;
+    if (!live || busy.value) return;
     const request = (pending = new AbortController());
     const { signal } = request;
     busy.value = true;
@@ -38,6 +39,7 @@ export function useDiagnostics() {
   }
 
   function download() {
+    if (!live) return;
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([text.value], { type: "application/x-ndjson" }));
     link.download = "playgo-diagnostics.jsonl";
@@ -52,6 +54,7 @@ export function useDiagnostics() {
     }, 3000);
   });
   onBeforeUnmount(() => {
+    live = false;
     off();
     window.clearInterval(timer);
     pending?.abort();

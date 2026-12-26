@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from "./UiButton.vue";
 import { ref, onMounted, onBeforeUnmount } from "vue";
 import { t } from "../i18n";
 import { useDiagnostics } from "./useDiagnostics";
@@ -27,19 +28,19 @@ onBeforeUnmount(() => panel.value?.close());
       <pre tabindex="0">{{ text }}</pre>
     </template>
     <div class="actions">
-      <button
+      <UiButton
+        variant="primary"
         id="diag-switch"
-        class="btn primary"
         :disabled="busy || !data"
         @click="refresh(data?.remaining ? 0 : 600)"
       >
         {{ data?.remaining ? t("diag.stop") : t("diag.start") }}
-      </button>
-      <button class="btn" id="diag-update" :disabled="busy" @click="refresh()">
+      </UiButton>
+      <UiButton id="diag-update" :disabled="busy" @click="refresh()">
         {{ t("menu.refresh") }}
-      </button>
-      <button id="diag-export" class="btn" :disabled="!data" @click="download">{{ t("diag.export") }}</button>
-      <button class="btn" id="diag-close" @click="panel?.close()">{{ t("diag.close") }}</button>
+      </UiButton>
+      <UiButton id="diag-export" :disabled="!data" @click="download">{{ t("diag.export") }}</UiButton>
+      <UiButton id="diag-close" @click="panel?.close()">{{ t("diag.close") }}</UiButton>
     </div>
   </dialog>
 </template>

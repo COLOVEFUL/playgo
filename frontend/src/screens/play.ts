@@ -1,14 +1,16 @@
+import { isScreen, engineStatus, showScreen } from "../app/ports";
+import { untilExit, viewSlot } from "../app/lifetime";
 import Resign from "../features/play/Resign.vue";
 import Result from "../features/play/Result.vue";
 /** 对局页：棋盘 + 计时 + 操作 + AI推荐/形势判断 + 点目/结果流程。 */
 
 import { api, command, ApiError } from "../api";
+import type { TrendSnapshot } from "../features/play/usePlayTrend";
 import { paintBowl } from "../board-art";
 import { kit } from "../kit";
-import { createApp, shallowReactive, type App } from "vue";
-import PlayView from "../features/play/PlayView.vue";
+import { shallowReactive } from "vue";
 import { hasReviewSource } from "./review";
-import { acceptPoint, curvePoints, scoreParts, trimTrend, type TrendPoint } from "../analysis-view";
+import { acceptPoint, scoreParts, trimTrend, type TrendPoint } from "../analysis-view";
 import { streamPositionHints } from "../hint-history";
 import { HintPanel, type HintLabels } from "../hint-panel";
 import { GoBoard } from "../board";
@@ -17,7 +19,7 @@ import { errPayloadText, errText, t } from "../i18n";
 import { difficultyDetails, difficultyLabel, difficultySummary } from "../difficulty";
 import type { GameState, PositionHints, SessionInfo, TerritoryData, WsEvent } from "../types";
 import {
-  gameClocks,
+  updateGuardClock,
   restoreTrial,
   restoringTrial,
   session,
@@ -27,22 +29,22 @@ import {
 } from "../session";
 import { beforeLastStone } from "../domain/format";
 import { closeDialog, showDialog, toast } from "../ui/dialog";
-import { engineStatus, showScreen } from "../app/ports";
 
 const BLACK = 1;
+let captureTimer = 0;
+untilExit.addEventListener("abort", () => clearTimeout(captureTimer), { once: true });
 
-let board: GoBoard;
-let panel: HintPanel;
+const view = viewSlot<{
+  board: GoBoard;
+  panel: HintPanel;
+}>();
 let state: GameState | null = null;
-let hintOn = false;
 let hintAbort: AbortController | null = null;
 let hintKey = "";
-let terrOn = false;
 let hintMoveCount = -1;
 let displayedHint: PositionHints | null = null;
 let terrAbort: AbortController | null = null;
 let ownership: number[] | null = null; // 当前完整局面的最近归属，开关只影响显示
-let els: Record<string, HTMLElement> = {};
 let winrateHist: TrendPoint[] = [];
 
 function drawBowls() {
@@ -53,16 +55,61 @@ function drawBowls() {
     paintBowl(white, kit, 2);
   }
 }
-window.addEventListener("playgo-kit", drawBowls);
+window.addEventListener("playgo-kit", drawBowls, { signal: untilExit });
 
 export interface PlayModel {
+  hints: boolean;
+  territory: boolean;
+  canUndo: boolean;
+  canPass: boolean;
+  canReview: boolean;
+  canSuspend: boolean;
+  strength: string;
+  previous: string;
+  chip: string;
+  chipTitle: string;
+  trend: TrendSnapshot;
   game: GameState | null;
   clocks: GameState["clocks"];
   revision: string;
   summary: string;
 }
-const playModel = shallowReactive<PlayModel>({ game: null, clocks: {}, revision: "", summary: "" });
-const playActions = {
+export const playModel = shallowReactive<PlayModel>({
+  hints: false,
+  territory: false,
+  canUndo: false,
+  canPass: false,
+  canReview: false,
+  canSuspend: false,
+  strength: "",
+  previous: "",
+  chip: "",
+  chipTitle: "",
+  trend: { points: [], total: 0, busy: false },
+  game: null,
+  clocks: {},
+  revision: "",
+  summary: "",
+});
+export const playActions = {
+  hints() {
+    if (!isScreen("play") || state?.status !== "playing") return;
+    playModel.hints = !playModel.hints;
+    clearHints();
+    if (playModel.hints) void fetchHint();
+    renderTrend();
+  },
+  territory() {
+    if (!isScreen("play") || state?.status !== "playing") return;
+    playModel.territory = !playModel.territory;
+    if (playModel.territory) void fetchTerritory();
+    else clearTerritory();
+    renderTrend();
+  },
+  previous(event: MouseEvent) {
+    const trial = session?.trials?.[1];
+    if (isScreen("play") && state?.takeover && trial && event.detail <= 1) void restoreTrial(trial);
+  },
   undo: doUndo,
   pass: doPass,
   score: doScore,
@@ -70,8 +117,11 @@ const playActions = {
   review: returnToReview,
   menu: () => showScreen("menu"),
   resume: doResume,
-  suspend: (e: Event) => suspendGame(e.currentTarget as HTMLButtonElement),
+  suspend: (revision: string) => {
+    if (playModel.canSuspend) return suspendGame(revision);
+  },
   async confirm(revision: string) {
+    if (!canDecideScore(revision) || !state?.score_preview) return;
     try {
       await command("/api/game/confirm-score", { revision: requireRevision(revision) });
     } catch (e) {
@@ -80,21 +130,19 @@ const playActions = {
   },
 };
 export type PlayActions = typeof playActions;
-let playApp: App | undefined;
-export function initPlay(): void {
-  board?.dispose();
-  panel?.dispose();
-  const root = document.getElementById("screen-play")!;
-  playApp?.unmount();
-  const labels = shallowReactive<HintLabels>({});
-  playApp = createApp(PlayView, { labels, model: playModel, actions: playActions });
-  playApp.mount(root);
+export function releasePlay(): void {
+  const { board, panel } = view.detach();
+  board.dispose();
+  panel.dispose();
+}
 
+export function initPlay(labels: HintLabels): void {
+  const root = document.getElementById("screen-play")!;
   drawBowls();
-  board = new GoBoard(document.getElementById("play-canvas") as HTMLCanvasElement, {
+  const board: GoBoard = new GoBoard(document.getElementById("play-canvas") as HTMLCanvasElement, {
     onHover: (point) => panel.hover(point),
     onPlay: async (p) => {
-      if (!isHumanTurn()) return;
+      if (!isScreen("play") || !isHumanTurn()) return;
       try {
         await command("/api/game/move", { point: p, revision: requireRevision() });
       } catch (e) {
@@ -102,7 +150,7 @@ export function initPlay(): void {
       }
     },
     onToggleDead: async (p) => {
-      if (!state?.score_preview || state.status !== "scoring") return;
+      if (!isScreen("play") || !state?.score_preview || state.status !== "scoring") return;
       const previous = state;
       const cur = new Set(state.dead_stones);
       if (cur.has(p)) cur.delete(p);
@@ -112,7 +160,7 @@ export function initPlay(): void {
         if (state !== previous) return; // 新 WS 快照已接管画面
         state.dead_stones = [...cur];
         state.score_preview = r.score_preview;
-        board.setDeadStones(cur);
+        view.current.board.setDeadStones(cur);
         renderScoring(state);
       } catch (e) {
         toast(errText(e), true);
@@ -120,59 +168,26 @@ export function initPlay(): void {
     },
   });
 
-  panel = new HintPanel(root, board, labels, () => ({ game_id: state!.id, position_id: state!.position_id }));
-  const $ = (id: string) => document.getElementById(id)! as HTMLElement;
-  $("wr-cv").addEventListener("pointermove", (event) => {
-    const canvas = event.currentTarget as HTMLCanvasElement;
-    const x =
-      ((event.offsetX / canvas.getBoundingClientRect().width) * canvas.width - 20) / (canvas.width - 40);
-    const n = Math.round(x * (state?.moves.length ?? 0));
-    const point = winrateHist.find((p) => p.n === n);
-    canvas.title = point ? t("trend.at", { n, rate: (point.wr * 100).toFixed(1) }) : "";
-  });
-  els = {
-    wrB: $("wr-b"),
-    wrW: $("wr-w"),
-    wrLead: $("wr-lead"),
-    wrFill: $("wr-fill"),
-    chip: document.getElementById("top-chip")!,
-  };
-
-  const btnHint = $("btn-hint");
-  const btnTerr = $("btn-terr");
-  btnHint.classList.toggle("on", hintOn);
-  btnHint.setAttribute("aria-pressed", String(hintOn));
-  btnTerr.classList.toggle("on", terrOn);
-  btnTerr.setAttribute("aria-pressed", String(terrOn));
-  btnHint.addEventListener("click", () => {
-    hintOn = !hintOn;
-    btnHint.classList.toggle("on", hintOn);
-    btnHint.setAttribute("aria-pressed", String(hintOn));
-    if (hintOn) {
-      clearHints();
-      void fetchHint();
-    } else clearHints();
-    renderTrend();
-  });
-  btnTerr.addEventListener("click", () => {
-    terrOn = !terrOn;
-    btnTerr.classList.toggle("on", terrOn);
-    btnTerr.setAttribute("aria-pressed", String(terrOn));
-    if (terrOn) void fetchTerritory();
-    else clearTerritory();
-    renderTrend();
-  });
+  const panel: HintPanel = new HintPanel(root, board, labels, () => ({
+    game_id: state!.id,
+    position_id: state!.position_id,
+  }));
+  view.attach({ board, panel });
 }
 
 // document 级监听只挂一次（initPlay 可重复调用于语言切换重建）
-document.addEventListener("keydown", (e) => {
-  if (document.querySelector("dialog[open]")) return;
-  if (!document.getElementById("screen-play")?.classList.contains("active")) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-    e.preventDefault();
-    void doUndo();
-  }
-});
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (document.querySelector("dialog[open]")) return;
+    if (!isScreen("play")) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      void doUndo();
+    }
+  },
+  { signal: untilExit },
+);
 
 export function currentGame(): GameState | null {
   return state;
@@ -184,12 +199,14 @@ export function syncMenuGame(game: GameState | null, info?: SessionInfo): void {
   if (game) applyState(game, true);
   else {
     state = null;
-    panel.close();
+    playModel.game = null;
+    view.current.panel.close();
     clearHints();
     clearTerritory();
     ownership = null;
     winrateHist = [];
-    if (document.getElementById("screen-play")!.classList.contains("active")) {
+    renderTrend();
+    if (isScreen("play")) {
       closeDialog();
       showScreen("menu");
     }
@@ -197,12 +214,11 @@ export function syncMenuGame(game: GameState | null, info?: SessionInfo): void {
 }
 
 export function activatePlay(): void {
-  panel.syncRecent();
+  view.current.panel.syncRecent();
   if (state) applyState(state, true);
 }
 export function deactivatePlay(): void {
-  panel.close();
-  els.chip.style.display = "none";
+  view.current.panel.close();
   hintAbort?.abort();
   hintAbort = null;
   hintKey = "";
@@ -214,9 +230,9 @@ export function deactivatePlay(): void {
 /** 语言切换后按当前状态与语言重渲染（棋盘/曲线/覆盖层全部恢复）。 */
 export function reapplyPlay(): void {
   if (state) applyState(state, true);
-  if (displayedHint && hintOn && isHumanTurn() && hintKey === positionKey()) {
-    panel.update(displayedHint);
-    board.setHints(displayedHint, terrOn ? ownership : null);
+  if (displayedHint && playModel.hints && isHumanTurn() && hintKey === positionKey()) {
+    view.current.panel.update(displayedHint);
+    view.current.board.setHints(displayedHint, playModel.territory ? ownership : null);
   }
   renderTrend();
 }
@@ -244,7 +260,7 @@ async function doUndo(): Promise<void> {
       for (let n = original.moves.length - 1; n > target; n--) {
         const { game } = await api<{ game: GameState | null }>("/api/state");
         if (
-          !document.getElementById("screen-play")?.classList.contains("active") ||
+          !isScreen("play") ||
           !game?.takeover ||
           game.id !== original.id ||
           game.status !== "playing" ||
@@ -288,18 +304,22 @@ async function doScore(): Promise<void> {
 }
 
 async function doResign(): Promise<void> {
-  if (!state || state.status === "ended") return;
+  if (untilExit.aborted || !state || state.status === "ended") return;
   const revision = session?.revision ?? "";
   const myColor = state.mode === "ai" ? state.human_color : state.to_play;
-  const d = showDialog(Resign, { takeover: state.takeover });
-  d.querySelector("#dlg-cancel")!.addEventListener("click", closeDialog);
-  d.querySelector("#dlg-yes")!.addEventListener("click", async () => {
-    closeDialog();
-    try {
-      await command("/api/game/resign", { color: myColor, revision: requireRevision(revision) });
-    } catch (e) {
-      toast(errText(e), true);
-    }
+  showDialog(Resign, {
+    takeover: state.takeover,
+    actions: {
+      cancel: closeDialog,
+      async confirm() {
+        closeDialog();
+        try {
+          await command("/api/game/resign", { color: myColor, revision: requireRevision(revision) });
+        } catch (e) {
+          toast(errText(e), true);
+        }
+      },
+    },
   });
 }
 
@@ -322,8 +342,8 @@ function clearHints(): void {
   hintKey = "";
   hintMoveCount = -1;
   displayedHint = null;
-  board.setHints(null);
-  panel.update(null, hintOn ? t("play.hint_wait") : "");
+  view.current.board.setHints(null);
+  view.current.panel.update(null, playModel.hints ? t("play.hint_wait") : "");
 }
 
 /** 手数相同也可能已悔棋重下或重新接管，按整条着法序列识别请求局面。 */
@@ -332,7 +352,7 @@ function positionKey(s = state): string {
 }
 
 function returnToReview(): void {
-  if (!state?.review_source) return;
+  if (untilExit.aborted || !state?.review_source) return;
   closeDialog();
   const source = state.review_source;
   window.dispatchEvent(
@@ -348,8 +368,8 @@ function resetEstimates(): void {
   hintMoveCount = -1;
   ownership = null;
   winrateHist = [];
-  panel.close();
-  board.setHints(null, null);
+  view.current.panel.close();
+  view.current.board.setHints(null, null);
   renderTrend();
 }
 
@@ -360,16 +380,10 @@ function acceptEngine(identity?: string | null): void {
 }
 
 async function fetchHint(): Promise<void> {
-  if (
-    !state ||
-    !hintOn ||
-    !isHumanTurn() ||
-    !document.getElementById("screen-play")?.classList.contains("active")
-  )
-    return;
+  if (!state || !playModel.hints || !isHumanTurn() || !isScreen("play")) return;
   const key = positionKey();
   if (hintAbort && hintKey === key) {
-    if (hintMoveCount !== state.moves.length) panel.update(null, t("play.hint_loading"), true);
+    if (hintMoveCount !== state.moves.length) view.current.panel.update(null, t("play.hint_loading"), true);
     return;
   }
   hintAbort?.abort();
@@ -377,13 +391,13 @@ async function fetchHint(): Promise<void> {
   hintAbort = controller;
   hintKey = key;
   renderTrend();
-  panel.update(null, t("play.hint_loading"), true);
+  view.current.panel.update(null, t("play.hint_loading"), true);
   try {
     await streamPositionHints(state, state.moves.length, controller.signal, (h) => {
       // 响应到达时局面或轮次已变 → 丢弃
       if (
         controller.signal.aborted ||
-        !hintOn ||
+        !playModel.hints ||
         !state ||
         state.status !== "playing" ||
         key !== positionKey() ||
@@ -394,22 +408,27 @@ async function fetchHint(): Promise<void> {
         return false;
       acceptEngine(h.engine_id);
       if (!updateWinrate(h.winrate_black, h.score_lead_black, h.visits, "hint")) {
-        panel.update(null, t("hint.shallow"), h.thinking);
+        view.current.panel.update(null, t("hint.shallow"), h.thinking);
         return false;
       }
       hintMoveCount = h.move_count;
       displayedHint = h;
-      panel.update(h);
+      view.current.panel.update(h);
       if (h.ownership?.length === state.size * state.size) {
         ownership = h.ownership;
       }
       // 同一份分析的推荐和归属一次绘制，避免重复绘制整盘棋子。
-      board.setHints(h, terrOn ? ownership : null);
+      view.current.board.setHints(h, playModel.territory ? ownership : null);
     });
   } catch (e) {
-    if (!controller.signal.aborted && hintOn && key === positionKey() && state?.status === "playing") {
+    if (
+      !controller.signal.aborted &&
+      playModel.hints &&
+      key === positionKey() &&
+      state?.status === "playing"
+    ) {
       if (e instanceof ApiError && e.code === "engine.exited") resetEstimates();
-      panel.update(null, t("play.hint_failed"));
+      view.current.panel.update(null, t("play.hint_failed"));
       toast(errText(e), true);
     }
   } finally {
@@ -423,19 +442,13 @@ async function fetchHint(): Promise<void> {
 function clearTerritory(): void {
   terrAbort?.abort();
   terrAbort = null;
-  board.setTerritory(null);
+  view.current.board.setTerritory(null);
 }
 
 async function fetchTerritory(): Promise<void> {
-  if (
-    !terrOn ||
-    !state ||
-    state.status !== "playing" ||
-    !document.getElementById("screen-play")?.classList.contains("active")
-  )
-    return;
+  if (!playModel.territory || !state || state.status !== "playing" || !isScreen("play")) return;
   if (ownership) {
-    board.setTerritory(ownership);
+    view.current.board.setTerritory(ownership);
     return;
   }
   if (terrAbort) return;
@@ -445,7 +458,7 @@ async function fetchTerritory(): Promise<void> {
   renderTrend();
   const current = () =>
     !controller.signal.aborted &&
-    terrOn &&
+    playModel.territory &&
     key === positionKey() &&
     state?.status === "playing" &&
     !ownership;
@@ -461,7 +474,7 @@ async function fetchTerritory(): Promise<void> {
     acceptEngine(t0.engine_id);
     if (!updateWinrate(t0.winrate_black, t0.score_lead_black, t0.visits ?? 0, "territory")) return;
     ownership = t0.ownership;
-    board.setTerritory(ownership);
+    view.current.board.setTerritory(ownership);
   } catch (e) {
     if (current()) toast(errText(e), true);
   } finally {
@@ -479,90 +492,11 @@ function updateWinrate(wr: number, lead: number, visits: number, source: TrendPo
 }
 
 function renderTrend(): void {
-  if (!state || !els.wrFill) return;
-  document.getElementById("trend-panel")!.hidden = !winrateHist.length;
-  if (winrateHist.length) drawWinrateCurve();
-  const latest = winrateHist[winrateHist.length - 1];
-  const valid = latest?.n === state.moves.length;
-  els.wrFill.parentElement!.hidden = !valid;
-  const source = document.getElementById("wr-source")!;
-  if (!valid) {
-    els.wrB.textContent = els.wrW.textContent = "—";
-    els.wrLead.textContent = t(hintAbort || terrAbort ? "trend.busy" : "trend.empty");
-    els.wrFill.style.width = "0";
-    source.textContent = latest ? t("trend.last", { n: latest.n }) : "";
-    return;
-  }
-  source.textContent =
-    t(latest.source === "hint" ? "trend.hint" : "trend.territory", { n: latest.n }) +
-    (latest.visits ? ` · ${latest.visits} visits` : "");
-  const { lead } = latest;
-  const pct = latest.wr * 100;
-  els.wrB.textContent = `${pct.toFixed(1)}%`;
-  els.wrW.textContent = `${(100 - pct).toFixed(1)}%`;
-  els.wrFill.style.width = `${pct}%`;
-  els.wrLead.textContent =
-    Math.abs(lead) < 1
-      ? t("play.balanced")
-      : lead > 0
-        ? t("play.black_lead", { x: lead.toFixed(1) })
-        : t("play.white_lead", { x: (-lead).toFixed(1) });
-}
-
-// ── 胜率迷你曲线 ──
-function drawWinrateCurve(): void {
-  const cv = document.getElementById("wr-cv") as HTMLCanvasElement;
-  if (!cv) return;
-  const g = cv.getContext("2d")!;
-  const W = cv.width,
-    H = cv.height,
-    mid = (H - 22) / 2;
-  g.clearRect(0, 0, W, H);
-  g.fillStyle = "#c7dfe4";
-  g.fillRect(0, 0, W, mid);
-  g.fillStyle = "#eff5f6";
-  g.fillRect(0, mid, W, mid);
-  g.strokeStyle = "#527381";
-  g.setLineDash([4, 5]);
-  g.lineWidth = 1;
-  g.beginPath();
-  g.moveTo(0, mid);
-  g.lineTo(W, mid);
-  g.stroke();
-  g.setLineDash([]);
-  const total = state?.moves.length ?? 0;
-  const points = curvePoints(winrateHist, total);
-  cv.title = "";
-  const px = (x: number) => 20 + x * (W - 40);
-  const py = (v: number) => H - 34 - v * (H - 46);
-  g.strokeStyle = "#006c7a";
-  g.lineWidth = 2.4;
-  g.lineJoin = "round";
-  g.beginPath();
-  for (const p of points) {
-    if (p.join) g.lineTo(px(p.x), py(p.wr));
-    else g.moveTo(px(p.x), py(p.wr));
-  }
-  g.stroke();
-  g.font = "600 22px Consolas,monospace";
-  g.textAlign = "center";
-  let label = -100;
-  for (const p of points) {
-    const x = px(p.x);
-    g.fillStyle = "#006c7a";
-    g.beginPath();
-    g.arc(x, py(p.wr), p.n === total ? 5 : 3, 0, Math.PI * 2);
-    g.fill();
-    if (p.n !== total && x > label + 58 && x < W - 75) {
-      g.fillText(String(p.n), Math.max(26, x), H - 6);
-      label = x;
-    } else if (p.n !== total && x >= W - 75 && label < W - 75) {
-      g.fillText(String(p.n), W - 76, py(p.wr) > mid ? 27 : H - 42);
-      label = W;
-    }
-  }
-  g.fillStyle = "#405762";
-  g.fillText(String(total), total ? W - 26 : 24, H - 6);
+  playModel.trend = {
+    total: state?.moves.length ?? 0,
+    points: winrateHist.slice(),
+    busy: !!(hintAbort || terrAbort),
+  };
 }
 
 // ── 状态应用 ──
@@ -573,17 +507,18 @@ function applyState(s: GameState, force = false): void {
   if (positionKey(prev) !== positionKey(s) || s.status !== "playing") {
     clearHints();
     ownership = null;
-    board.setHints(null);
+    view.current.board.setHints(null);
     clearTerritory();
   }
 
   renderTrend();
 
-  if (board.size !== s.size) board.setSize(s.size); // 仅尺寸变化时重置
+  if (view.current.board.size !== s.size) view.current.board.setSize(s.size); // 仅尺寸变化时重置
 
-  board.setHistory(s.moves);
-  board.mode = s.status === "scoring" ? "scoring" : "play";
-  board.clickableColor = s.status === "playing" ? (s.mode === "ai" ? s.human_color : s.to_play) : null;
+  view.current.board.setHistory(s.moves);
+  view.current.board.mode = s.status === "scoring" ? "scoring" : "play";
+  view.current.board.clickableColor =
+    s.status === "playing" ? (s.mode === "ai" ? s.human_color : s.to_play) : null;
   // 落子动画：对比新手
   if (
     prev &&
@@ -594,23 +529,24 @@ function applyState(s: GameState, force = false): void {
   ) {
     const m = s.moves[s.moves.length - 1];
     const captured = m.captured.map((p) => ({ point: p, color: m.color === BLACK ? 2 : 1 }));
-    board.playMove(s.board, m.point, m.color, captured);
+    view.current.board.playMove(s.board, m.point, m.color, captured);
     sfx.stone();
-    if (captured.length) setTimeout(() => sfx.capture(), 120);
+    if (captured.length) {
+      clearTimeout(captureTimer);
+      captureTimer = window.setTimeout(() => sfx.capture(), 120);
+    }
   } else {
-    board.setPosition(s.board, s.last_move, s.to_play);
+    view.current.board.setPosition(s.board, s.last_move, s.to_play);
   }
 
-  board.setDeadStones(s.dead_stones);
+  view.current.board.setDeadStones(s.dead_stones);
 
   renderScoring(s);
-  document.getElementById("screen-play")!.classList.toggle("is-scoring", s.status === "scoring");
 
   // 顶栏角标
   const diff = difficultyLabel(s.difficulty, s.ai_style);
-  els.chip.title = s.mode === "ai" ? difficultyDetails(s.difficulty, engineStatus, s.ai_style) : "";
-  document.getElementById("strength-info")!.textContent =
-    s.mode === "ai" ? difficultySummary(s.difficulty, engineStatus, s.ai_style) : "";
+  playModel.chipTitle = s.mode === "ai" ? difficultyDetails(s.difficulty, engineStatus, s.ai_style) : "";
+  playModel.strength = s.mode === "ai" ? difficultySummary(s.difficulty, engineStatus, s.ai_style) : "";
   const mode =
     s.mode === "ai"
       ? t("play.chip_ai", {
@@ -620,32 +556,18 @@ function applyState(s: GameState, force = false): void {
       : s.takeover
         ? t("play.chip_takeover")
         : t("play.chip_pvp");
-  els.chip.textContent = `${t("board.lines", { n: s.size })} · ${mode}`;
-  document.getElementById("btn-review")!.style.display =
-    s.review_source && hasReviewSource(s.review_source.file) ? "" : "none";
-  document.getElementById("btn-suspend")!.hidden = !session || !!s.takeover || s.status === "ended";
+  playModel.chip = `${t("board.lines", { n: s.size })} · ${mode}`;
+  playModel.canReview = !!s.review_source && hasReviewSource(s.review_source.file);
+  playModel.canSuspend = !!session && !s.takeover && s.status !== "ended";
   const previous = s.takeover ? session?.trials?.[1] : undefined;
-  const swap = document.getElementById("btn-previous-trial") as HTMLButtonElement;
-  swap.hidden = !previous;
-  swap.title = previous ? trialInfo(previous) : "";
-  swap.onclick = previous
-    ? (event) => {
-        if (event.detail <= 1) void restoreTrial(previous, swap);
-      }
-    : null;
-
-  // 点目阶段在右栏确认结果或继续对弈。
-  setBtn("btn-undo", canUndo(s));
-  setBtn("btn-pass", isHumanTurn());
-  setBtn("btn-score", s.status === "playing");
-  setBtn("btn-resign", s.status === "playing");
-  setBtn("btn-hint", s.status === "playing");
-  setBtn("btn-terr", s.status === "playing");
+  playModel.previous = previous ? trialInfo(previous) : "";
+  playModel.canUndo = canUndo(s);
+  playModel.canPass = isHumanTurn();
 
   // AI 推荐/形势：局面一变立即撤下旧覆盖层（避免标记落在对方新子上），再按需刷新
   if (s.status === "playing") {
     const humanTurn = isHumanTurn();
-    if (hintOn) {
+    if (playModel.hints) {
       if (
         !humanTurn ||
         (hintKey && hintKey !== positionKey()) ||
@@ -653,24 +575,18 @@ function applyState(s: GameState, force = false): void {
       ) {
         clearHints(); // AI 回合或局面已变：先清掉旧推荐
       }
-      if (humanTurn && hintOn && hintMoveCount !== s.moves.length) void fetchHint();
+      if (humanTurn && playModel.hints && hintMoveCount !== s.moves.length) void fetchHint();
     }
-    if (terrOn) void fetchTerritory();
+    if (playModel.territory) void fetchTerritory();
   } else {
     // 点目/终局阶段撤下推荐
     if (hintAbort || hintMoveCount !== -1) clearHints();
   }
 
   // 返回原复盘后，后台对局不能重新显示试下角标或弹层。
-  if (!document.getElementById("screen-play")!.classList.contains("active")) return;
-  els.chip.style.display = "";
+  if (!isScreen("play")) return;
   if (!s.result) closeDialog();
   if (s.status === "ended" && s.result) showResultDialog(s);
-}
-
-function setBtn(id: string, enabled: boolean): void {
-  const b = document.getElementById(id) as HTMLButtonElement | null;
-  if (b) b.disabled = !enabled;
 }
 
 function updateClocks(clocks: GameState["clocks"]): void {
@@ -695,9 +611,14 @@ function renderScoring(s: GameState): void {
   playModel.summary = s.score_preview ? scoreSummary(s) : "";
 }
 
-async function doResume(): Promise<void> {
+function canDecideScore(revision: string) {
+  return isScreen("play") && !!revision && state?.status === "scoring" && revision === session?.revision;
+}
+
+async function doResume(revision: string): Promise<void> {
+  if (!canDecideScore(revision)) return;
   try {
-    await command("/api/game/resume", { revision: requireRevision() });
+    await command("/api/game/resume", { revision: requireRevision(revision) });
   } catch (e) {
     toast(errText(e), true);
   }
@@ -727,28 +648,27 @@ function showResultDialog(s: GameState): void {
     const sp = s.score_preview;
     line = sp ? t("play.score_text", scoreParts(sp, s.komi)) : t("play.draw_text");
   }
-  const d = showDialog(Result, {
+  showDialog(Result, {
     who,
     line,
     takeover: s.takeover,
     error: !!session?.error,
     returnSource: !!returnSource,
     review: !!s.saved_file && !s.takeover,
-  });
-  d.querySelector("#dlg-review")?.addEventListener("click", () => {
-    if (!s.saved_file) return;
-    closeDialog();
-    window.dispatchEvent(new CustomEvent("open-review", { detail: s.saved_file }));
-    showScreen("review");
-  });
-  d.querySelector("#dlg-close")!.addEventListener("click", closeDialog);
-  d.querySelector("#dlg-menu2")!.addEventListener("click", () => {
-    if (returnSource) {
-      returnToReview();
-      return;
-    }
-    closeDialog();
-    showScreen("menu");
+    actions: {
+      close: closeDialog,
+      open() {
+        if (!s.saved_file) return;
+        closeDialog();
+        window.dispatchEvent(new CustomEvent("open-review", { detail: s.saved_file }));
+        showScreen("review");
+      },
+      back() {
+        if (returnSource) return returnToReview();
+        closeDialog();
+        showScreen("menu");
+      },
+    },
   });
 }
 
@@ -767,16 +687,12 @@ export function onGameEvent(ev: WsEvent): void {
       }
       // TensorRT 初始化可能超过首报时限。就绪后只补发当前局面仍需要的请求。
       if (ev.engine.available && state?.status === "playing") {
-        if (hintOn && !hintAbort && hintMoveCount < 0) void fetchHint();
-        if (terrOn && !terrAbort && !ownership) void fetchTerritory();
+        if (playModel.hints && !hintAbort && hintMoveCount < 0) void fetchHint();
+        if (playModel.territory && !terrAbort && !ownership) void fetchTerritory();
       }
       if (state?.mode === "ai") {
-        els.chip.title = difficultyDetails(state.difficulty, ev.engine, state.ai_style);
-        document.getElementById("strength-info")!.textContent = difficultySummary(
-          state.difficulty,
-          ev.engine,
-          state.ai_style,
-        );
+        playModel.chipTitle = difficultyDetails(state.difficulty, ev.engine, state.ai_style);
+        playModel.strength = difficultySummary(state.difficulty, ev.engine, state.ai_style);
       }
       break;
     case "state":
@@ -784,12 +700,7 @@ export function onGameEvent(ev: WsEvent): void {
         syncMenuGame(null, ev.session);
         break;
       }
-      if (
-        state &&
-        state.id !== ev.game.id &&
-        restoringTrial !== ev.game.id &&
-        document.getElementById("screen-play")!.classList.contains("active")
-      ) {
+      if (state && state.id !== ev.game.id && restoringTrial.value !== ev.game.id && isScreen("play")) {
         closeDialog();
         showScreen("menu");
       }
@@ -801,9 +712,7 @@ export function onGameEvent(ev: WsEvent): void {
         state.clocks = ev.clocks;
         state.to_play = ev.to_play;
         updateClocks(ev.clocks);
-        const guard = document.getElementById("session-guard");
-        const clock = document.getElementById("guard-clock");
-        if (clock && guard?.dataset.revision === ev.revision) clock.textContent = gameClocks(state);
+        updateGuardClock(state, ev.revision);
       }
       break;
     case "saved":

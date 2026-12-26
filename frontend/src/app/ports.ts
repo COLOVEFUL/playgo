@@ -1,19 +1,34 @@
+import { shallowReactive } from "vue";
+import { untilExit } from "./lifetime";
 import type { EngineStatus, GameState, SessionInfo } from "../types";
 
+export type Screen = "menu" | "play" | "review";
+export const navigation = shallowReactive({
+  screen: "menu" as Screen,
+  canPlay: false,
+  canReview: false,
+  trial: false,
+});
+export function isScreen(screen: Screen) {
+  return !untilExit.aborted && navigation.screen === screen;
+}
+
 interface Navigation {
-  showScreen(name: "menu" | "play" | "review", focus?: "engine" | "records"): void;
+  finishExit(): void;
+  showScreen(name: Screen, focus?: "engine" | "records"): void;
   refreshNav(): void;
   currentGame(): GameState | null;
   syncMenuGame(game: GameState | null, info?: SessionInfo): void;
 }
 
+export let finishExit: Navigation["finishExit"];
 export let showScreen: Navigation["showScreen"];
 export let refreshNav: Navigation["refreshNav"];
 export let currentGame: Navigation["currentGame"];
 export let syncMenuGame: Navigation["syncMenuGame"];
 
 export function connectNavigation(ports: Navigation): void {
-  ({ showScreen, refreshNav, currentGame, syncMenuGame } = ports);
+  ({ finishExit, showScreen, refreshNav, currentGame, syncMenuGame } = ports);
 }
 
 export let engineStatus: EngineStatus | null = null;
@@ -24,11 +39,11 @@ export function setEngineStatus(s: EngineStatus): void {
 }
 
 // 响应可以更新受版本保护的本机事实，跳转和弹窗则只属于发起它的那次导航。
-let navigation = Symbol();
+let viewToken = Symbol();
 export function nextView() {
-  navigation = Symbol();
+  viewToken = Symbol();
 }
 export function viewOwner(): () => boolean {
-  const source = navigation;
-  return () => source === navigation;
+  const source = viewToken;
+  return () => source === viewToken;
 }

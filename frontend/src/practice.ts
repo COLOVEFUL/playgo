@@ -1,4 +1,6 @@
-import { h, render } from "vue";
+import { isScreen } from "./app/ports";
+import { h } from "vue";
+import { renderView, viewEvents } from "./ui/mount";
 import PracticePrompt from "./features/practice/PracticePrompt.vue";
 import PracticeAnswer from "./features/practice/PracticeAnswer.vue";
 import Impact from "./features/practice/Impact.vue";
@@ -7,7 +9,7 @@ import PracticeDialog from "./features/practice/PracticeDialog.vue";
 /** 独立的复盘练习。进入时固定题目，后台新增分析只更新待选清单。 */
 import { command } from "./api";
 import { GoBoard } from "./board";
-import { boardScaleControl, collapseScale } from "./board-scale";
+import { collapseScale } from "./board-scale";
 import { errText, t } from "./i18n";
 import { coordName } from "./domain/format";
 import { analysisSource } from "./model-label";
@@ -51,6 +53,7 @@ export class Practice {
     private replay: Replay,
     private finish: (n: number) => void,
     private beforeOpen: () => void,
+    signal: AbortSignal,
     filter?: Filter,
   ) {
     if (filter) {
@@ -58,35 +61,41 @@ export class Practice {
       this.side = filter.side;
       this.all = filter.all;
     }
-    this.quick.onclick = () => {
-      const q = this.picks.find((p) => p.n === this.cursor + 1);
-      if (q && this.data) this.open(q, this.data);
-    };
-    container.addEventListener("click", (event) => {
-      const button = (event.target as HTMLElement).closest("button");
-      if (!button) return;
-      const { side, n } = button.dataset;
-      if (side != null) this.side = Number(side);
-      else if (n != null) {
-        const item = this.picks.find((p) => p.n === Number(n));
-        if (item && this.data) this.open(item, this.data);
-        return;
-      } else this.all = !this.all;
-      this.renderList();
-    });
+    this.quick.addEventListener(
+      "click",
+      () => {
+        const q = this.picks.find((p) => p.n === this.cursor + 1);
+        if (q && this.data) this.open(q, this.data);
+      },
+      { signal },
+    );
+    container.addEventListener(
+      "click",
+      (event) => {
+        const button = (event.target as HTMLElement).closest("button");
+        if (!button) return;
+        const { side, n } = button.dataset;
+        if (side != null) this.side = Number(side);
+        else if (n != null) {
+          const item = this.picks.find((p) => p.n === Number(n));
+          if (item && this.data) this.open(item, this.data);
+          return;
+        } else this.all = !this.all;
+        this.renderList();
+      },
+      { signal },
+    );
   }
 
   close(): void {
     this.cancel?.abort();
+    this.cancel = undefined;
     this.alignment?.disconnect();
+    this.alignment = undefined;
     this.board?.dispose();
     this.dialog?.close();
     if (this.dialog) {
-      for (const el of this.dialog.querySelectorAll<HTMLElement>(
-        "#practice-steps,#practice-outcome,#practice-body",
-      ))
-        render(null, el);
-      render(null, this.dialog);
+      renderView(null, this.dialog);
       this.dialog.remove();
     }
     this.dialog = null;
@@ -137,7 +146,8 @@ export class Practice {
   }
 
   private open(item: KeyMove, data: ReviewAnalysis): void {
-    if (!data.model || !data.visits || !data.backend) return;
+    if (!isScreen("review") || !this.quick.isConnected || !data.model || !data.visits || !data.backend)
+      return;
     const record = this.record!;
     this.close();
     this.beforeOpen();
@@ -146,9 +156,8 @@ export class Practice {
     this.dialog = dialog;
     dialog.className = "practice-dialog";
     dialog.setAttribute("aria-labelledby", "practice-title");
-    render(h(PracticeDialog, { size: record.size, title: label(item), n: item.n }), dialog);
+    renderView(h(PracticeDialog, { size: record.size, title: label(item), n: item.n }), dialog);
     collapseScale();
-    dialog.querySelector(".practice-inner")!.append(boardScaleControl());
     document.body.append(dialog);
     const el = (id: string) => dialog.querySelector<HTMLElement>("#practice-" + id)!;
     const body = el("body"),
@@ -159,23 +168,32 @@ export class Practice {
     };
     const leavePair = () => {
       this.cancel?.abort();
+      this.cancel = undefined;
       dialog.scrollTop = 0;
       el("pair").focus({ preventScroll: true });
     };
-    dialog.oncancel = (event) => {
-      event.preventDefault();
-      if (dialog.classList.contains("comparing")) leavePair();
-      else exit();
-    };
-    dialog.onkeydown = (event) => {
-      event.stopPropagation();
-      if (dialog.classList.contains("comparing") || !dialog.classList.contains("showing-line")) return;
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    dialog.addEventListener(
+      "cancel",
+      (event) => {
         event.preventDefault();
-        el(event.key === "ArrowLeft" ? "prev" : "forward").click();
-      }
-    };
-    el("back").onclick = exit;
+        if (dialog.classList.contains("comparing")) leavePair();
+        else exit();
+      },
+      viewEvents(dialog),
+    );
+    dialog.addEventListener(
+      "keydown",
+      (event) => {
+        event.stopPropagation();
+        if (dialog.classList.contains("comparing") || !dialog.classList.contains("showing-line")) return;
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          el(event.key === "ArrowLeft" ? "prev" : "forward").click();
+        }
+      },
+      viewEvents(dialog),
+    );
+    el("back").addEventListener("click", exit, viewEvents(dialog));
     // 取已布局的原谱交叉点位置，独立题面无需复制原谱状态或覆盖其事件。
     const source = document.getElementById("rv-canvas")!;
     const screen = document.getElementById("screen-review")!;
@@ -246,6 +264,7 @@ export class Practice {
     };
     const restoreCompare = () => {
       this.cancel?.abort();
+      this.cancel = undefined;
       dialog.classList.remove("showing-line");
       el("steps").hidden = true;
       note.textContent = "";
@@ -261,8 +280,8 @@ export class Practice {
       board.setVariation([], mark);
       dialog.classList.add("showing-line");
       steps.hidden = false;
-      render(null, steps);
-      render(h(LineSteps), steps);
+      renderView(null, steps);
+      renderView(h(LineSteps), steps);
       for (const btn of dialog.querySelectorAll<HTMLButtonElement>("[data-line]")) {
         btn.setAttribute("aria-pressed", String(btn.dataset.line === line));
       }
@@ -275,18 +294,26 @@ export class Practice {
         (el("prev") as HTMLButtonElement).disabled = index <= 1;
         (el("forward") as HTMLButtonElement).disabled = index >= moves.length;
       };
-      el("prev").onclick = () => {
-        if (index > 1) {
-          index--;
-          display();
-        }
-      };
-      el("forward").onclick = () => {
-        if (index < moves.length) {
-          index++;
-          display();
-        }
-      };
+      el("prev").addEventListener(
+        "click",
+        () => {
+          if (index > 1) {
+            index--;
+            display();
+          }
+        },
+        viewEvents(steps),
+      );
+      el("forward").addEventListener(
+        "click",
+        () => {
+          if (index < moves.length) {
+            index++;
+            display();
+          }
+        },
+        viewEvents(steps),
+      );
       try {
         for await (const chunk of practiceLine(request, item, line, signal)) {
           if (signal.aborted) return;
@@ -311,7 +338,7 @@ export class Practice {
       board.setComparison(marks);
       dialog.classList.add("revealed");
       el("bowl").hidden = true;
-      render(
+      renderView(
         h(Impact, {
           points: item.result.pointLoss.toFixed(1),
           source: analysisSource(data.model, data.visits),
@@ -329,7 +356,7 @@ export class Practice {
             : grade
               ? t("practice.loss", { x: grade.pointLoss.toFixed(1) })
               : "—";
-      render(
+      renderView(
         h(PracticeAnswer, {
           before: rateText(item.before.winrate_black, item.color),
           rows: [
@@ -364,27 +391,39 @@ export class Practice {
         }),
         body,
       );
-      el("plain").onclick = restoreCompare;
-      el("pair").onclick = () => {
-        restoreCompare();
-        compareLines(dialog, grid, record.size, item, request, start(), leavePair);
-      };
-      el("reset").onclick = () => this.open(item, data);
-      el("next").onclick = () => {
-        const q = this.nextPick();
-        if (q && this.data) this.open(q, this.data);
-      };
+      el("plain").addEventListener("click", restoreCompare, viewEvents(body));
+      el("pair").addEventListener(
+        "click",
+        () => {
+          restoreCompare();
+          compareLines(dialog, grid, record.size, item, request, start(), leavePair);
+        },
+        viewEvents(body),
+      );
+      el("reset").addEventListener("click", () => this.open(item, data), viewEvents(body));
+      el("next").addEventListener(
+        "click",
+        () => {
+          const q = this.nextPick();
+          if (q && this.data) this.open(q, this.data);
+        },
+        viewEvents(body),
+      );
       for (const btn of dialog.querySelectorAll<HTMLButtonElement>("[data-line]")) {
-        btn.onclick = () => void showLine(btn.dataset.line as Line);
+        btn.addEventListener("click", () => void showLine(btn.dataset.line as Line), viewEvents(body));
       }
       this.refreshNext();
     };
-    render(h(PracticePrompt, {}), body);
+    renderView(h(PracticePrompt, {}), body);
     dialog.scrollTop = 0;
-    el("pass").onclick = () => void submit(null);
-    el("reveal").onclick = () => {
-      this.cancel?.abort();
-      compare();
-    };
+    el("pass").addEventListener("click", () => void submit(null), viewEvents(body));
+    el("reveal").addEventListener(
+      "click",
+      () => {
+        this.cancel?.abort();
+        compare();
+      },
+      viewEvents(body),
+    );
   }
 }

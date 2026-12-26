@@ -1,12 +1,13 @@
-import { createApp } from "vue";
+import { isScreen, viewOwner, showScreen, currentGame, syncMenuGame } from "./app/ports";
+import { untilExit } from "./app/lifetime";
+import { h, ref, shallowReactive } from "vue";
+import { renderView } from "./ui/mount";
 import SessionGuard from "./ui/SessionGuard.vue";
 /** 未完局的版本随棋局变更，普通的秒级走时不改变版本。 */
 import { api, command, ApiError, order } from "./api";
 import { errPayloadText, errText, lang, t } from "./i18n";
 import { coordName, fmtClock } from "./domain/format";
-import { closeDialog, toast } from "./ui/dialog";
-import { viewOwner, showScreen } from "./app/ports";
-import { currentGame, syncMenuGame } from "./app/ports";
+import { createGuard, closeDialog, toast } from "./ui/dialog";
 import type {
   ClockView,
   GameReply,
@@ -28,40 +29,50 @@ export function setSession(next?: SessionInfo): void {
   refreshSaveNotice();
 }
 
+export const notice = shallowReactive({ text: "", retry: false, busy: false });
+
+function saveError() {
+  return session?.trial_error === "trial.save_failed"
+    ? session.trial_error
+    : (session?.error ?? session?.trial_error);
+}
 export function refreshSaveNotice(): void {
+  const error = saveError();
+  notice.retry = !!session?.revision && (error === "recovery.save_failed" || error === "trial.save_failed");
+  notice.text = !session?.revision
+    ? serverKnown
+      ? t("save.legacy")
+      : ""
+    : error
+      ? errPayloadText({
+          code: session.finishing && error === "recovery.save_failed" ? "recovery.result_pending" : error,
+          args: {},
+        })
+      : "";
+}
+
+export async function retrySave(): Promise<void> {
   const next = session;
-  const bar = document.getElementById("save-notice")!;
-  if (!next?.revision) {
-    bar.hidden = !serverKnown;
-    bar.querySelector("span")!.textContent = t("save.legacy");
-    bar.querySelector("button")!.hidden = true;
-    return;
+  if (!next?.revision || !notice.retry || notice.busy || untilExit.aborted) return;
+  const error = saveError();
+  notice.busy = true;
+  try {
+    const view = await command("/api/game/retry-save", { revision: next.revision });
+    if (session?.revision !== next.revision) return;
+    if (order.http(view)) setSession(view.session);
+    const remaining = error === "trial.save_failed" ? view.session?.trial_error : view.session?.error;
+    if (!remaining) toast(t("save.retry_ok"));
+    else toast(errPayloadText({ code: remaining, args: {} }), true);
+  } catch (e) {
+    toast(errText(e), true);
+  } finally {
+    notice.busy = false;
   }
-  const error =
-    next.trial_error === "trial.save_failed" ? next.trial_error : (next.error ?? next.trial_error);
-  bar.hidden = !error;
-  if (!error) return;
-  const btn = bar.querySelector("button")!;
-  bar.querySelector("span")!.textContent = errPayloadText({
-    code: next.finishing && error === "recovery.save_failed" ? "recovery.result_pending" : error,
-    args: {},
-  });
-  btn.hidden = error !== "recovery.save_failed" && error !== "trial.save_failed";
-  btn.textContent = t("save.retry");
-  btn.onclick = async () => {
-    btn.disabled = true;
-    try {
-      const view = await command("/api/game/retry-save", { revision: next.revision });
-      if (session?.revision === next.revision && order.http(view)) setSession(view.session);
-      const remaining = error === "trial.save_failed" ? view.session?.trial_error : view.session?.error;
-      if (!remaining) toast(t("save.retry_ok"));
-      else toast(errPayloadText({ code: remaining, args: {} }), true);
-    } catch (e) {
-      toast(errText(e), true);
-    } finally {
-      btn.disabled = false;
-    }
-  };
+}
+
+const guardClock = shallowReactive({ revision: "", text: "" });
+export function updateGuardClock(game: GameState, revision?: string | null) {
+  if (revision && revision === guardClock.revision) guardClock.text = gameClocks(game);
 }
 
 export function gameClocks(game: GameState): string {
@@ -115,10 +126,12 @@ export function acceptGame(game: GameReply, decision: Decision): void {
   }
 }
 
-export async function suspendGame(btn: HTMLButtonElement): Promise<void> {
-  if (btn.disabled || !session) return;
-  const revision = session.revision;
-  btn.disabled = true;
+// 交互期可能跨越组件重挂和会话更新。旧请求只解除自身版本的占用。
+export const suspendingGames = shallowReactive(new Set<string>());
+export async function suspendGame(revision: string): Promise<void> {
+  if (untilExit.aborted || !revision || session?.revision !== revision || suspendingGames.has(revision))
+    return;
+  suspendingGames.add(revision);
   const current = viewOwner();
   try {
     const view = await command("/api/game/suspend", { revision });
@@ -128,15 +141,17 @@ export async function suspendGame(btn: HTMLButtonElement): Promise<void> {
       toast(t("save.done"));
     }
   } catch (e) {
-    if (current()) toast(errText(e), true);
+    if (isScreen("play") && session?.revision === revision) toast(errText(e), true);
   } finally {
-    btn.disabled = false;
+    suspendingGames.delete(revision);
   }
 }
 
-export async function restoreGame(btn?: HTMLButtonElement): Promise<void> {
-  if (!session?.paused || btn?.disabled) return;
-  if (btn) btn.disabled = true;
+// 顶栏与棋桌共享同一笔恢复，两个入口在 Vue 刷新前的连点也只提交一次。
+export const restoringGame = ref(false);
+export async function restoreGame(): Promise<void> {
+  if (untilExit.aborted || !session?.paused || restoringGame.value) return;
+  restoringGame.value = true;
   const current = viewOwner();
   try {
     const decision = await protect("restore");
@@ -149,7 +164,7 @@ export async function restoreGame(btn?: HTMLButtonElement): Promise<void> {
   } catch (e) {
     if (current()) toast(errText(e), true);
   } finally {
-    if (btn) btn.disabled = false;
+    restoringGame.value = false;
   }
 }
 
@@ -173,16 +188,15 @@ export function trialInfo(trial: TrialSummary, active?: GameState): string {
     .join(" · ");
 }
 
-export let restoringTrial: string | null = null;
+export const restoringTrial = ref<string | null>(null);
 
-export async function restoreTrial(trial: TrialSummary, button: HTMLButtonElement): Promise<void> {
-  if (restoringTrial || button.disabled) return;
+export async function restoreTrial(trial: TrialSummary | undefined): Promise<void> {
+  if (untilExit.aborted || restoringTrial.value || !trial) return;
   if (currentGame()?.id === trial.id) {
     showScreen("play");
     return;
   }
-  restoringTrial = trial.id;
-  button.disabled = true;
+  restoringTrial.value = trial.id;
   const current = viewOwner();
   try {
     const decision = await protect("resumeTrial");
@@ -194,13 +208,13 @@ export async function restoreTrial(trial: TrialSummary, button: HTMLButtonElemen
   } catch (e) {
     if (current()) toast(errText(e), true);
   } finally {
-    restoringTrial = null;
-    button.disabled = false;
+    restoringTrial.value = null;
   }
 }
 
 /** 唯一的替换确认入口。记住弹窗打开时的版本，不能用后续 WS 版本重新签发确认。 */
 export async function protect(kind: Action): Promise<Decision | null> {
+  if (untilExit.aborted) return null;
   if (!serverKnown) {
     const fallback = await api<SessionView>("/api/state");
     if (!serverKnown && order.http(fallback)) syncMenuGame(fallback.game, fallback.session);
@@ -224,33 +238,35 @@ export async function protect(kind: Action): Promise<Decision | null> {
   const saveTrial = (kind === "trial" || kind === "resumeTrial") && !!active && !active.takeover;
   const onlyTrial = !!active?.takeover && (kind !== "new" || !paused);
   const title = saveTrial ? t("save.trial_title") : onlyTrial ? t("save.exit_title") : t("save.protect");
-  const dialog = document.createElement("dialog");
-  dialog.id = "session-guard";
-  dialog.className = "dialog guard";
-  dialog.setAttribute("aria-labelledby", "guard-title");
+  const dialog = createGuard("session-guard", "guard-title");
   dialog.dataset.revision = version;
+  guardClock.revision = version;
+  guardClock.text = active ? gameClocks(active) : "";
   const choice = await new Promise<string>((resolve) => {
-    const app = createApp(SessionGuard, {
-      gameClocks,
-      savedInfo,
-      title,
-      active,
-      paused,
-      kind,
-      saveTrial,
-      onlyTrial,
-      finish: (value: string) => dialog.close(value),
-    });
-    app.mount(dialog);
+    renderView(
+      h(SessionGuard, {
+        clock: guardClock,
+        savedInfo,
+        title,
+        active,
+        paused,
+        kind,
+        saveTrial,
+        onlyTrial,
+        finish: (value: string) => dialog.close(value),
+      }),
+      dialog,
+    );
     dialog.onclose = () => {
-      app.unmount();
+      guardClock.revision = "";
+      renderView(null, dialog);
       dialog.remove();
       resolve(dialog.returnValue);
     };
     document.body.append(dialog);
     dialog.showModal();
   });
-  if (!choice) return null;
+  if (!choice || untilExit.aborted) return null;
   if (session?.revision !== version) throw new ApiError("game.stale", {});
   if (choice === "return") {
     closeDialog();

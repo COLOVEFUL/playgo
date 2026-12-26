@@ -2,7 +2,8 @@
 import { paintFace, paintMarker, paintStone } from "./board-art";
 import { t } from "./i18n";
 import { applyKit, kit, presets, type BoardKit } from "./kit";
-import { createApp } from "vue";
+import { h } from "vue";
+import { renderView } from "./ui/mount";
 import KitOptions from "./ui/KitOptions.vue";
 import { toast } from "./ui/dialog";
 
@@ -53,8 +54,7 @@ export function openKit(): void {
   const modal = document.createElement("dialog");
   modal.className = "kit-picker";
   modal.setAttribute("aria-labelledby", "kit-title");
-  const app = createApp(KitOptions);
-  app.mount(modal);
+  renderView(h(KitOptions), modal);
   document.body.append(modal);
   const sample = modal.querySelector<HTMLCanvasElement>("#kit-sample")!;
   const update = () => {
@@ -95,6 +95,7 @@ export function openKit(): void {
     }
   });
   modal.onclick = (e) => {
+    if (!modal.open) return;
     const button = (e.target as Element).closest("button");
     if (!button) return;
     if (button.dataset.layerChoice) {
@@ -124,7 +125,7 @@ export function openKit(): void {
   };
   modal.onkeydown = (e) => e.stopPropagation();
   modal.onclose = () => {
-    app.unmount();
+    renderView(null, modal);
     modal.remove();
   };
   update();

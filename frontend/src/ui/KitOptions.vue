@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from "./UiButton.vue";
 import { t, type MsgKey } from "../i18n";
 import { boards, pieces, presets, signals } from "../kit";
 import Icon from "./Icon.vue";
@@ -9,7 +10,7 @@ const text = (key: string) => t(("kit." + key) as MsgKey);
 <template>
   <div class="kit-head">
     <h2 id="kit-title">{{ t("kit.settings") }}</h2>
-    <button data-cancel class="icon-btn" :aria-label="t('kit.cancel')"><Icon name="close" /></button>
+    <UiButton variant="icon" data-cancel :aria-label="t('kit.cancel')"><Icon name="close" /></UiButton>
   </div>
   <div class="kit-body">
     <div class="kit-preview">
@@ -55,8 +56,8 @@ const text = (key: string) => t(("kit." + key) as MsgKey);
     </div>
   </div>
   <div class="kit-actions">
-    <button id="kit-reset" class="btn">{{ t("kit.reset") }}</button>
-    <button data-cancel class="btn">{{ t("kit.cancel") }}</button>
-    <button class="btn primary" id="kit-apply">{{ t("kit.apply") }}</button>
+    <UiButton id="kit-reset">{{ t("kit.reset") }}</UiButton>
+    <UiButton data-cancel>{{ t("kit.cancel") }}</UiButton>
+    <UiButton variant="primary" id="kit-apply">{{ t("kit.apply") }}</UiButton>
   </div>
 </template>

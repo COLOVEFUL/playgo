@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from "../../ui/UiButton.vue";
+import ScaleControl from "../../ui/ScaleControl.vue";
 import { t } from "../../i18n";
 import Icon from "../../ui/Icon.vue";
 import type { KeyMove } from "../../key-moves";
@@ -12,7 +14,8 @@ defineProps<{ item: KeyMove; sides: Line[]; labels: Record<Line, string>; rates:
       {{ t("practice.question", { n: item.n, color: t(item.color === 1 ? "stone.black" : "stone.white") }) }}
     </h2>
     <strong>{{ t("practice.loss", { x: item.result.pointLoss.toFixed(1) }) }}</strong>
-    <button id="pair-close" class="btn"><Icon name="back" />{{ t("practice.close_pair") }}</button>
+    <UiButton id="pair-close"><Icon name="back" />{{ t("practice.close_pair") }}</UiButton>
+    <ScaleControl />
   </div>
   <div class="pair-toggle seg">
     <button v-for="(line, i) in sides" :key="line" :data-switch-line="line" :aria-pressed="!i">
@@ -29,11 +32,13 @@ defineProps<{ item: KeyMove; sides: Line[]; labels: Record<Line, string>; rates:
     </div>
   </div>
   <div class="pair-controls" :aria-label="t('practice.common')">
-    <button class="nav-btn" data-jump="first" :aria-label="t('practice.first')"><Icon name="first" /></button>
-    <button class="nav-btn" data-jump="prev" :aria-label="t('rv.prev')"><Icon name="back" /></button>
+    <UiButton variant="nav" data-jump="first" :aria-label="t('practice.first')"
+      ><Icon name="first"
+    /></UiButton>
+    <UiButton variant="nav" data-jump="prev" :aria-label="t('rv.prev')"><Icon name="back" /></UiButton>
     <output></output>
-    <button class="nav-btn" data-jump="next" :aria-label="t('rv.next')"><Icon name="next" /></button>
-    <button class="nav-btn" data-jump="last" :aria-label="t('practice.last')"><Icon name="last" /></button>
+    <UiButton variant="nav" data-jump="next" :aria-label="t('rv.next')"><Icon name="next" /></UiButton>
+    <UiButton variant="nav" data-jump="last" :aria-label="t('practice.last')"><Icon name="last" /></UiButton>
   </div>
   <p>{{ t("practice.ai_path") }}</p>
   <p role="status" id="pair-status"></p>

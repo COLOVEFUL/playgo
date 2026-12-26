@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from "../../ui/UiButton.vue";
+import { useViewActions } from "../../ui/useViewActions";
 import { computed, ref } from "vue";
 import { t, type MsgKey } from "../../i18n";
 import Icon from "../../ui/Icon.vue";
@@ -9,6 +11,7 @@ import type { DeskModel, DeskActions } from "../../screens/menu";
 import Download from "./Download.vue";
 
 const props = defineProps<{ model: DeskModel; st: MenuState; actions: DeskActions }>();
+const actions = useViewActions(props.actions);
 const status = computed(() => props.st.engine);
 const diagnostics = ref(false);
 const busy = computed(
@@ -47,20 +50,15 @@ const line = computed(() => {
         t("menu.engine_fallback", { sel: title(status.selected), cur: title(fallback.id) })
       }}</span>
       <div style="flex: 1"></div>
-      <button
-        class="btn"
-        id="btn-recheck"
-        style="padding: 7px 16px; font-size: 12px"
-        @click="actions.recheck"
-      >
+      <UiButton id="btn-recheck" style="padding: 7px 16px; font-size: 12px" @click="actions.recheck">
         {{ t("menu.refresh") }}
-      </button>
-      <button class="btn" id="engine-toggle" :aria-expanded="expanded" @click="actions.expand(!expanded)">
+      </UiButton>
+      <UiButton id="engine-toggle" :aria-expanded="expanded" @click="actions.expand(!expanded)">
         {{ t("menu.manage") }}<Icon name="more" />
-      </button>
+      </UiButton>
     </div>
     <div id="engine-options" :hidden="!expanded">
-      <button class="btn" id="btn-diagnostics" @click="diagnostics = true">{{ t("diag.title") }}</button>
+      <UiButton id="btn-diagnostics" @click="diagnostics = true">{{ t("diag.title") }}</UiButton>
       <div class="pkg-cards">
         <div
           v-for="p in status.packages"
@@ -72,30 +70,29 @@ const line = computed(() => {
           <div class="pkg-head">
             <b>{{ title(p.id) }}</b>
             <span v-if="p.active" class="chip">{{ t("pkg.active") }}</span>
-            <button
+            <UiButton
               v-else-if="p.installed"
-              class="btn"
               :data-switch="p.id"
               :disabled="busy"
               @click="actions.select(p.id)"
             >
               {{ t(model.switching === p.id ? "pkg.switching" : "pkg.switch") }}
-            </button>
-            <button v-else class="btn primary" :data-dl="p.id" :disabled="busy" @click="actions.install(p)">
+            </UiButton>
+            <UiButton variant="primary" v-else :data-dl="p.id" :disabled="busy" @click="actions.install(p)">
               {{ t("pkg.download", { n: p.size_mb }) }}
-            </button>
+            </UiButton>
           </div>
           <p class="pkg-desc">{{ description(p.id) }}</p>
           <p v-if="p.model.startsWith('lionffen_')" class="pkg-desc">{{ t("pkg.cpu_upgrade") }}</p>
-          <button
+          <UiButton
+            variant="primary"
             v-if="p.installed && p.missing.length"
-            class="btn primary"
             :data-dl="p.id"
             :disabled="busy"
             @click="actions.install(p)"
           >
             {{ t("pkg.upgrade", { n: p.size_mb }) }}
-          </button>
+          </UiButton>
           <Download
             v-for="item in p.missing"
             :key="item.id"
@@ -108,9 +105,9 @@ const line = computed(() => {
         <div class="pkg-head">
           <b>{{ t("diff.human_title") }}</b>
           <span v-if="status.human_sl.installed" class="chip">{{ t("diff.installed") }}</span>
-          <button v-else class="btn primary" id="btn-human-download" :disabled="busy" @click="actions.human">
+          <UiButton variant="primary" v-else id="btn-human-download" :disabled="busy" @click="actions.human">
             {{ t("pkg.download", { n: status.human_sl.size_mb }) }}
-          </button>
+          </UiButton>
         </div>
         <p class="pkg-desc">{{ t("diff.human_intro") }}</p>
         <Download
